@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -213,10 +214,21 @@ func (s *Server) handleEmbedDriveProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Validate same-origin CSRF at Master (where Host matches the browser's Origin/Referer),
+	// then strip Origin/Referer before forwarding to Agent's 127.0.0.1 loopback server so
+	// webdav-filemanager never falsely rejects legitimate writes due to Origin != 127.0.0.1:<port>.
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		if !isSameOriginDriveRequest(r) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "跨站请求被拒绝"})
+			return
+		}
+	}
+
 	safeHdr := make(map[string][]string, len(r.Header))
 	for k, vals := range r.Header {
 		kl := strings.ToLower(k)
 		if kl == "cookie" || kl == "authorization" || kl == "proxy-authorization" ||
+			kl == "origin" || kl == "referer" ||
 			kl == "x-omnipulse-secret" || kl == "x-omnipulse-sync" || strings.HasPrefix(kl, "x-forwarded-") {
 			continue
 		}
@@ -278,4 +290,26 @@ func (s *Server) handleEmbedDriveProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+func isSameOriginDriveRequest(r *http.Request) bool {
+	source := strings.TrimSpace(r.Header.Get("Origin"))
+	if source == "" {
+		source = strings.TrimSpace(r.Header.Get("Referer"))
+	}
+	if source == "" {
+		return true
+	}
+	u, err := url.Parse(source)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	srcHost := strings.ToLower(strings.TrimSpace(u.Host))
+	if reqHost := strings.ToLower(strings.TrimSpace(r.Host)); reqHost != "" && srcHost == reqHost {
+		return true
+	}
+	if xfHost := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Host"), ",")[0])); xfHost != "" && srcHost == xfHost {
+		return true
+	}
+	return false
 }

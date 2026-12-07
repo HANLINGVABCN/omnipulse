@@ -96,7 +96,7 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 		}
 	}
 
-	// Only pause briefly to smooth CPU spikes when the preceding subsystem actually did heavy work (>150ms),
+	// Only pause briefly to smooth CPU/Swap spikes when the preceding subsystem actually did heavy work (>150ms),
 	// keeping fast no-op/cached syncs instantaneous.
 	breatheIfHeavy := func(started time.Time) {
 		if time.Since(started) < 150*time.Millisecond {
@@ -104,14 +104,16 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(600 * time.Millisecond):
 		}
 	}
 
 	if p.DriveConfig != nil {
+		t0 := time.Now()
 		if err := a.driveSvc.Apply(ctx, p.DriveConfig); err != nil {
 			a.logger.Warn("drive apply error", "error", err)
 		}
+		breatheIfHeavy(t0)
 	}
 
 	if !p.ProtectedLock {

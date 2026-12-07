@@ -152,7 +152,7 @@ func (s *Service) ensureFileManagerLocked(ctx context.Context, rootDir string) e
 
 	// Wait briefly until server.py is accepting local TCP connections.
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {
 		conn, dErr := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 		if dErr == nil {
@@ -246,7 +246,7 @@ func (s *Service) handleHTTPProxy(req protocol.RPCRequestPayload) protocol.RPCRe
 	}
 	for k, vals := range preq.Headers {
 		kl := strings.ToLower(k)
-		if kl == "host" || kl == "accept-encoding" || kl == "connection" || kl == "authorization" || kl == "cookie" || strings.HasPrefix(kl, "x-forwarded-") {
+		if kl == "host" || kl == "origin" || kl == "referer" || kl == "accept-encoding" || kl == "connection" || kl == "authorization" || kl == "cookie" || strings.HasPrefix(kl, "x-forwarded-") {
 			continue
 		}
 		for _, v := range vals {

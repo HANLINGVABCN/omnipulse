@@ -240,16 +240,34 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.profMu.Unlock()
 
-	backoff := time.Duration(a.cfg.Master.ReconnectMinSec) * time.Second
+	minBackoff := time.Duration(a.cfg.Master.ReconnectMinSec) * time.Second
+	if minBackoff <= 0 {
+		minBackoff = 2 * time.Second
+	}
 	maxBackoff := time.Duration(a.cfg.Master.ReconnectMaxSec) * time.Second
+	if maxBackoff < minBackoff {
+		maxBackoff = 30 * time.Second
+	}
+	backoff := minBackoff
 
 	for {
 		if ctx.Err() != nil {
 			break
 		}
+		connStart := time.Now()
 		err := a.connectAndServe(ctx)
 		if ctx.Err() != nil {
 			break
+		}
+		if a.updating.Load() {
+			// Intentional close right before in-place OTA syscall.Exec
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		// Reset backoff whenever the session stayed healthy for >=15s so transient tunnel
+		// hiccups reconnect in 2s instead of getting permanently stuck at 60s!
+		if time.Since(connStart) >= 15*time.Second {
+			backoff = minBackoff
 		}
 		a.logger.Warn("master wss disconnected, retrying", "error", err, "backoff", backoff.String())
 		t := time.NewTimer(backoff)
@@ -754,11 +772,12 @@ func (a *Agent) runProfileLoop(ctx context.Context, rt *profileRuntime) {
 	ipMaintTimer := time.NewTimer(ipMaintFirst)
 	defer ipMaintTimer.Stop()
 
-	// Run an initial startup probe quickly (8s) when scheduled probing is enabled,
-	// so CN-locked / drifted IPs immediately enter 20-min remediation instead of waiting hours!
+	// Stagger initial startup probe (25-40s) so cold boot / OTA restart never collides
+	// with EasyTier/Drive startup on low-RAM VPSes, while still catching CN-locked IPs promptly.
 	var initProbeCh <-chan time.Time
 	if rt.cfg.Probe.Enabled {
-		initTk := time.NewTimer(8 * time.Second)
+		initDelay := time.Duration(25+time.Now().UnixNano()%15) * time.Second
+		initTk := time.NewTimer(initDelay)
 		defer initTk.Stop()
 		initProbeCh = initTk.C
 	}
@@ -1206,57 +1225,6 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 		},
 	}
 
-	var data []byte
-	var dlErr error
-	for attempt := 1; attempt <= 6; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
-		if err != nil {
-			dlErr = err
-			break
-		}
-		if len(data) > 0 {
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", len(data)))
-		}
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			dlErr = err
-			time.Sleep(2 * time.Second)
-			continue
-		}
-		if resp.StatusCode == http.StatusOK {
-			data = nil // server returned full file
-		} else if resp.StatusCode != http.StatusPartialContent {
-			_ = resp.Body.Close()
-			dlErr = fmt.Errorf("download HTTP %d", resp.StatusCode)
-			time.Sleep(2 * time.Second)
-			continue
-		}
-		chunk, readErr := io.ReadAll(io.LimitReader(resp.Body, 100*1024*1024))
-		_ = resp.Body.Close()
-		data = append(data, chunk...)
-		if readErr == nil {
-			dlErr = nil
-			break
-		}
-		dlErr = readErr
-		a.logger.Warn("OTA download interrupted, resuming", "attempt", attempt, "bytes_so_far", len(data), "error", readErr)
-		time.Sleep(2 * time.Second)
-	}
-	if dlErr != nil {
-		a.logger.Error("OTA download failed", "error", dlErr)
-		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "download failed: " + dlErr.Error(),
-		})
-		return
-	}
-	if !security.VerifySHA256Bytes(data, expectedSHA) {
-		a.logger.Error("OTA sha256 mismatch, aborting update")
-		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "sha256 mismatch: aborting OTA",
-		})
-		return
-	}
-
 	exePath, err := os.Executable()
 	if err != nil {
 		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
@@ -1268,10 +1236,83 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 		exePath = realPath
 	}
 
+	// Stream OTA binary directly to disk (with Range resume) instead of buffering 20-40MB in RAM,
+	// preventing Swap thrashing and CPU spikes on 512MB-1GB VPSes.
 	tmpPath := exePath + ".ota.new"
-	if err := os.WriteFile(tmpPath, data, 0755); err != nil {
+	_ = os.Remove(tmpPath)
+	var downloaded int64
+	var dlErr error
+	for attempt := 1; attempt <= 6; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+		if err != nil {
+			dlErr = err
+			break
+		}
+		if downloaded > 0 {
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", downloaded))
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			dlErr = err
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		openFlags := os.O_CREATE | os.O_WRONLY
+		if resp.StatusCode == http.StatusOK {
+			openFlags |= os.O_TRUNC
+			downloaded = 0
+		} else if resp.StatusCode == http.StatusPartialContent {
+			openFlags |= os.O_APPEND
+		} else {
+			_ = resp.Body.Close()
+			dlErr = fmt.Errorf("download HTTP %d", resp.StatusCode)
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		f, fErr := os.OpenFile(tmpPath, openFlags, 0755)
+		if fErr != nil {
+			_ = resp.Body.Close()
+			dlErr = fErr
+			break
+		}
+		const maxOTASize = 100 * 1024 * 1024
+		n, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxOTASize-downloaded))
+		closeErr := f.Close()
+		_ = resp.Body.Close()
+		downloaded += n
+		if copyErr == nil && closeErr == nil {
+			dlErr = nil
+			break
+		}
+		if copyErr != nil {
+			dlErr = copyErr
+		} else {
+			dlErr = closeErr
+		}
+		a.logger.Warn("OTA download interrupted, resuming", "attempt", attempt, "bytes_so_far", downloaded, "error", dlErr)
+		time.Sleep(2 * time.Second)
+	}
+	if dlErr != nil {
+		_ = os.Remove(tmpPath)
+		a.logger.Error("OTA download failed", "error", dlErr)
 		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "write temp binary failed: " + err.Error(),
+			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "download failed: " + dlErr.Error(),
+		})
+		return
+	}
+	actualSHA, shaErr := security.FileSHA256Hex(tmpPath)
+	if shaErr != nil || !strings.EqualFold(actualSHA, expectedSHA) {
+		_ = os.Remove(tmpPath)
+		a.logger.Error("OTA sha256 mismatch, aborting update")
+		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
+			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "sha256 mismatch: aborting OTA",
+		})
+		return
+	}
+	if err := os.Chmod(tmpPath, 0755); err != nil {
+		_ = os.Remove(tmpPath)
+		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
+			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "chmod temp binary failed: " + err.Error(),
 		})
 		return
 	}

@@ -1,7 +1,7 @@
-import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=63';
-import { renderQRSvg } from '../qrcode.js?v=63';
-import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=63';
-import { renderSecurityView } from './security.js?v=63';
+import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=64';
+import { renderQRSvg } from '../qrcode.js?v=64';
+import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=64';
+import { renderSecurityView } from './security.js?v=64';
 
 const VALID_TABS = ['theme', 'account', 'access', 'security'];
 let activeTab = 'theme';
@@ -101,18 +101,25 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
     const el = host.querySelector('#themeOtaStatus');
     const runBtn = host.querySelector('#btnThemeRunOTA');
     if (!el || !st) return;
-    const outdated = st.outdated_count || 0;
     const online = st.online_agents || 0;
     const rels = Object.entries(st.releases || {}).filter(([, r]) => r && r.available).map(([arch, r]) => `${arch}:${String(r.short_sha || r.sha256 || '').slice(0, 8)}`).join(' · ');
-    const outdatedNames = Object.values(st.nodes || {}).filter(n => n && n.update_available && n.status === 'online').map(n => n.alias || n.node_id);
+    const onlineList = Object.values(st.nodes || {}).filter(n => n && n.status === 'online');
+    const updatingNames = onlineList.filter(n => n.updating).map(n => n.alias || n.node_id);
+    const outdatedNames = onlineList.filter(n => n.update_available && !n.updating).map(n => n.alias || n.node_id);
+    const outdated = outdatedNames.length;
     if (runBtn) runBtn.textContent = outdated > 0 ? `⬆️ 更新 (${outdated})` : '⬆️ 更新';
+    const summaryClass = outdated > 0 ? 'warn' : (updatingNames.length > 0 ? 'accent' : 'ok');
+    const summaryText = outdated > 0
+      ? `发现 ${outdated} 台在线子机可更新`
+      : (updatingNames.length > 0 ? `正在更新 ${updatingNames.length} 台子机` : `在线 ${online} 台子机均为最新`);
     el.className = '';
     el.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="badge accent">中枢 v${esc(st.master_version || '1.0.0')}</span>
-        <span class="badge ${outdated > 0 ? 'warn' : 'ok'}">${outdated > 0 ? `发现 ${outdated} 台在线子机可更新` : `在线 ${online} 台子机均为最新`}</span>
+        <span class="badge ${summaryClass}">${summaryText}</span>
         ${rels ? `<span class="mono muted" style="font-size:11px">分发包 ${esc(rels)}</span>` : `<span class="badge warn">未检测到分发包</span>`}
       </div>
+      ${updatingNames.length ? `<div class="muted" style="font-size:11.5px;margin-top:6px">⏳ 更新中：${updatingNames.map(n => `<span class="badge accent" style="margin-right:4px">${esc(n)}</span>`).join('')}</div>` : ''}
       ${outdatedNames.length ? `<div class="muted" style="font-size:11.5px;margin-top:6px">待更新：${outdatedNames.map(n => `<span class="badge warn" style="margin-right:4px">${esc(n)}</span>`).join('')}</div>` : ''}
     `;
   };

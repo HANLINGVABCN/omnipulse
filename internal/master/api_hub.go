@@ -2468,12 +2468,17 @@ func (s *Server) handleOTAStatus(w http.ResponseWriter, r *http.Request) {
 		if n.Status == "online" {
 			onlineAgents++
 			if targetSHA != "" {
-				if ver != masterVer {
-					updateAvail = true
-				} else if liveSHA == "" || liveSHA != targetSHA {
+				if liveSHA != "" && strings.EqualFold(liveSHA, targetSHA) {
+					updateAvail = false
+					updating = false
+				} else {
 					updateAvail = true
 				}
 			} else if ver != "" && ver != masterVer {
+				updateAvail = true
+			}
+		} else if targetSHA != "" {
+			if liveSHA == "" || !strings.EqualFold(liveSHA, targetSHA) {
 				updateAvail = true
 			}
 		} else if ver != "" && ver != masterVer {
