@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v1.0.0)"
+        description: "Release tag to build and publish (e.g. v1.0.1)"
         required: true
         type: string
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build Linux amd64/arm64 & Publish GitHub Release
+    name: Build OmniPulse + Terminal Engine (amd64/arm64) & Publish Release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -30,6 +30,19 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: terminal-engine/package-lock.json
+
+      - name: Install musl cross-compile toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+
       - name: Resolve version
         id: ver
         run: |
@@ -42,31 +55,46 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Run quick unit verification
+      - name: Run Go unit verification
         run: go vet ./... && go test -count=1 ./...
 
-      - name: Build static binaries & checksums
+      - name: Build OmniPulse static binaries (amd64 & arm64)
+        run: make build-all VERSION="${{ steps.ver.outputs.version }}"
+
+      - name: Build Terminal Engine UI & static binaries (amd64 & arm64)
         run: |
-          make build-all VERSION="${{ steps.ver.outputs.version }}"
-          ls -lh dist/
-          cat dist/checksums.sha256
+          cd terminal-engine
+          npm ci
+          npm run build
+          cd server-rs
+          cargo build --release --target x86_64-unknown-linux-musl
+          CC_aarch64_unknown_linux_musl=aarch64-linux-gnu-gcc \
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc \
+          cargo build --release --target aarch64-unknown-linux-musl
+          cd ../..
+          cp terminal-engine/server-rs/target/x86_64-unknown-linux-musl/release/shellpilot-server dist/shellpilot-linux-amd64
+          cp terminal-engine/server-rs/target/aarch64-unknown-linux-musl/release/shellpilot-server dist/shellpilot-linux-arm64
+          cd dist
+          sha256sum omnipulse-linux-amd64 omnipulse-linux-arm64 shellpilot-linux-amd64 shellpilot-linux-arm64 > checksums.sha256
+          ls -lh
+          cat checksums.sha256
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
+          ASSETS=(
+            dist/omnipulse-linux-amd64
+            dist/omnipulse-linux-arm64
+            dist/shellpilot-linux-amd64
+            dist/shellpilot-linux-arm64
+            dist/checksums.sha256
+          )
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              dist/omnipulse-linux-amd64 \
-              dist/omnipulse-linux-arm64 \
-              dist/checksums.sha256 \
-              --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
-            gh release create "$TAG" \
-              dist/omnipulse-linux-amd64 \
-              dist/omnipulse-linux-arm64 \
-              dist/checksums.sha256 \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --title "OmniPulse ${TAG}" \
               --generate-notes
           fi

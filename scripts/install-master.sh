@@ -113,6 +113,16 @@ mv -f "${BASE_DIR}/dist/omnipulse-linux-arm64.new" "${BASE_DIR}/dist/omnipulse-l
 cp -f "${TMP_DIR}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256.new"
 mv -f "${BASE_DIR}/dist/checksums.sha256.new" "${BASE_DIR}/dist/checksums.sha256"
 
+# Optional bundled terminal-engine binary (if published in the same Release)
+if grep -q "shellpilot-linux-${ARCH}" "${TMP_DIR}/checksums.sha256" 2>/dev/null; then
+  echo "   ↓ shellpilot-linux-${ARCH}"
+  if curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${TMP_DIR}/shellpilot-linux-${ARCH}" "${DL_BASE}/shellpilot-linux-${ARCH}"; then
+    (cd "$TMP_DIR" && grep "shellpilot-linux-${ARCH}" checksums.sha256 | sha256sum -c -)
+    install -m 0755 "${TMP_DIR}/shellpilot-linux-${ARCH}" "${BASE_DIR}/dist/shellpilot-linux-${ARCH}.new"
+    mv -f "${BASE_DIR}/dist/shellpilot-linux-${ARCH}.new" "${BASE_DIR}/dist/shellpilot-linux-${ARCH}"
+  fi
+fi
+
 install -m 0755 "${BASE_DIR}/dist/omnipulse-linux-${ARCH}" "${BIN_PATH}.new"
 mv -f "${BIN_PATH}.new" "$BIN_PATH"
 

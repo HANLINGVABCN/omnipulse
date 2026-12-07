@@ -1,0 +1,51 @@
+{
+  "version": "alpine-3.24.4-integrated-v2",
+  "packages": {
+    "windows-qemu": {
+      "file": "ShellPilot-QEMU-Windows.tar.gz",
+      "bytes": 44765382,
+      "expandedBytes": 134336826,
+      "sha256": "2296c128d7f56ffe8983392c01a1fe7d1730e481720785a63a71498f825ad5af",
+      "urls": [
+        "https://github.com/HANLINGVABCN/shellpilot-public/releases/download/linux-alpine-3.24.4-v1/ShellPilot-QEMU-Windows.tar.gz",
+        "https://api.github.com/repos/HANLINGVABCN/shellpilot-public/releases/assets/727025013"
+      ],
+      "version": "alpine-3.24.4-v1"
+    },
+    "windows-guest": {
+      "file": "ShellPilot-Linux-Guest.tar.gz",
+      "bytes": 80615927,
+      "expandedBytes": 83252802,
+      "sha256": "de4b31afd388f90bcd63f31ca600b6690fc6ad9ec58052a29109a1413759e80b",
+      "urls": [
+        "https://github.com/HANLINGVABCN/shellpilot-public/releases/download/linux-alpine-3.24.4-v1/ShellPilot-Linux-Guest.tar.gz",
+        "https://api.github.com/repos/HANLINGVABCN/shellpilot-public/releases/assets/727025003"
+      ],
+      "version": "alpine-3.24.4-v1"
+    },
+    "android-arm64": {
+      "file": "ShellPilot-Linux-Android-aarch64.tar.gz",
+      "bytes": 4029843,
+      "expandedBytes": 134217728,
+      "sha256": "4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de",
+      "version": "alpine-3.24.4-integrated-v2",
+      "urls": [
+        "https://github.com/HANLINGVABCN/shellpilot-public/releases/download/linux-alpine-3.24.4-integrated-v2/ShellPilot-Linux-Android-aarch64.tar.gz",
+        "https://api.github.com/repos/HANLINGVABCN/shellpilot-public/releases/assets/731485050",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/aarch64/alpine-minirootfs-3.24.4-aarch64.tar.gz"
+      ]
+    },
+    "android-x86_64": {
+      "file": "ShellPilot-Linux-Android-x86_64.tar.gz",
+      "bytes": 3704088,
+      "expandedBytes": 134217728,
+      "sha256": "cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012",
+      "version": "alpine-3.24.4-integrated-v2",
+      "urls": [
+        "https://github.com/HANLINGVABCN/shellpilot-public/releases/download/linux-alpine-3.24.4-integrated-v2/ShellPilot-Linux-Android-x86_64.tar.gz",
+        "https://api.github.com/repos/HANLINGVABCN/shellpilot-public/releases/assets/731485081",
+        "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-minirootfs-3.24.4-x86_64.tar.gz"
+      ]
+    }
+  }
+}

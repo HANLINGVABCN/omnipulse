@@ -134,6 +134,7 @@ make build-all
 .
 ├── cmd/omnipulse/              # CLI 入口 (setup / master / agent / init / check / version)
 ├── scripts/install-master.sh   # 中枢一键安装 / 升级 / 卸载脚本
+├── terminal-engine/            # 内置 Web SSH 终端与 AI 运维对话引擎源码 (React + Rust)
 ├── deploy/                     # systemd 服务单元参考模板
 ├── internal/
 │   ├── agent/                  # Agent 主循环、5s 实时指标、WSS 隧道与子系统协调

@@ -1,0 +1,15 @@
+{
+  "tag": "linux-alpine-3.24.4-integrated-v2",
+  "packages": {
+    "aarch64": {
+      "file": "ShellPilot-Android-Native-aarch64.tar.gz",
+      "bytes": 141549,
+      "sha256": "e97b67ea1a7745548d6fe9717e820fe4c2a7da35abf34b00acaeaf3d618c4f17"
+    },
+    "x86_64": {
+      "file": "ShellPilot-Android-Native-x86_64.tar.gz",
+      "bytes": 144390,
+      "sha256": "cac136c14f986d6211787982742d80622a54c443932b1229a93ad913e19d1249"
+    }
+  }
+}

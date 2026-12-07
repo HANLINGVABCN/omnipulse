@@ -57,3 +57,27 @@ jobs:
           make build-all
           ls -lh dist/
           cat dist/checksums.sha256
+
+  terminal-engine:
+    name: Terminal Engine (Vite UI + Rust Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: terminal-engine/package-lock.json
+
+      - name: Build Terminal Engine Web UI
+        working-directory: terminal-engine
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust unit tests
+        working-directory: terminal-engine/server-rs
+        run: cargo test --lib

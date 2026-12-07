@@ -29,3 +29,8 @@ Thumbs.db
 *.swp
 *.swo
 *.bak
+
+# Embedded terminal engine build artifacts
+/terminal-engine/node_modules/
+/terminal-engine/dist/
+/terminal-engine/server-rs/target/
