@@ -1,4 +1,4 @@
-import { api } from './api.js?v=60';
+import { api } from './api.js?v=63';
 
 export const THEMES = [
   { id: 'amber', name: '琥珀炭黑', color: '#e2a85c' },

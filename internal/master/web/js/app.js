@@ -1,15 +1,15 @@
-import { api, cancelAllFollowUpRefreshes, getToken, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, setToken, syncRoutePath, toast } from './api.js?v=60';
-import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine } from './themes.js?v=60';
-import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=60';
-import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=60';
-import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=60';
-import { setSecurityTab } from './views/security.js?v=60';
-import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=60';
-import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=60';
-import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=60';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=60';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=60';
-import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=60';
+import { api, cancelAllFollowUpRefreshes, esc, getToken, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, setToken, syncRoutePath, toast } from './api.js?v=63';
+import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=63';
+import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=63';
+import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=63';
+import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=63';
+import { setSecurityTab } from './views/security.js?v=63';
+import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=63';
+import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=63';
+import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=63';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=63';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=63';
+import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=63';
 
 const VIEW_TITLES = {
   nodes: '节点',
@@ -263,9 +263,15 @@ export async function navigatePath(href, push = true) {
 }
 
 async function doLogin() {
+  const btn = document.getElementById('btnLoginSubmit');
   const username = document.getElementById('loginUser').value.trim();
   const password = document.getElementById('loginPass').value;
   const totp_code = document.getElementById('loginTotp').value.trim();
+  if (!username || !password) {
+    document.getElementById('loginErr').textContent = '请输入管理员账号与密码';
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '正在登录...'; }
   try {
     const res = await api('/api/login', {
       method: 'POST',
@@ -281,6 +287,9 @@ async function doLogin() {
   } catch (err) {
     const needTotp = !!(err.data && err.data.totp_required);
     showLogin(needTotp, err.message);
+    if (needTotp) setTimeout(() => document.getElementById('loginTotp')?.focus(), 40);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '登录控制台'; }
   }
 }
 
@@ -338,6 +347,8 @@ export async function switchView(view, opts = null) {
   closeMobileSidebar();
 
   const isEmbed = view === 'drive' || view === 'ipcare' || view === 'terminal';
+  document.documentElement.classList.toggle('op-embed-active', isEmbed);
+  document.body.classList.toggle('embed-active', isEmbed);
   if (viewHost) viewHost.classList.toggle('embed-active', isEmbed);
   paneDynamic.classList.toggle('hidden', isEmbed);
   paneDrive.classList.toggle('hidden', view !== 'drive');
@@ -401,7 +412,7 @@ export async function renderCurrentView(expectedSeq = navSeq) {
         syncEmbedSession();
         if (!ipCareMounted) {
           ipCareMounted = true;
-          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=60');
+          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=63');
         }
         break;
       case 'terminal':
@@ -414,6 +425,204 @@ export async function renderCurrentView(expectedSeq = navSeq) {
   } catch (err) {
     if (expectedSeq !== navSeq) return;
     if (err && err.status !== 401) toast(err.message || '加载失败，请重试', 'err');
+  }
+}
+
+function renderMasterStatusLabel(ov) {
+  const el = document.getElementById('masterVerLabel');
+  if (!el || !ov || !ov.master_version) return;
+  const fullVer = String(ov.master_version).trim();
+  const shortVer = fullVer.split('-')[0] || fullVer;
+  const dotCls = ov.nodes_total === 0 ? 'online' : (ov.nodes_online > 0 ? 'online' : 'warn');
+  el.title = `v${fullVer} · 在线 ${ov.nodes_online}/${ov.nodes_total}`;
+  el.innerHTML = `<span class="status-dot ${dotCls}"></span><span class="brand-sub-text">v${esc(shortVer)} · 在线 ${ov.nodes_online}/${ov.nodes_total}</span>`;
+}
+
+/* ===== Global Command Palette (Ctrl+K / Cmd+K) ===== */
+let cmdNodesCache = [];
+let cmdNodesFetchedAt = 0;
+
+function closeCommandPalette() {
+  const root = document.getElementById('cmdPaletteRoot');
+  if (!root) return;
+  root.classList.add('hidden');
+  root.innerHTML = '';
+}
+
+function buildCommandItems(nodes) {
+  const items = [
+    { group: '导航页面', title: '节点总览', sub: '/nodes', kw: 'nodes 机器 服务器 探针', run: () => navigatePath('/nodes', true) },
+    { group: '导航页面', title: '容器管理 (Docker)', sub: '/docker', kw: 'docker compose 容器 镜像', run: () => navigatePath('/docker', true) },
+    { group: '导航页面', title: '网站托管 (Caddy)', sub: '/sites', kw: 'sites caddy 网站 反代 证书 https', run: () => navigatePath('/sites', true) },
+    { group: '导航页面', title: '私有组网 (EasyTier)', sub: '/mesh', kw: 'mesh easytier 组网 内网 转发', run: () => navigatePath('/mesh', true) },
+    { group: '导航页面', title: '防火墙联防', sub: '/firewall', kw: 'firewall nftables 防火墙 端口', run: () => navigatePath('/firewall', true) },
+    { group: '导航页面', title: '防火墙 · 黑名单工作台', sub: '/firewall/blacklist', kw: 'blacklist ban 封禁 黑名单', run: () => navigatePath('/firewall/blacklist', true) },
+    { group: '导航页面', title: '防火墙 · 全局白名单', sub: '/firewall/whitelist', kw: 'whitelist 白名单 放行', run: () => navigatePath('/firewall/whitelist', true) },
+    { group: '导航页面', title: '防火墙 · 联防策略', sub: '/firewall/policy', kw: 'policy 策略 扫描 诱饵', run: () => navigatePath('/firewall/policy', true) },
+    { group: '导航页面', title: '代理协议 (sing-box)', sub: '/proxy', kw: 'proxy singbox 代理 订阅 节点', run: () => navigatePath('/proxy', true) },
+    { group: '导航页面', title: 'IP 养护 (GeoPulse)', sub: '/ipcare', kw: 'ipcare geopulse 送中 风险 ip', run: () => navigatePath('/ipcare', true) },
+    { group: '导航页面', title: '多机网盘 (WebDAV)', sub: '/drive', kw: 'drive webdav 网盘 文件', run: () => navigatePath('/drive', true) },
+    { group: '导航页面', title: 'SSH 终端', sub: '/terminal', kw: 'ssh terminal shellpilot 终端', run: () => navigatePath('/terminal', true) },
+    { group: '导航页面', title: 'SSH 引擎与密钥设置', sub: '/terminal/settings', kw: 'ssh key 密钥 设置', run: () => navigatePath('/terminal/settings', true) },
+    { group: '导航页面', title: '系统设置 · 外观与 OTA', sub: '/settings', kw: 'settings theme ota 主题 更新', run: () => navigatePath('/settings', true) },
+    { group: '导航页面', title: '系统设置 · 账号与 2FA', sub: '/settings/account', kw: 'account password 2fa totp 密码', run: () => navigatePath('/settings/account', true) },
+    { group: '导航页面', title: '系统设置 · 网站安全防护', sub: '/settings/security', kw: 'security 安全 防护 防爆破', run: () => navigatePath('/settings/security', true) },
+  ];
+
+  for (const n of nodes) {
+    const label = n.alias || n.id;
+    const ip = n.public_ipv4 || n.public_ipv6 || '';
+    const stDot = n.status === 'online' ? '🟢' : (n.status === 'pending' ? '🟡' : '🔴');
+    const kwBase = `${label} ${n.id} ${ip} ${(n.sys_metrics && n.sys_metrics.os) || ''}`;
+    items.push({
+      group: '在线与托管节点',
+      title: `${stDot} ${label}`,
+      sub: ip ? `${ip} · 节点详情` : `${n.id} · 节点详情`,
+      kw: `${kwBase} detail 详情`,
+      run: () => navigatePath(`/nodes/${encodeURIComponent(n.id)}/overview`, true),
+    });
+    items.push({
+      group: '在线与托管节点',
+      title: `💻 SSH → ${label}`,
+      sub: ip || n.id,
+      kw: `${kwBase} ssh 终端 连接`,
+      run: () => navigatePath(`/terminal?hostName=${encodeURIComponent(label)}`, true),
+    });
+  }
+
+  items.push({
+    group: '快捷操作',
+    title: '🌓 切换明暗外观模式',
+    sub: '深色 / 浅色 / 跟随系统',
+    kw: 'dark light mode theme 深色 浅色 主题',
+    run: () => {
+      const next = cycleMode();
+      toast(`已切换为 ${next === 'dark' ? '深色' : next === 'light' ? '浅色' : '跟随系统'} 模式`);
+    },
+  });
+  for (const t of THEMES) {
+    items.push({
+      group: '快捷操作',
+      title: `🎨 切换主题：${t.name}`,
+      sub: t.id,
+      kw: `theme color 配色 主题 ${t.name} ${t.id}`,
+      run: () => {
+        applyTheme(t.id, getThemeState().mode, true);
+        toast(`已切换主题：${t.name}`, 'ok');
+      },
+    });
+  }
+  if (!isMobileViewport()) {
+    items.push({
+      group: '快捷操作',
+      title: '⇄ 折叠 / 展开左侧导航栏',
+      sub: '切换宽屏工作区',
+      kw: 'sidebar collapse expand 侧栏 折叠',
+      run: () => setDesktopCollapsed(!document.getElementById('sidebar').classList.contains('collapsed')),
+    });
+  }
+  return items;
+}
+
+function openCommandPalette() {
+  const loginOpen = !document.getElementById('loginModal').classList.contains('hidden');
+  if (loginOpen || !booted) return;
+  const root = document.getElementById('cmdPaletteRoot');
+  if (!root) return;
+
+  root.innerHTML = `
+    <div class="cmd-card" role="dialog" aria-label="快速跳转">
+      <div class="cmd-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="cmdSearchInput" class="cmd-input" placeholder="搜索页面、节点名称 / IP 或快捷操作..." autocomplete="off" />
+        <kbd class="cmd-kbd">ESC</kbd>
+      </div>
+      <div id="cmdList" class="cmd-list"></div>
+      <div class="cmd-footer">
+        <span>↑↓ 选择 · Enter 打开 · Esc 关闭</span>
+        <span id="cmdCount" class="mono"></span>
+      </div>
+    </div>
+  `;
+  root.classList.remove('hidden');
+  root.onclick = (e) => { if (e.target === root) closeCommandPalette(); };
+
+  const input = root.querySelector('#cmdSearchInput');
+  const listEl = root.querySelector('#cmdList');
+  const countEl = root.querySelector('#cmdCount');
+  let activeIdx = 0;
+  let filtered = [];
+
+  const renderList = () => {
+    const q = input.value.trim().toLowerCase();
+    const all = buildCommandItems(cmdNodesCache);
+    filtered = q
+      ? all.filter(it => `${it.title} ${it.sub} ${it.kw}`.toLowerCase().includes(q))
+      : all;
+    if (activeIdx >= filtered.length) activeIdx = 0;
+    if (countEl) countEl.textContent = `${filtered.length} 项`;
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="cmd-empty">没有匹配「${esc(input.value.trim())}」的结果</div>`;
+      return;
+    }
+    let lastGroup = '';
+    const html = [];
+    filtered.forEach((it, idx) => {
+      if (it.group !== lastGroup) {
+        lastGroup = it.group;
+        html.push(`<div class="cmd-group">${esc(it.group)}</div>`);
+      }
+      html.push(`
+        <button type="button" class="cmd-item ${idx === activeIdx ? 'active' : ''}" data-cmd-idx="${idx}">
+          <span class="cmd-item-main">
+            <span class="cmd-item-title">${esc(it.title)}</span>
+          </span>
+          <span class="cmd-item-sub">${esc(it.sub)}</span>
+        </button>
+      `);
+    });
+    listEl.innerHTML = html.join('');
+    listEl.querySelectorAll('[data-cmd-idx]').forEach(btn => {
+      btn.onclick = () => {
+        const item = filtered[Number(btn.dataset.cmdIdx)];
+        closeCommandPalette();
+        if (item && item.run) item.run();
+      };
+    });
+    const actEl = listEl.querySelector('.cmd-item.active');
+    if (actEl) actEl.scrollIntoView({ block: 'nearest' });
+  };
+
+  input.oninput = () => { activeIdx = 0; renderList(); };
+  input.onkeydown = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeCommandPalette();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (filtered.length) { activeIdx = (activeIdx + 1) % filtered.length; renderList(); }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filtered.length) { activeIdx = (activeIdx - 1 + filtered.length) % filtered.length; renderList(); }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const item = filtered[activeIdx];
+      closeCommandPalette();
+      if (item && item.run) item.run();
+    }
+  };
+
+  renderList();
+  input.focus();
+
+  if (Date.now() - cmdNodesFetchedAt > 20000) {
+    api('/api/nodes').then(arr => {
+      if (Array.isArray(arr)) {
+        cmdNodesCache = arr;
+        cmdNodesFetchedAt = Date.now();
+        if (!root.classList.contains('hidden')) renderList();
+      }
+    }).catch(() => {});
   }
 }
 
@@ -432,11 +641,7 @@ async function bootAfterAuth() {
       applyTheme(prefs.theme, srvMode, false);
     }
   }).catch(() => {});
-  api('/api/overview').then(ov => {
-    if (ov && ov.master_version) {
-      document.getElementById('masterVerLabel').textContent = `v${ov.master_version} · 在线 ${ov.nodes_online}/${ov.nodes_total}`;
-    }
-  }).catch(() => {});
+  api('/api/overview').then(renderMasterStatusLabel).catch(() => {});
 
   const initial = parseRouteURL();
   await switchView(initial.view, { ...initial.opts, fromRouter: true });
@@ -448,15 +653,12 @@ async function bootAfterAuth() {
     if (loginOpen || document.hidden) return;
     if (!(await ensureAuthAlive(0))) return;
     const modalOpen = !document.getElementById('modalRoot').classList.contains('hidden');
+    const cmdOpen = !document.getElementById('cmdPaletteRoot')?.classList.contains('hidden');
     const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-    if (!modalOpen && !typing && activeView === 'nodes' && !isNodeDetailOpen()) {
+    if (!modalOpen && !cmdOpen && !typing && activeView === 'nodes' && !isNodeDetailOpen()) {
       renderCurrentView();
     }
-    api('/api/overview').then(ov => {
-      if (ov && ov.master_version) {
-        document.getElementById('masterVerLabel').textContent = `v${ov.master_version} · 在线 ${ov.nodes_online}/${ov.nodes_total}`;
-      }
-    }).catch(() => {});
+    api('/api/overview').then(renderMasterStatusLabel).catch(() => {});
   }, 5000);
 }
 
@@ -521,8 +723,32 @@ async function main() {
   });
 
   document.getElementById('btnLoginSubmit').onclick = doLogin;
+  document.getElementById('loginUser').onkeydown = (e) => { if (e.key === 'Enter') document.getElementById('loginPass').focus(); };
   document.getElementById('loginPass').onkeydown = (e) => { if (e.key === 'Enter') doLogin(); };
   document.getElementById('loginTotp').onkeydown = (e) => { if (e.key === 'Enter') doLogin(); };
+  const btnTogglePass = document.getElementById('btnLoginTogglePass');
+  if (btnTogglePass) {
+    btnTogglePass.onclick = () => {
+      const inp = document.getElementById('loginPass');
+      if (!inp) return;
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      btnTogglePass.style.color = show ? 'var(--ui-accent)' : '';
+    };
+  }
+
+  const btnCmd = document.getElementById('btnCmdPalette');
+  if (btnCmd) btnCmd.onclick = openCommandPalette;
+  const btnMobSearch = document.getElementById('btnMobileSearch');
+  if (btnMobSearch) btnMobSearch.onclick = openCommandPalette;
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      const root = document.getElementById('cmdPaletteRoot');
+      if (root && !root.classList.contains('hidden')) closeCommandPalette();
+      else openCommandPalette();
+    }
+  });
 
   if (!isMobileViewport() && localStorage.getItem('omnipulse_side_collapsed') === '1') {
     setDesktopCollapsed(true);

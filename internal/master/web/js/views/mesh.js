@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=60';
+import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=63';
 
 let selectedMeshNodeID = '';
 

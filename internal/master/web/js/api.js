@@ -113,11 +113,29 @@ export async function api(path, opts = {}) {
 export function toast(msg, kind = 'info') {
   const box = document.getElementById('toastBox');
   if (!box) return;
+  while (box.children.length >= 4) {
+    box.firstElementChild.remove();
+  }
   const el = document.createElement('div');
-  el.className = 'toast' + (kind === 'err' ? ' err' : kind === 'ok' ? ' ok' : '');
-  el.textContent = msg;
+  const cls = kind === 'err' ? ' err' : kind === 'ok' ? ' ok' : kind === 'warn' ? ' warn' : '';
+  const icon = kind === 'err' ? '✕' : kind === 'ok' ? '✓' : kind === 'warn' ? '!' : 'i';
+  el.className = 'toast' + cls;
+  el.title = '点击关闭';
+  const ic = document.createElement('span');
+  ic.style.cssText = 'font-weight:700;flex-shrink:0;line-height:1.4';
+  ic.textContent = icon;
+  const txt = document.createElement('span');
+  txt.textContent = String(msg ?? '');
+  el.append(ic, txt);
+  const dismiss = () => {
+    if (el.dataset.leaving) return;
+    el.dataset.leaving = '1';
+    el.classList.add('is-leaving');
+    setTimeout(() => el.remove(), 200);
+  };
+  el.onclick = dismiss;
   box.appendChild(el);
-  setTimeout(() => el.remove(), 3400);
+  setTimeout(dismiss, kind === 'err' ? 4600 : 3400);
 }
 
 export async function copyText(text) {
@@ -151,11 +169,21 @@ export function fmtBytes(bytes) {
   return `${v.toFixed(v >= 10 ? 1 : 2)} ${units[idx]}`;
 }
 
+let modalEscHandler = null;
+
 export function showModal(html) {
   const root = document.getElementById('modalRoot');
   root.innerHTML = `<div class="modal-card">${html}</div>`;
   root.classList.remove('hidden');
   root.onclick = (e) => { if (e.target === root) closeModal(); };
+  if (modalEscHandler) document.removeEventListener('keydown', modalEscHandler);
+  modalEscHandler = (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal();
+    }
+  };
+  document.addEventListener('keydown', modalEscHandler);
   return root.querySelector('.modal-card');
 }
 
@@ -163,6 +191,10 @@ export function closeModal() {
   const root = document.getElementById('modalRoot');
   root.classList.add('hidden');
   root.innerHTML = '';
+  if (modalEscHandler) {
+    document.removeEventListener('keydown', modalEscHandler);
+    modalEscHandler = null;
+  }
 }
 
 let routeNavigator = null;

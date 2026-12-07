@@ -4,42 +4,48 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OmniPulse — 个人多机基础设施中枢</title>
-  <link rel="stylesheet" href="/css/themes.css?v=60">
-  <link rel="stylesheet" href="/css/app.css?v=60">
-  <script src="/js/preboot.js?v=60"></script>
+  <link rel="stylesheet" href="/css/themes.css?v=63">
+  <link rel="stylesheet" href="/css/app.css?v=63">
+  <script src="/js/preboot.js?v=63"></script>
 </head>
 <body>
-  <div id="toastBox" class="toast-box"></div>
+  <div id="toastBox" class="toast-box" aria-live="polite"></div>
 
   <!-- 登录遮罩 -->
-  <div id="loginModal" class="modal-backdrop hidden">
-    <div class="modal-card" style="max-width:390px">
-      <div style="display:flex;align-items:center;gap:10px">
-        <div class="brand-logo">OP</div>
+  <div id="loginModal" class="modal-backdrop login-backdrop hidden">
+    <div class="modal-card login-card">
+      <div class="login-brand">
+        <div class="brand-logo login-logo">OP</div>
         <div>
-          <div style="font-weight:700;font-size:16px">OmniPulse 中枢</div>
-          <div class="muted" style="font-size:12px">探针 · 容器 · 网站 · 防火墙 · 网盘 · 养护 · SSH</div>
+          <div class="login-title">OmniPulse 中枢</div>
+          <div class="muted login-sub">探针 · 容器 · 网站 · 防火墙 · 网盘 · 养护 · SSH</div>
         </div>
       </div>
       <div class="form-row">
-        <label>管理员账号</label>
+        <label for="loginUser">管理员账号</label>
         <input id="loginUser" class="input" value="admin" autocomplete="username" />
       </div>
       <div class="form-row">
-        <label>管理员密码</label>
-        <input id="loginPass" class="input" type="password" autocomplete="current-password" placeholder="输入密码" />
+        <label for="loginPass">管理员密码</label>
+        <div class="pass-field">
+          <input id="loginPass" class="input" type="password" autocomplete="current-password" placeholder="输入密码" />
+          <button type="button" id="btnLoginTogglePass" class="pass-toggle" title="显示/隐藏密码" aria-label="显示或隐藏密码">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
       </div>
       <div id="loginTotpRow" class="form-row hidden">
-        <label>2FA 两步验证码（或恢复码）</label>
-        <input id="loginTotp" class="input mono" placeholder="6 位动态验证码" />
+        <label for="loginTotp">2FA 两步验证码（或恢复码）</label>
+        <input id="loginTotp" class="input mono" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位动态验证码" />
       </div>
-      <div id="loginErr" style="color:var(--ui-danger);font-size:12px"></div>
-      <button id="btnLoginSubmit" class="btn primary" style="width:100%;padding:9px">登录控制台</button>
+      <div id="loginErr" class="login-err"></div>
+      <button id="btnLoginSubmit" class="btn primary login-submit">登录控制台</button>
     </div>
   </div>
 
-  <!-- 通用弹窗容器 -->
+  <!-- 通用弹窗容器与快速跳转面板 -->
   <div id="modalRoot" class="modal-backdrop hidden"></div>
+  <div id="cmdPaletteRoot" class="modal-backdrop cmd-backdrop hidden"></div>
   <div id="sideBackdrop" class="side-backdrop hidden"></div>
 
   <!-- 主布局：固定左侧栏 + 右侧工作区 -->
@@ -50,46 +56,68 @@
           <div class="brand-logo">OP</div>
           <div class="brand-text">
             <div class="brand-name">OmniPulse</div>
-            <div id="masterVerLabel" class="brand-sub">v1.0 · 在线</div>
+            <div id="masterVerLabel" class="brand-sub"><span class="status-dot online"></span>v1.0 · 在线</div>
           </div>
         </a>
-        <button id="btnCollapseSide" class="btn icon sm" title="折叠侧栏">⇄</button>
+        <button id="btnCollapseSide" class="btn icon sm" title="折叠侧栏" aria-label="折叠侧栏">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+        </button>
       </div>
 
-      <nav class="side-nav" id="sideNav">
-        <a class="nav-btn" href="/nodes" data-view="nodes" data-nav><span class="nav-ic">📊</span><span class="nav-label">节点</span></a>
-        <a class="nav-btn" href="/docker" data-view="docker" data-nav><span class="nav-ic">🐳</span><span class="nav-label">容器管理</span></a>
-        <a class="nav-btn" href="/sites" data-view="sites" data-nav><span class="nav-ic">🌐</span><span class="nav-label">网站托管</span></a>
-        <a class="nav-btn" href="/mesh" data-view="mesh" data-nav><span class="nav-ic">🕸️</span><span class="nav-label">私有组网</span></a>
-        <a class="nav-btn" href="/firewall" data-view="firewall" data-nav><span class="nav-ic">🛡️</span><span class="nav-label">防火墙联防</span></a>
-        <a class="nav-btn" href="/proxy" data-view="proxy" data-nav><span class="nav-ic">🚀</span><span class="nav-label">代理协议</span></a>
-        <a class="nav-btn" href="/drive" data-view="drive" data-nav><span class="nav-ic">📁</span><span class="nav-label">多机网盘</span></a>
-        <a class="nav-btn" href="/ipcare" data-view="ipcare" data-nav><span class="nav-ic">🌍</span><span class="nav-label">IP 养护</span></a>
-        <a class="nav-btn" href="/terminal" data-view="terminal" data-nav><span class="nav-ic">💻</span><span class="nav-label">SSH 终端</span></a>
-        <a class="nav-btn" href="/settings" data-view="settings" data-nav><span class="nav-ic">⚙️</span><span class="nav-label">系统设置</span></a>
+      <div class="side-search-wrap">
+        <button id="btnCmdPalette" class="side-search-btn" type="button" title="快速搜索节点与页面 (Ctrl+K / ⌘K)">
+          <span class="side-search-left">
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span>快速跳转...</span>
+          </span>
+          <kbd class="cmd-kbd">⌘K</kbd>
+        </button>
+      </div>
+
+      <nav class="side-nav" id="sideNav" aria-label="主导航">
+        <div class="nav-group-label">核心运维</div>
+        <a class="nav-btn" href="/nodes" data-view="nodes" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="3" rx="2"/><rect width="20" height="8" x="2" y="13" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></span><span class="nav-label">节点</span></a>
+        <a class="nav-btn" href="/docker" data-view="docker" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span><span class="nav-label">容器管理</span></a>
+        <a class="nav-btn" href="/sites" data-view="sites" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></span><span class="nav-label">网站托管</span></a>
+
+        <div class="nav-group-label">网络与安全</div>
+        <a class="nav-btn" href="/mesh" data-view="mesh" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg></span><span class="nav-label">私有组网</span></a>
+        <a class="nav-btn" href="/firewall" data-view="firewall" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></span><span class="nav-label">防火墙联防</span></a>
+        <a class="nav-btn" href="/proxy" data-view="proxy" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg></span><span class="nav-label">代理协议</span></a>
+        <a class="nav-btn" href="/ipcare" data-view="ipcare" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span><span class="nav-label">IP 养护</span></a>
+
+        <div class="nav-group-label">存储与工具</div>
+        <a class="nav-btn" href="/drive" data-view="drive" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg></span><span class="nav-label">多机网盘</span></a>
+        <a class="nav-btn" href="/terminal" data-view="terminal" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></span><span class="nav-label">SSH 终端</span></a>
+        <a class="nav-btn" href="/settings" data-view="settings" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span><span class="nav-label">系统设置</span></a>
       </nav>
 
       <div class="side-footer">
         <div class="theme-quick-row">
-          <div class="swatch-row" id="quickSwatches">
-            <button class="swatch" data-theme-pick="amber" style="background:#e2a85c" title="琥珀炭黑"></button>
-            <button class="swatch" data-theme-pick="cobalt" style="background:#3b82f6" title="深空钴蓝"></button>
-            <button class="swatch" data-theme-pick="emerald" style="background:#10b981" title="翡翠极光"></button>
-            <button class="swatch" data-theme-pick="violet" style="background:#818cf8" title="星云紫灰"></button>
-            <button class="swatch" data-theme-pick="mono" style="background:#888888" title="纯粹黑白"></button>
+          <div class="swatch-row" id="quickSwatches" role="group" aria-label="主题配色">
+            <button class="swatch" data-theme-pick="amber" style="background:#e2a85c" title="琥珀炭黑" aria-label="琥珀炭黑"></button>
+            <button class="swatch" data-theme-pick="cobalt" style="background:#3b82f6" title="深空钴蓝" aria-label="深空钴蓝"></button>
+            <button class="swatch" data-theme-pick="emerald" style="background:#10b981" title="翡翠极光" aria-label="翡翠极光"></button>
+            <button class="swatch" data-theme-pick="violet" style="background:#818cf8" title="星云紫灰" aria-label="星云紫灰"></button>
+            <button class="swatch" data-theme-pick="mono" style="background:#888888" title="纯粹黑白" aria-label="纯粹黑白"></button>
           </div>
-          <button id="btnQuickMode" class="btn sm icon" title="切换明暗">🌓</button>
+          <button id="btnQuickMode" class="btn sm icon" title="切换明暗模式" aria-label="切换明暗模式">🌓</button>
         </div>
-        <button id="btnLogout" class="nav-btn"><span class="nav-ic">🚪</span><span class="nav-label">退出登录</span></button>
+        <button id="btnLogout" class="nav-btn nav-logout"><span class="nav-ic"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg></span><span class="nav-label">退出登录</span></button>
       </div>
     </aside>
 
     <div id="mainArea" class="main-area">
-      <button id="btnDesktopExpand" class="btn sm desktop-expand hidden" title="展开侧边栏">☰ 菜单</button>
+      <button id="btnDesktopExpand" class="btn sm desktop-expand hidden" title="展开侧边栏" aria-label="展开侧边栏">☰ 菜单</button>
       <div class="mobile-bar">
-        <button id="btnMobileMenu" class="btn sm">☰ 菜单</button>
+        <button id="btnMobileMenu" class="btn sm" aria-label="打开菜单">☰ 菜单</button>
         <strong id="mobileViewTitle">OmniPulse</strong>
-        <button id="btnMobileMode" class="btn sm">🌓</button>
+        <div class="btn-row" style="gap:6px">
+          <button id="btnMobileSearch" class="btn sm icon" title="快速跳转" aria-label="快速跳转">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          </button>
+          <button id="btnMobileMode" class="btn sm icon" title="切换明暗" aria-label="切换明暗">🌓</button>
+        </div>
       </div>
       <main id="viewHost" class="view-host">
         <div id="paneDynamic" class="view-pane"></div>
@@ -100,6 +128,6 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=60"></script>
+  <script type="module" src="/js/app.js?v=63"></script>
 </body>
 </html>

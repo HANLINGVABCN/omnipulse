@@ -2,7 +2,7 @@
 :root {
   --ui-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   --ui-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, ui-monospace, monospace;
-  --ui-radius: 9px;
+  --ui-radius: 10px;
   --ui-radius-sm: 6px;
   --ui-ok: #22c55e;
   --ui-ok-soft: rgba(34, 197, 94, 0.14);
@@ -10,6 +10,8 @@
   --ui-warn-soft: rgba(245, 158, 11, 0.15);
   --ui-danger: #ef4444;
   --ui-danger-soft: rgba(239, 68, 68, 0.15);
+  --ui-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.16);
+  --ui-backdrop: rgba(4, 6, 10, 0.66);
 }
 
 /* 1. Amber Charcoal (琥珀炭黑) */
@@ -49,6 +51,8 @@
   --ui-term-bg: #18181b;
   --ui-term-fg: #f4f4f5;
   --ui-shadow: 0 10px 26px rgba(28, 25, 23, 0.08);
+  --ui-shadow-sm: 0 2px 8px rgba(28, 25, 23, 0.05);
+  --ui-backdrop: rgba(28, 25, 23, 0.42);
 }
 
 /* 2. Cobalt Space (深空钴蓝) */
@@ -87,6 +91,8 @@
   --ui-term-bg: #0f172a;
   --ui-term-fg: #e2e8f0;
   --ui-shadow: 0 10px 26px rgba(15, 23, 42, 0.08);
+  --ui-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.05);
+  --ui-backdrop: rgba(15, 23, 42, 0.42);
 }
 
 /* 3. Emerald Aurora (翡翠极光) */
@@ -125,6 +131,8 @@
   --ui-term-bg: #0f241d;
   --ui-term-fg: #ecfdf5;
   --ui-shadow: 0 10px 26px rgba(6, 78, 59, 0.08);
+  --ui-shadow-sm: 0 2px 8px rgba(6, 78, 59, 0.05);
+  --ui-backdrop: rgba(6, 78, 59, 0.4);
 }
 
 /* 4. Violet Nebula (星云紫灰) */
@@ -163,6 +171,8 @@
   --ui-term-bg: #16152b;
   --ui-term-fg: #eef2ff;
   --ui-shadow: 0 10px 26px rgba(49, 46, 129, 0.08);
+  --ui-shadow-sm: 0 2px 8px rgba(49, 46, 129, 0.05);
+  --ui-backdrop: rgba(30, 27, 75, 0.42);
 }
 
 /* 5. Pure Monochrome (纯粹黑白) */
@@ -201,4 +211,6 @@
   --ui-term-bg: #111111;
   --ui-term-fg: #fafafa;
   --ui-shadow: 0 10px 26px rgba(0, 0, 0, 0.07);
+  --ui-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.05);
+  --ui-backdrop: rgba(0, 0, 0, 0.4);
 }

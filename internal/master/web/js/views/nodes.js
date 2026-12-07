@@ -1,7 +1,37 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=60';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=63';
 
 let selectedNodeDetailID = '';
 let nodeDetailTab = 'overview'; // 'overview' | 'config'
+let nodeSearchQuery = '';
+let nodeStatusFilter = 'all'; // 'all' | 'online' | 'offline' | 'alert'
+let nodeSortBy = 'default'; // 'default' | 'cpu' | 'mem' | 'disk' | 'net' | 'name'
+let nodeLayoutMode = (() => {
+  try { return localStorage.getItem('omnipulse_nodes_layout') === 'table' ? 'table' : 'cards'; } catch { return 'cards'; }
+})();
+
+function barTone(pct) {
+  if (pct >= 90) return ' is-danger';
+  if (pct >= 75) return ' is-warn';
+  return '';
+}
+
+function getNodeMetrics(n) {
+  const sm = n.sys_metrics || {};
+  const cpuPct = Math.round(sm.cpu_percent || 0);
+  const memPct = sm.mem_total ? Math.round((sm.mem_used / sm.mem_total) * 100) : 0;
+  const diskPct = sm.disk_total ? Math.round((sm.disk_used / sm.disk_total) * 100) : 0;
+  const netRate = (sm.net_rx_rate || 0) + (sm.net_tx_rate || 0);
+  return { sm, cpuPct, memPct, diskPct, netRate };
+}
+
+function isNodeAlert(n, ipHealth, ssh, fw, ota, m) {
+  if (ipHealth?.cn_locked || ipHealth?.high_risk) return true;
+  if (fw.state === 'rolled_back' || fw.state === 'pending_confirm') return true;
+  if (ota && ota.update_available && n.status === 'online') return true;
+  if (n.capabilities?.shellpilot && ssh.state && !['online', 'connecting', 'pending', 'disabled'].includes(ssh.state)) return true;
+  if (n.status === 'online' && (m.cpuPct >= 85 || m.memPct >= 85 || m.diskPct >= 85)) return true;
+  return false;
+}
 
 export function isNodeDetailOpen() {
   return !!selectedNodeDetailID;
@@ -57,15 +87,28 @@ async function renderNodeListPage(container, ctx) {
   const fwByID = Object.fromEntries((fwData.nodes || []).map(f => [f.node_id, f]));
 
   const onlineCount = nodes.filter(n => n.status === 'online').length;
+  const offlineCount = nodes.length - onlineCount;
   const meshCount = (meshData.nodes || []).filter(m => m.enabled).length;
   const fwCount = (fwData.nodes || []).filter(f => f.takeover_enabled).length;
   const lockCount = nodes.filter(n => n.protected_lock).length;
+
+  const enriched = nodes.map((n, idx) => {
+    const m = getNodeMetrics(n);
+    const mn = meshByID[n.id] || {};
+    const fw = fwByID[n.id] || {};
+    const ssh = (sshMap && sshMap[n.id]) || {};
+    const ota = otaByID[n.id] || null;
+    const ipHealth = summarizeProfilesHealth(n.profiles);
+    const hasAlert = isNodeAlert(n, ipHealth, ssh, fw, ota, m);
+    return { n, idx, m, mn, fw, ssh, ota, ipHealth, hasAlert };
+  });
+  const alertCount = enriched.filter(x => x.hasAlert).length;
 
   container.innerHTML = `
     <div class="page-head">
       <div>
         <div class="page-title">节点</div>
-        <div class="page-desc">统一管理全部机器探针、SSH 自动托管与一键 OTA 更新；点击任意机器进入详情</div>
+        <div class="page-desc">统一管理全部机器探针、SSH 自动托管与一键 OTA 更新；点击任意机器进入详情，点击 IP 标签可快捷复制</div>
       </div>
       <div class="btn-row">
         <button id="btnCheckOTAAll" class="btn sm">🔍 检测更新</button>
@@ -82,102 +125,378 @@ async function renderNodeListPage(container, ctx) {
       <div class="kpi-cell"><span class="kpi-k">高敏保护锁</span><span class="kpi-v">${lockCount}</span></div>
     </div>
 
-    <div class="grid-cards">
-      ${nodes.length === 0 ? `<div class="card muted">暂无节点，点击右上角「+ 添加机器」即可生成带功能开关的一键安装脚本。</div>` : nodes.map(n => {
-        const sm = n.sys_metrics || {};
-        const mn = meshByID[n.id] || {};
-        const fw = fwByID[n.id] || {};
-        const ssh = (sshMap && sshMap[n.id]) || {};
-        const ota = otaByID[n.id] || null;
-        const ipHealth = summarizeProfilesHealth(n.profiles);
-        const memPct = sm.mem_total ? Math.round((sm.mem_used / sm.mem_total) * 100) : 0;
-        const diskPct = sm.disk_total ? Math.round((sm.disk_used / sm.disk_total) * 100) : 0;
-        const cpuPct = Math.round(sm.cpu_percent || 0);
-        const stBadge = n.status === 'online' ? 'ok' : (n.status === 'pending' ? 'warn' : 'danger');
-        const stText = n.status === 'online' ? '在线' : (n.status === 'pending' ? '待安装' : '离线');
-
-        const sshViaTunnel = !!ssh.via_tunnel || ssh.synced_addr === 'agent-tunnel';
-        const sshAddr = sshViaTunnel ? '' : (ssh.synced_addr || (mn.enabled && mn.status === 'running' && mn.mesh_ip ? mn.mesh_ip : (n.public_ipv4 || n.public_ipv6 || '')));
-        const sshUser = ssh.ssh_user || n.ssh_user || '';
-        const sshPort = ssh.ssh_port || n.ssh_port || 0;
-        const linkKind = sshViaTunnel ? 'Agent 专线' : (ssh.via_mesh ? '私网' : '公网');
-        let sshStrip = '';
-        if (ssh.state === 'disabled' || (!n.capabilities?.shellpilot)) {
-          sshStrip = `<span class="muted">SSH 自动托管未开启</span>`;
-        } else if (ssh.auto_pending && !ssh.host_id) {
-          sshStrip = `<span>⏳ SSH 等待上线自动探测端口与用户</span>`;
-        } else if (ssh.state === 'online') {
-          sshStrip = sshViaTunnel
-            ? `<span>🟢 SSH <strong>Agent 加密专线</strong> <span class="mono muted">(${esc(sshUser || 'root')} :${sshPort})</span> · 免密</span>`
-            : `<span>🟢 SSH <strong class="mono">${esc(sshUser)}@${esc(sshAddr)}:${sshPort}</strong> · ${linkKind} · 公钥免密</span>`;
-        } else if (ssh.state === 'connecting' || ssh.state === 'pending') {
-          sshStrip = sshViaTunnel
-            ? `<span>🟡 SSH <strong>Agent 加密专线</strong> · 正在探测...</span>`
-            : `<span>🟡 SSH ${sshAddr ? `<span class="mono">${esc(sshUser || 'auto')}@${esc(sshAddr)}:${sshPort || '?'}</span> · ` : ''}正在探测...</span>`;
-        } else {
-          sshStrip = `<span style="color:var(--ui-danger)">🔴 SSH 离线 · ${esc(ssh.error_zh || ssh.error || '连接失败')}</span><button class="btn sm" data-act="resync-ssh" data-id="${esc(n.id)}" style="margin-left:auto">重同步</button>`;
-        }
-
-        return `
-          <div class="card clickable-card node-open-card" data-node-card="${esc(n.id)}" style="${ipHealth?.cn_locked ? 'border-color:var(--ui-danger)' : ''}">
-            <div class="card-head">
-              <div>
-                <div class="card-title"><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a></div>
-                <div class="muted mono" style="font-size:11px">${esc(n.id)} · ${esc(n.privilege_tier || 'nonroot')}</div>
-              </div>
-              <div class="btn-row">
-                ${ota && ota.updating
-                  ? `<span class="badge accent">⏳ 更新中</span>`
-                  : (ota && ota.update_available && n.status === 'online'
-                    ? `<button class="btn sm primary" data-act="ota-node" data-id="${esc(n.id)}" title="发现新版本，点击立即热更新" style="padding:2px 8px;font-size:11.5px">⬆️ 更新</button>`
-                    : '')}
-                <span class="badge ${stBadge}">${stText}</span>
-                <a data-nav href="/nodes/${encodeURIComponent(n.id)}/overview" style="color:var(--ui-accent);font-size:12px;font-weight:600;text-decoration:none">详情 ›</a>
-              </div>
-            </div>
-
-            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:11.5px">
-              ${n.public_ipv4 ? `<span class="badge mono">公网 ${esc(n.public_ipv4)}</span>` : ''}
-              ${mn.enabled && mn.mesh_ip ? `<span class="badge accent mono">私网 ${esc(mn.mesh_ip)}</span>` : ''}
-              ${renderIPHealthBadges(ipHealth)}
-              ${envBadgesHTML(n.sys_metrics)}
-              ${fw.takeover_enabled ? `<span class="badge ${fw.state === 'pending_confirm' ? 'warn' : fw.strict_whitelist ? 'warn' : 'ok'}">${fw.state === 'pending_confirm' ? '⏳ 防火墙待确认' : fw.strict_whitelist ? '🛡️ 严格白名单' : '🛡️ 防火墙'}</span>` : ''}
-              ${fw.state === 'rolled_back' ? `<span class="badge danger">↩️ 防火墙已回滚</span>` : ''}
-            </div>
-
-            <div style="display:grid;gap:7px;font-size:12px;margin-bottom:12px">
-              <div>
-                <div style="display:flex;justify-content:space-between"><span>CPU (${sm.cpu_cores || '-'}核)</span><span class="mono">${cpuPct}% · Load ${(sm.load1 || 0).toFixed(2)}</span></div>
-                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, cpuPct)}%"></div></div>
-              </div>
-              <div>
-                <div style="display:flex;justify-content:space-between"><span>内存</span><span class="mono">${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} (${memPct}%)</span></div>
-                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, memPct)}%"></div></div>
-              </div>
-              <div>
-                <div style="display:flex;justify-content:space-between"><span>磁盘</span><span class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)} (${diskPct}%)</span></div>
-                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, diskPct)}%"></div></div>
-              </div>
-              <div class="muted mono" style="font-size:11px;display:flex;justify-content:space-between">
-                <span>↓ ${fmtBytes(sm.net_rx_rate)}/s · ↑ ${fmtBytes(sm.net_tx_rate)}/s</span>
-                <span>${esc(sm.os || '')}</span>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;background:var(--ui-surface-2);border:1px solid var(--ui-border);font-size:11.5px;flex-wrap:wrap">
-                ${sshStrip}
-              </div>
-            </div>
-
-            <div class="btn-row node-card-actions">
-              <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">节点详情</a>
-              <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">打开 SSH</a>
-              <button class="btn sm" data-act="reissue" data-id="${esc(n.id)}">重签命令</button>
-              <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}">删除</button>
-            </div>
+    ${nodes.length > 0 ? `
+      <div class="nodes-toolbar">
+        <div class="nodes-toolbar-left">
+          <div class="nodes-search-box">
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="nodeSearchInput" class="input" placeholder="筛选名称 / ID / IP / 系统..." value="${esc(nodeSearchQuery)}" />
+            <button id="btnNodeSearchClear" type="button" class="nodes-search-clear ${nodeSearchQuery ? '' : 'hidden'}" title="清空搜索">✕</button>
           </div>
-        `;
-      }).join('')}
-    </div>
+          <div class="filter-pills" id="nodeFilterPills">
+            <button type="button" class="filter-pill ${nodeStatusFilter === 'all' ? 'active' : ''}" data-nf="all">全部 <span class="pill-cnt">${nodes.length}</span></button>
+            <button type="button" class="filter-pill ${nodeStatusFilter === 'online' ? 'active' : ''}" data-nf="online">在线 <span class="pill-cnt">${onlineCount}</span></button>
+            <button type="button" class="filter-pill ${nodeStatusFilter === 'offline' ? 'active' : ''}" data-nf="offline">离线/待装 <span class="pill-cnt">${offlineCount}</span></button>
+            <button type="button" class="filter-pill ${nodeStatusFilter === 'alert' ? 'active' : ''}" data-nf="alert">需关注 <span class="pill-cnt">${alertCount}</span></button>
+          </div>
+        </div>
+        <div class="nodes-toolbar-right">
+          <select id="nodeSortSelect" class="input nodes-sort-select" aria-label="排序方式">
+            <option value="default" ${nodeSortBy === 'default' ? 'selected' : ''}>默认排序</option>
+            <option value="cpu" ${nodeSortBy === 'cpu' ? 'selected' : ''}>CPU 降序</option>
+            <option value="mem" ${nodeSortBy === 'mem' ? 'selected' : ''}>内存降序</option>
+            <option value="disk" ${nodeSortBy === 'disk' ? 'selected' : ''}>磁盘降序</option>
+            <option value="net" ${nodeSortBy === 'net' ? 'selected' : ''}>流量降序</option>
+            <option value="name" ${nodeSortBy === 'name' ? 'selected' : ''}>名称 A-Z</option>
+          </select>
+          <div class="view-seg" role="group" aria-label="视图模式">
+            <button type="button" class="view-seg-btn ${nodeLayoutMode === 'cards' ? 'active' : ''}" data-nl="cards" title="卡片视图">⊞ 卡片</button>
+            <button type="button" class="view-seg-btn ${nodeLayoutMode === 'table' ? 'active' : ''}" data-nl="table" title="紧凑列表视图">☰ 列表</button>
+          </div>
+        </div>
+      </div>
+    ` : ''}
+
+    <div id="nodesListBody"></div>
   `;
+
+  const listBody = container.querySelector('#nodesListBody');
+
+  const bindListEvents = () => {
+    listBody.querySelectorAll('[data-copy-ip]').forEach(el => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        copyText(el.dataset.copyIp);
+      };
+    });
+
+    listBody.querySelectorAll('.node-card-actions').forEach(row => {
+      row.onclick = (e) => e.stopPropagation();
+    });
+
+    listBody.querySelectorAll('.node-open-card').forEach(card => {
+      card.onclick = (e) => {
+        if (e.target.closest('a, button, input, select, label, [data-copy-ip]')) return;
+        navigateTo(`nodes/${encodeURIComponent(card.dataset.nodeCard)}/overview`);
+      };
+    });
+
+    const btnReset = listBody.querySelector('#btnResetNodeFilter');
+    if (btnReset) {
+      btnReset.onclick = () => {
+        nodeSearchQuery = '';
+        nodeStatusFilter = 'all';
+        const inp = container.querySelector('#nodeSearchInput');
+        if (inp) inp.value = '';
+        const clr = container.querySelector('#btnNodeSearchClear');
+        if (clr) clr.classList.add('hidden');
+        container.querySelectorAll('[data-nf]').forEach(p => p.classList.toggle('active', p.dataset.nf === 'all'));
+        paintNodesBody();
+      };
+    }
+
+    listBody.querySelectorAll('[data-act]').forEach(btn => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.id;
+        const act = btn.dataset.act;
+        if (act === 'detail') {
+          selectedNodeDetailID = id;
+          nodeDetailTab = 'overview';
+          renderNodesView(container, ctx);
+        } else if (act === 'reissue') {
+          const res = await api('/api/nodes/reissue-install', { method: 'POST', json: { node_id: id } });
+          showInstallScriptModal(res);
+        } else if (act === 'ssh' && ctx.switchView) {
+          ctx.switchView('terminal', {
+            openHostId: btn.dataset.hostId || '',
+            openHostName: btn.dataset.hostName || '',
+          });
+        } else if (act === 'ota-node') {
+          try {
+            const res = await api('/api/ota/update', { method: 'POST', json: { node_id: id } });
+            toast(`已向节点下发热更新（目标 v${res.target_version || ''}），约 3~10 秒后自动刷新状态`, 'ok');
+            renderNodesView(container, ctx);
+            scheduleFollowUpRefresh('nodes-ota-' + id, async () => {
+              await renderNodesView(container, ctx);
+              const st = await api('/api/ota/status').catch(() => null);
+              const info = st && st.nodes && st.nodes[id];
+              return !!(info && !info.updating && !info.update_available);
+            }, [2000, 5000, 9000, 14000, 20000]);
+          } catch (err) { toast(err.message, 'err'); }
+        } else if (act === 'resync-ssh') {
+          await api('/api/integrations/shellpilot/sync', { method: 'POST' });
+          toast('已重新下发公钥并同步至 SSH 终端', 'ok');
+          scheduleFollowUpRefresh('nodes-ssh', () => renderNodesView(container, ctx), [1500, 4500]);
+        } else if (act === 'del') {
+          if (!confirm(`确定删除节点 ${id}？（在线子机将自动触发远程卸载，并自动清理内置 SSH 托管主机）`)) return;
+          await api(`/api/nodes/${encodeURIComponent(id)}?uninstall=1`, { method: 'DELETE' });
+          toast('节点已删除', 'ok');
+          renderNodesView(container, ctx);
+        }
+      };
+    });
+  };
+
+  const paintNodesBody = () => {
+    if (nodes.length === 0) {
+      listBody.innerHTML = `<div class="card empty-state"><div>暂无节点，点击右上角「+ 添加机器」即可生成带功能开关的一键安装脚本。</div></div>`;
+      return;
+    }
+    const q = nodeSearchQuery.trim().toLowerCase();
+    let list = enriched.filter(item => {
+      const { n, m, mn, hasAlert } = item;
+      if (nodeStatusFilter === 'online' && n.status !== 'online') return false;
+      if (nodeStatusFilter === 'offline' && n.status === 'online') return false;
+      if (nodeStatusFilter === 'alert' && !hasAlert) return false;
+      if (q) {
+        const hay = `${n.alias || ''} ${n.id || ''} ${n.public_ipv4 || ''} ${n.public_ipv6 || ''} ${mn.mesh_ip || ''} ${m.sm.os || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (nodeSortBy === 'cpu') list.sort((a, b) => b.m.cpuPct - a.m.cpuPct);
+    else if (nodeSortBy === 'mem') list.sort((a, b) => b.m.memPct - a.m.memPct);
+    else if (nodeSortBy === 'disk') list.sort((a, b) => b.m.diskPct - a.m.diskPct);
+    else if (nodeSortBy === 'net') list.sort((a, b) => b.m.netRate - a.m.netRate);
+    else if (nodeSortBy === 'name') list.sort((a, b) => (a.n.alias || a.n.id).localeCompare(b.n.alias || b.n.id, 'zh-CN'));
+    else list.sort((a, b) => a.idx - b.idx);
+
+    if (list.length === 0) {
+      listBody.innerHTML = `
+        <div class="card empty-state">
+          <div>没有符合当前筛选条件的机器</div>
+          <button id="btnResetNodeFilter" class="btn sm">清除筛选条件</button>
+        </div>`;
+      bindListEvents();
+      return;
+    }
+
+    if (nodeLayoutMode === 'table') {
+      listBody.innerHTML = `
+        <div class="compact-panel">
+          <div class="table-wrap">
+            <table class="nodes-table">
+              <thead>
+                <tr>
+                  <th>节点</th>
+                  <th>公网 / 私网 IP</th>
+                  <th>CPU</th>
+                  <th>内存</th>
+                  <th>磁盘</th>
+                  <th>实时流量</th>
+                  <th>状态与标签</th>
+                  <th style="text-align:right">快捷操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${list.map(({ n, m, mn, fw, ssh, ota, ipHealth }) => {
+                  const stDot = n.status === 'online' ? 'online' : (n.status === 'pending' ? 'warn' : 'danger');
+                  const stBadge = n.status === 'online' ? 'ok' : (n.status === 'pending' ? 'warn' : 'danger');
+                  const stText = n.status === 'online' ? '在线' : (n.status === 'pending' ? '待安装' : '离线');
+                  return `
+                    <tr class="node-open-card" data-node-card="${esc(n.id)}" style="cursor:pointer">
+                      <td>
+                        <div style="display:flex;align-items:center;gap:7px">
+                          <span class="status-dot ${stDot}"></span>
+                          <div>
+                            <div><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a></div>
+                            <div class="muted mono" style="font-size:11px">${esc(n.id)} · ${esc(m.sm.os || n.privilege_tier || '')}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td>
+                        <div style="display:flex;flex-wrap:wrap;gap:4px">
+                          ${n.public_ipv4 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv4)}" title="点击复制公网 IP">${esc(n.public_ipv4)}</span>` : '<span class="muted">-</span>'}
+                          ${mn.enabled && mn.mesh_ip ? `<span class="badge accent mono copyable-badge" data-copy-ip="${esc(mn.mesh_ip)}" title="点击复制私网 IP">${esc(mn.mesh_ip)}</span>` : ''}
+                        </div>
+                      </td>
+                      <td>
+                        <div class="node-table-bar">
+                          <div class="bar-track"><div class="bar-fill${barTone(m.cpuPct)}" style="width:${Math.min(100, m.cpuPct)}%"></div></div>
+                          <span>${m.cpuPct}%</span>
+                        </div>
+                      </td>
+                      <td>
+                        <div class="node-table-bar">
+                          <div class="bar-track"><div class="bar-fill${barTone(m.memPct)}" style="width:${Math.min(100, m.memPct)}%"></div></div>
+                          <span>${m.memPct}%</span>
+                        </div>
+                      </td>
+                      <td>
+                        <div class="node-table-bar">
+                          <div class="bar-track"><div class="bar-fill${barTone(m.diskPct)}" style="width:${Math.min(100, m.diskPct)}%"></div></div>
+                          <span>${m.diskPct}%</span>
+                        </div>
+                      </td>
+                      <td class="mono muted" style="font-size:11.5px;white-space:nowrap">↓${fmtBytes(m.sm.net_rx_rate)}/s<br>↑${fmtBytes(m.sm.net_tx_rate)}/s</td>
+                      <td>
+                        <div style="display:flex;flex-wrap:wrap;gap:4px">
+                          <span class="badge ${stBadge}">${stText}</span>
+                          ${ota && ota.update_available && n.status === 'online' ? `<button class="btn sm primary" data-act="ota-node" data-id="${esc(n.id)}" style="padding:1px 7px;font-size:11px">⬆️ 更新</button>` : ''}
+                          ${renderIPHealthBadges(ipHealth)}
+                          ${fw.takeover_enabled ? `<span class="badge ${fw.state === 'pending_confirm' || fw.strict_whitelist ? 'warn' : 'ok'}">🛡️</span>` : ''}
+                        </div>
+                      </td>
+                      <td style="text-align:right;white-space:nowrap">
+                        <div class="btn-row node-card-actions" style="justify-content:flex-end;gap:5px">
+                          <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">SSH</a>
+                          <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">详情</a>
+                          <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}">删除</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+      bindListEvents();
+      return;
+    }
+
+    listBody.innerHTML = `
+      <div class="grid-cards">
+        ${list.map(({ n, m, mn, fw, ssh, ota, ipHealth }) => {
+          const { sm, cpuPct, memPct, diskPct } = m;
+          const stDot = n.status === 'online' ? 'online' : (n.status === 'pending' ? 'warn' : 'danger');
+          const stBadge = n.status === 'online' ? 'ok' : (n.status === 'pending' ? 'warn' : 'danger');
+          const stText = n.status === 'online' ? '在线' : (n.status === 'pending' ? '待安装' : '离线');
+
+          const sshViaTunnel = !!ssh.via_tunnel || ssh.synced_addr === 'agent-tunnel';
+          const sshAddr = sshViaTunnel ? '' : (ssh.synced_addr || (mn.enabled && mn.status === 'running' && mn.mesh_ip ? mn.mesh_ip : (n.public_ipv4 || n.public_ipv6 || '')));
+          const sshUser = ssh.ssh_user || n.ssh_user || '';
+          const sshPort = ssh.ssh_port || n.ssh_port || 0;
+          const linkKind = sshViaTunnel ? 'Agent 专线' : (ssh.via_mesh ? '私网' : '公网');
+          let sshStrip = '';
+          if (ssh.state === 'disabled' || (!n.capabilities?.shellpilot)) {
+            sshStrip = `<span class="muted">SSH 自动托管未开启</span>`;
+          } else if (ssh.auto_pending && !ssh.host_id) {
+            sshStrip = `<span>⏳ SSH 等待上线自动探测端口与用户</span>`;
+          } else if (ssh.state === 'online') {
+            sshStrip = sshViaTunnel
+              ? `<span>🟢 SSH <strong>Agent 加密专线</strong> <span class="mono muted">(${esc(sshUser || 'root')} :${sshPort})</span> · 免密</span>`
+              : `<span>🟢 SSH <strong class="mono">${esc(sshUser)}@${esc(sshAddr)}:${sshPort}</strong> · ${linkKind} · 公钥免密</span>`;
+          } else if (ssh.state === 'connecting' || ssh.state === 'pending') {
+            sshStrip = sshViaTunnel
+              ? `<span>🟡 SSH <strong>Agent 加密专线</strong> · 正在探测...</span>`
+              : `<span>🟡 SSH ${sshAddr ? `<span class="mono">${esc(sshUser || 'auto')}@${esc(sshAddr)}:${sshPort || '?'}</span> · ` : ''}正在探测...</span>`;
+          } else {
+            sshStrip = `<span style="color:var(--ui-danger)">🔴 SSH 离线 · ${esc(ssh.error_zh || ssh.error || '连接失败')}</span><button class="btn sm" data-act="resync-ssh" data-id="${esc(n.id)}" style="margin-left:auto">重同步</button>`;
+          }
+
+          return `
+            <div class="card clickable-card node-open-card" data-node-card="${esc(n.id)}" style="${ipHealth?.cn_locked ? 'border-color:var(--ui-danger)' : ''}">
+              <div class="card-head">
+                <div style="min-width:0">
+                  <div class="card-title" style="display:flex;align-items:center;gap:7px">
+                    <span class="status-dot ${stDot}"></span>
+                    <a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>
+                  </div>
+                  <div class="muted mono" style="font-size:11px;margin-top:2px">${esc(n.id)} · ${esc(n.privilege_tier || 'nonroot')}</div>
+                </div>
+                <div class="btn-row">
+                  ${ota && ota.updating
+                    ? `<span class="badge accent">⏳ 更新中</span>`
+                    : (ota && ota.update_available && n.status === 'online'
+                      ? `<button class="btn sm primary" data-act="ota-node" data-id="${esc(n.id)}" title="发现新版本，点击立即热更新" style="padding:2px 8px;font-size:11.5px">⬆️ 更新</button>`
+                      : '')}
+                  <span class="badge ${stBadge}">${stText}</span>
+                  <a data-nav href="/nodes/${encodeURIComponent(n.id)}/overview" style="color:var(--ui-accent);font-size:12px;font-weight:600;text-decoration:none">详情 ›</a>
+                </div>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:11.5px">
+                ${n.public_ipv4 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv4)}" title="点击复制公网 IP">公网 ${esc(n.public_ipv4)}</span>` : ''}
+                ${mn.enabled && mn.mesh_ip ? `<span class="badge accent mono copyable-badge" data-copy-ip="${esc(mn.mesh_ip)}" title="点击复制私网 IP">私网 ${esc(mn.mesh_ip)}</span>` : ''}
+                ${renderIPHealthBadges(ipHealth)}
+                ${envBadgesHTML(n.sys_metrics)}
+                ${fw.takeover_enabled ? `<span class="badge ${fw.state === 'pending_confirm' ? 'warn' : fw.strict_whitelist ? 'warn' : 'ok'}">${fw.state === 'pending_confirm' ? '⏳ 防火墙待确认' : fw.strict_whitelist ? '🛡️ 严格白名单' : '🛡️ 防火墙'}</span>` : ''}
+                ${fw.state === 'rolled_back' ? `<span class="badge danger">↩️ 防火墙已回滚</span>` : ''}
+              </div>
+
+              <div style="display:grid;gap:7px;font-size:12px;margin-bottom:12px">
+                <div>
+                  <div class="node-metric-row"><span>CPU (${sm.cpu_cores || '-'}核)</span><span class="mono">${cpuPct}% · Load ${(sm.load1 || 0).toFixed(2)}</span></div>
+                  <div class="bar-track"><div class="bar-fill${barTone(cpuPct)}" style="width:${Math.min(100, cpuPct)}%"></div></div>
+                </div>
+                <div>
+                  <div class="node-metric-row"><span>内存</span><span class="mono">${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} (${memPct}%)</span></div>
+                  <div class="bar-track"><div class="bar-fill${barTone(memPct)}" style="width:${Math.min(100, memPct)}%"></div></div>
+                </div>
+                <div>
+                  <div class="node-metric-row"><span>磁盘</span><span class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)} (${diskPct}%)</span></div>
+                  <div class="bar-track"><div class="bar-fill${barTone(diskPct)}" style="width:${Math.min(100, diskPct)}%"></div></div>
+                </div>
+                <div class="muted mono node-metric-row" style="font-size:11px;margin-bottom:0">
+                  <span>↓ ${fmtBytes(sm.net_rx_rate)}/s · ↑ ${fmtBytes(sm.net_tx_rate)}/s</span>
+                  <span>${esc(sm.os || '')}</span>
+                </div>
+                <div class="node-ssh-strip">
+                  ${sshStrip}
+                </div>
+              </div>
+
+              <div class="btn-row node-card-actions">
+                <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">节点详情</a>
+                <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">打开 SSH</a>
+                <button class="btn sm" data-act="reissue" data-id="${esc(n.id)}">重签命令</button>
+                <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}">删除</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+    bindListEvents();
+  };
+
+  paintNodesBody();
+
+  const searchInput = container.querySelector('#nodeSearchInput');
+  const clearBtn = container.querySelector('#btnNodeSearchClear');
+  if (searchInput) {
+    searchInput.oninput = () => {
+      nodeSearchQuery = searchInput.value;
+      if (clearBtn) clearBtn.classList.toggle('hidden', !nodeSearchQuery);
+      paintNodesBody();
+    };
+  }
+  if (clearBtn && searchInput) {
+    clearBtn.onclick = () => {
+      nodeSearchQuery = '';
+      searchInput.value = '';
+      clearBtn.classList.add('hidden');
+      paintNodesBody();
+      searchInput.focus();
+    };
+  }
+  container.querySelectorAll('[data-nf]').forEach(pill => {
+    pill.onclick = () => {
+      nodeStatusFilter = pill.dataset.nf;
+      container.querySelectorAll('[data-nf]').forEach(p => p.classList.toggle('active', p === pill));
+      paintNodesBody();
+    };
+  });
+  const sortSel = container.querySelector('#nodeSortSelect');
+  if (sortSel) {
+    sortSel.onchange = () => {
+      nodeSortBy = sortSel.value;
+      paintNodesBody();
+    };
+  }
+  container.querySelectorAll('[data-nl]').forEach(btn => {
+    btn.onclick = () => {
+      nodeLayoutMode = btn.dataset.nl;
+      try { localStorage.setItem('omnipulse_nodes_layout', nodeLayoutMode); } catch {}
+      container.querySelectorAll('[data-nl]').forEach(b => b.classList.toggle('active', b === btn));
+      paintNodesBody();
+    };
+  });
 
   document.getElementById('btnAddMachine').onclick = () => openProvisionModal(container, ctx);
   document.getElementById('btnCheckOTAAll').onclick = async () => {
@@ -202,59 +521,6 @@ async function renderNodeListPage(container, ctx) {
       } catch (e) { toast(e.message, 'err'); }
     };
   }
-
-  container.querySelectorAll('.node-card-actions').forEach(row => {
-    row.onclick = (e) => e.stopPropagation();
-  });
-
-  container.querySelectorAll('.node-open-card').forEach(card => {
-    card.onclick = (e) => {
-      if (e.target.closest('a, button, input, select, label')) return;
-      navigateTo(`nodes/${encodeURIComponent(card.dataset.nodeCard)}/overview`);
-    };
-  });
-
-  container.querySelectorAll('[data-act]').forEach(btn => {
-    btn.onclick = async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.id;
-      const act = btn.dataset.act;
-      if (act === 'detail') {
-        selectedNodeDetailID = id;
-        nodeDetailTab = 'overview';
-        renderNodesView(container, ctx);
-      } else if (act === 'reissue') {
-        const res = await api('/api/nodes/reissue-install', { method: 'POST', json: { node_id: id } });
-        showInstallScriptModal(res);
-      } else if (act === 'ssh' && ctx.switchView) {
-        ctx.switchView('terminal', {
-          openHostId: btn.dataset.hostId || '',
-          openHostName: btn.dataset.hostName || '',
-        });
-      } else if (act === 'ota-node') {
-        try {
-          const res = await api('/api/ota/update', { method: 'POST', json: { node_id: id } });
-          toast(`已向节点下发热更新（目标 v${res.target_version || ''}），约 3~10 秒后自动刷新状态`, 'ok');
-          renderNodesView(container, ctx);
-          scheduleFollowUpRefresh('nodes-ota-' + id, async () => {
-            await renderNodesView(container, ctx);
-            const st = await api('/api/ota/status').catch(() => null);
-            const info = st && st.nodes && st.nodes[id];
-            return !!(info && !info.updating && !info.update_available);
-          }, [2000, 5000, 9000, 14000, 20000]);
-        } catch (err) { toast(err.message, 'err'); }
-      } else if (act === 'resync-ssh') {
-        await api('/api/integrations/shellpilot/sync', { method: 'POST' });
-        toast('已重新下发公钥并同步至 SSH 终端', 'ok');
-        scheduleFollowUpRefresh('nodes-ssh', () => renderNodesView(container, ctx), [1500, 4500]);
-      } else if (act === 'del') {
-        if (!confirm(`确定删除节点 ${id}？（在线子机将自动触发远程卸载，并自动清理内置 SSH 托管主机）`)) return;
-        await api(`/api/nodes/${encodeURIComponent(id)}?uninstall=1`, { method: 'DELETE' });
-        toast('节点已删除', 'ok');
-        renderNodesView(container, ctx);
-      }
-    };
-  });
 }
 
 async function renderNodeDetailPage(container, nodeID, ctx) {
@@ -333,7 +599,7 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
           <div style="display:grid;gap:8px;font-size:12.5px">
             <div><span class="muted">系统版本：</span><strong>${esc(sm?.os || '-')} (${esc(sm?.arch || '-')})</strong></div>
             <div><span class="muted">主机名 / 核数：</span><span class="mono">${esc(sm?.hostname || '-')} · ${sm?.cpu_cores || '-'} vCPU</span></div>
-            <div><span class="muted">公网 IPv4 / IPv6：</span><span class="mono">${esc(n.public_ipv4 || '-')} / ${esc(n.public_ipv6 || (sm?.has_public_ipv6 ? '有 IPv6' : '无'))}</span></div>
+            <div><span class="muted">公网 IPv4 / IPv6：</span>${n.public_ipv4 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv4)}" title="点击复制 IPv4">${esc(n.public_ipv4)}</span>` : '<span class="mono">-</span>'} / ${n.public_ipv6 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv6)}" title="点击复制 IPv6">${esc(n.public_ipv6)}</span>` : `<span class="mono">${esc(sm?.has_public_ipv6 ? '有 IPv6' : '无')}</span>`}</div>
             <div><span class="muted">本机网卡 IPv4：</span><span class="mono">${esc((sm?.local_ipv4s || []).join(', ') || '-')}</span></div>
             <div><span class="muted">NAT 端口段：</span><span class="mono">${esc(d.nat_port_range || '未限制')}</span></div>
             <div><span class="muted">IP 养护状态：</span>${renderIPHealthBadges(iph) || '<span class="muted">暂无巡检记录</span>'}</div>
@@ -398,6 +664,9 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
   `;
 
   // Navigation links, breadcrumbs, and tabs use real <a data-nav href="/..."> elements.
+  container.querySelectorAll('[data-copy-ip]').forEach(el => {
+    el.onclick = () => copyText(el.dataset.copyIp);
+  });
   const btnDetailCheckOTA = document.getElementById('btnNodeCheckOTA');
   if (btnDetailCheckOTA) {
     btnDetailCheckOTA.onclick = async () => {
