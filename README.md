@@ -15,7 +15,7 @@
 
 ---
 
-## 三步极简部署
+## 两步极简部署
 
 OmniPulse 分为 **中枢（Master）** 和 **子机（Agent）**：选一台最稳的 VPS 装一次中枢，其余所有机器都在网页里一键添加。
 
@@ -34,14 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/omnipulse/main/scripts
 > - **重新修改账号密码**：`cd /opt/omnipulse && sudo omnipulse setup --config /opt/omnipulse/configs/master.yaml && sudo systemctl restart omnipulse-master`
 > - **卸载中枢**：`curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/omnipulse/main/scripts/install-master.sh | sudo bash -s -- --uninstall`
 
-### 第 2 步：打开网页控制台
-
-根据你在安装向导里选的访问方式，任选其一打开：
-
-- **方式 A（推荐 · 绑定自己的域名 / 隐藏端口）**：向导里选「通过反代访问（仅监听 `127.0.0.1:端口`）」，然后用 **Cloudflare Tunnel** 或 **Nginx / Caddy** 反代到 `http://127.0.0.1:你的端口`（需支持 WebSocket），直接访问 `https://panel.example.com`。
-- **方式 B（最快 · 直接用 IP 访问）**：向导里选「直连 `0.0.0.0`」，放行对应端口后直接在浏览器打开 `https://你的服务器IP:端口` 即可（自带自签名 HTTPS）。
-
-### 第 3 步：一键接入所有子机（Agent）
+### 第 2 步：一键接入所有子机（Agent）
 
 无需手动传文件或写配置：
 
@@ -164,7 +157,7 @@ make build-all
 │   ├── sites/                  # Caddy 进程托管、单站/总配置管理、健康诊断与日志解析
 │   ├── sshmgmt/                # SSH 端口/用户自动探测、ED25519 密钥与主机同步
 │   └── storage/                # 纯 Go SQLite (WAL) 存储与迁移
-└── .github/                    # GitHub Actions (CI / Release)、Issue/PR 模板、Dependabot
+└── .github/                    # GitHub Actions (CI / Release)、Issue/PR 模板
 ```
 
 更多协作与测试规范请见 [`CONTRIBUTING.md`](CONTRIBUTING.md)，安全漏洞反馈请见 [`SECURITY.md`](SECURITY.md)。
