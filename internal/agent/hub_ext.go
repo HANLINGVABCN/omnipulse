@@ -1,0 +1,773 @@
+package agent
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/HANLINGVABCN/omnipulse/internal/firewall"
+	"github.com/HANLINGVABCN/omnipulse/internal/mesh"
+	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"github.com/HANLINGVABCN/omnipulse/internal/docker"
+	"github.com/HANLINGVABCN/omnipulse/internal/proxydeploy"
+	"github.com/HANLINGVABCN/omnipulse/internal/sites"
+	"github.com/HANLINGVABCN/omnipulse/internal/drive"
+	"github.com/HANLINGVABCN/omnipulse/internal/sshmgmt"
+)
+
+func (a *Agent) initHubSubsystems(opts Options) {
+	if a.sysMetrics == nil {
+		a.sysMetrics = NewMetricsCollector()
+	}
+	a.sysMetrics.SetBinDir(filepath.Join(a.cfg.Storage.DataDir, "bin"))
+	if a.meshMgr == nil {
+		a.meshMgr = mesh.NewManager(a.cfg.NodeID, a.cfg.Storage.DataDir, a.logger)
+	}
+	a.meshMgr.SetFetchTLS(a.cfg.Master.CertSHA256, a.insecureSkipVerify)
+	if a.fwCtrl == nil {
+		a.fwCtrl = firewall.NewAgentController(opts.FirewallDriver, a.logger)
+	}
+	if a.cfg.Storage.DataDir != "" {
+		a.fwCtrl.SetStateFile(filepath.Join(a.cfg.Storage.DataDir, "fw_applied_state.json"))
+	}
+	a.fwCtrl.SetOnRollback(func() {
+		_ = a.sendHeartbeat()
+	})
+	if a.fwSensor == nil {
+		a.fwSensor = firewall.NewSensorAnalyzer(a.cfg.NodeID)
+	}
+	if a.driveSvc == nil {
+		a.driveSvc = drive.NewService(a.cfg.Storage.DataDir, a.logger)
+	}
+	a.driveSvc.SetMeshRPCSecret(a.cfg.Master.Secret)
+	a.meshMgr.SetOnStateChange(func(running bool, meshIP string) {
+		a.driveSvc.ReconcileWebDAV(running, meshIP)
+		_ = a.sendHeartbeat()
+	})
+	if a.proxyMgr == nil {
+		a.proxyMgr = proxydeploy.NewManager(a.cfg.Storage.DataDir, a.logger)
+	}
+	a.proxyMgr.SetMasterFetch(a.masterHTTPBase(), a.cfg.Master.CertSHA256, a.insecureSkipVerify)
+	if a.dockerMgr == nil {
+		a.dockerMgr = docker.NewManager(a.cfg.Storage.DataDir, a.logger)
+	}
+	if a.sitesMgr == nil {
+		a.sitesMgr = sites.NewManager(a.cfg.Storage.DataDir, a.logger)
+	}
+	a.sitesMgr.SetMasterFetch(a.masterHTTPBase(), a.cfg.Master.CertSHA256, a.insecureSkipVerify)
+}
+
+func (a *Agent) isProtectedLocked() bool {
+	a.profMu.RLock()
+	defer a.profMu.RUnlock()
+	return a.protectedLock
+}
+
+func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPayload) {
+	a.hubSyncMu.Lock()
+	defer a.hubSyncMu.Unlock()
+
+	a.profMu.Lock()
+	a.protectedLock = p.ProtectedLock
+	a.capabilities = p.Capabilities
+	a.profMu.Unlock()
+
+	if len(p.SSHPublicKeys) > 0 {
+		user := strings.TrimSpace(p.SSHUser)
+		if user == "" || user == "auto" {
+			user = "current"
+		}
+		if err := sshmgmt.InjectAuthorizedKey(user, p.SSHPublicKeys); err != nil {
+			if user != "current" {
+				if err2 := sshmgmt.InjectAuthorizedKey("current", p.SSHPublicKeys); err2 != nil {
+					a.logger.Warn("inject ssh key failed", "user", user, "error", err, "fallback_error", err2)
+				}
+			} else {
+				a.logger.Warn("inject ssh key failed", "error", err)
+			}
+		}
+	}
+
+	// Only pause briefly to smooth CPU spikes when the preceding subsystem actually did heavy work (>150ms),
+	// keeping fast no-op/cached syncs instantaneous.
+	breatheIfHeavy := func(started time.Time) {
+		if time.Since(started) < 150*time.Millisecond {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+
+	if p.DriveConfig != nil {
+		if err := a.driveSvc.Apply(ctx, p.DriveConfig); err != nil {
+			a.logger.Warn("drive apply error", "error", err)
+		}
+	}
+
+	if !p.ProtectedLock {
+		if p.FirewallConfig != nil {
+			t0 := time.Now()
+			if p.FirewallConfig.BanPolicy != nil && a.fwSensor != nil {
+				a.fwSensor.SetPolicy(*p.FirewallConfig.BanPolicy)
+				a.reconcileCustomJails(p.FirewallConfig.BanPolicy.CustomJails)
+			}
+			if err := a.fwCtrl.Apply(ctx, *p.FirewallConfig); err != nil {
+				a.logger.Warn("firewall apply error", "error", err)
+			}
+			breatheIfHeavy(t0)
+		}
+		if p.MeshConfig != nil {
+			t0 := time.Now()
+			if err := a.meshMgr.Apply(ctx, p.MeshConfig, a.masterHTTPBase()); err != nil {
+				a.logger.Warn("mesh apply error", "error", err)
+			}
+			breatheIfHeavy(t0)
+		}
+		if p.ProxyConfig != nil {
+			t0 := time.Now()
+			if err := a.proxyMgr.Apply(ctx, p.ProxyConfig); err != nil {
+				a.logger.Warn("proxy apply error", "error", err)
+			}
+			breatheIfHeavy(t0)
+		}
+		if p.SiteConfig != nil && a.sitesMgr != nil {
+			t0 := time.Now()
+			if err := a.sitesMgr.Apply(ctx, p.SiteConfig); err != nil {
+				a.logger.Warn("sites apply error", "error", err)
+			}
+			breatheIfHeavy(t0)
+		}
+	}
+	if p.ProtectedLock && p.FirewallConfig != nil && p.FirewallConfig.BanPolicy != nil && a.fwSensor != nil {
+		a.fwSensor.SetPolicy(*p.FirewallConfig.BanPolicy)
+		a.reconcileCustomJails(p.FirewallConfig.BanPolicy.CustomJails)
+	}
+}
+
+func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) bool {
+	switch env.Type {
+	case protocol.MsgBlacklistDiff:
+		var diff protocol.BlacklistDiffPayload
+		if err := json.Unmarshal(env.Payload, &diff); err == nil {
+			if !a.isProtectedLocked() {
+				_ = a.fwCtrl.ApplyBlacklistDiff(ctx, diff)
+			}
+		}
+		return true
+
+	case protocol.MsgRPCRequest:
+		var req protocol.RPCRequestPayload
+		if err := json.Unmarshal(env.Payload, &req); err != nil {
+			return true
+		}
+		go func() {
+			var resp protocol.RPCResponsePayload
+			switch req.Service {
+			case "drive":
+				resp = a.driveSvc.HandleRPC(req)
+			case "sys":
+				resp = a.handleSysRPC(req)
+			case "firewall":
+				resp = a.handleFirewallRPC(ctx, req)
+			case "docker":
+				if a.dockerMgr != nil {
+					resp = a.dockerMgr.HandleRPC(ctx, req)
+				} else {
+					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "docker manager unavailable"}
+				}
+			case "sites":
+				if a.sitesMgr != nil {
+					resp = a.sitesMgr.HandleRPC(ctx, req)
+					if resp.OK && (req.Method == "install_caddy" || req.Method == "uninstall_caddy") {
+						go func() { _ = a.sendHeartbeat() }()
+					}
+				} else {
+					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "sites manager unavailable"}
+				}
+			case "proxy":
+				if req.Method == "uninstall" && a.proxyMgr != nil {
+					if err := a.proxyMgr.Uninstall(); err != nil {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: err.Error()}
+					} else {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, OK: true, BodyBase64: base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`))}
+						go func() { _ = a.sendHeartbeat() }()
+					}
+				} else {
+					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown proxy rpc method"}
+				}
+			case "mesh":
+				if req.Method == "uninstall" && a.meshMgr != nil {
+					if err := a.meshMgr.Uninstall(); err != nil {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: err.Error()}
+					} else {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, OK: true, BodyBase64: base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`))}
+						go func() { _ = a.sendHeartbeat() }()
+					}
+				} else {
+					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown mesh rpc method"}
+				}
+			default:
+				resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown rpc service"}
+			}
+			_ = a.sendMessage(protocol.MsgRPCResponse, req.RequestID, resp)
+		}()
+		return true
+
+	case protocol.MsgTunnelFrame:
+		var frame protocol.TunnelFramePayload
+		if err := json.Unmarshal(env.Payload, &frame); err == nil && a.tunnels != nil {
+			a.tunnels.HandleFrame(ctx, frame)
+		}
+		return true
+	}
+	return false
+}
+
+func (a *Agent) handleHubCommand(ctx context.Context, cmdID string, cmd protocol.CommandPayload) bool {
+	ack := func(ok bool, msg string) {
+		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
+			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: ok, Message: msg,
+		})
+	}
+	guardProtected := func() bool {
+		if a.isProtectedLocked() {
+			ack(false, "node has protected_lock enabled: network/firewall/proxy mutations refused")
+			return true
+		}
+		return false
+	}
+
+	switch cmd.Action {
+	case protocol.CmdMeshApply:
+		if guardProtected() {
+			return true
+		}
+		var cfg protocol.MeshAgentConfig
+		if err := json.Unmarshal([]byte(cmd.Params["config_json"]), &cfg); err != nil {
+			ack(false, "invalid mesh config: "+err.Error())
+			return true
+		}
+		if err := a.meshMgr.Apply(ctx, &cfg, a.masterHTTPBase()); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		_ = a.sendHeartbeat()
+		ack(true, "mesh applied")
+		return true
+
+	case protocol.CmdFirewallApply:
+		if guardProtected() {
+			return true
+		}
+		var spec protocol.FirewallAgentConfig
+		if err := json.Unmarshal([]byte(cmd.Params["config_json"]), &spec); err != nil {
+			ack(false, "invalid firewall spec: "+err.Error())
+			return true
+		}
+		if spec.BanPolicy != nil && a.fwSensor != nil {
+			a.fwSensor.SetPolicy(*spec.BanPolicy)
+			a.reconcileCustomJails(spec.BanPolicy.CustomJails)
+		}
+		if err := a.fwCtrl.Apply(ctx, spec); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		_ = a.sendHeartbeat()
+		ack(true, "firewall applied")
+		return true
+
+	case protocol.CmdFirewallCommit:
+		var rev int64
+		if raw := cmd.Params["revision"]; raw != "" {
+			_ = json.Unmarshal([]byte(raw), &rev)
+		}
+		ok := a.fwCtrl.Commit(rev)
+		_ = a.sendHeartbeat()
+		ack(ok, "firewall commit processed")
+		return true
+
+	case protocol.CmdFirewallRollback:
+		if guardProtected() {
+			return true
+		}
+		if err := a.fwCtrl.Rollback(ctx); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		_ = a.sendHeartbeat()
+		ack(true, "firewall rolled back")
+		return true
+
+	case protocol.CmdFirewallDisable:
+		if guardProtected() {
+			return true
+		}
+		if err := a.fwCtrl.Disable(ctx); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		_ = a.sendHeartbeat()
+		ack(true, "firewall disabled")
+		return true
+
+	case protocol.CmdDriveApply:
+		var cfg protocol.DriveAgentConfig
+		if err := json.Unmarshal([]byte(cmd.Params["config_json"]), &cfg); err != nil {
+			ack(false, "invalid drive config: "+err.Error())
+			return true
+		}
+		if err := a.driveSvc.Apply(ctx, &cfg); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		_ = a.sendHeartbeat()
+		ack(true, "drive applied")
+		return true
+
+	case protocol.CmdProxyApply:
+		if guardProtected() {
+			return true
+		}
+		var cfg protocol.ProxyAgentConfig
+		if err := json.Unmarshal([]byte(cmd.Params["config_json"]), &cfg); err != nil {
+			ack(false, "invalid proxy config: "+err.Error())
+			return true
+		}
+		if err := a.proxyMgr.Apply(ctx, &cfg); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		_ = a.sendHeartbeat()
+		ack(true, "proxy applied")
+		return true
+
+	case protocol.CmdSitesApply:
+		if guardProtected() {
+			return true
+		}
+		var cfg protocol.SiteAgentConfig
+		if err := json.Unmarshal([]byte(cmd.Params["config_json"]), &cfg); err != nil {
+			ack(false, "invalid site config: "+err.Error())
+			return true
+		}
+		if a.sitesMgr == nil {
+			ack(false, "sites manager unavailable")
+			return true
+		}
+		if err := a.sitesMgr.Apply(ctx, &cfg); err != nil {
+			_ = a.sendHeartbeat()
+			ack(false, err.Error())
+			return true
+		}
+		_ = a.sendHeartbeat()
+		ack(true, "sites applied")
+		return true
+
+	case protocol.CmdSSHInjectKey:
+		var keys []string
+		_ = json.Unmarshal([]byte(cmd.Params["keys_json"]), &keys)
+		user := cmd.Params["ssh_user"]
+		if user == "" {
+			user = "current"
+		}
+		if err := sshmgmt.InjectAuthorizedKey(user, keys); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		ack(true, "ssh key injected")
+		return true
+
+	case protocol.CmdSyncBlacklist:
+		if guardProtected() {
+			return true
+		}
+		var diff protocol.BlacklistDiffPayload
+		if err := json.Unmarshal([]byte(cmd.Params["diff_json"]), &diff); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		if err := a.fwCtrl.ApplyBlacklistDiff(ctx, diff); err != nil {
+			ack(false, err.Error())
+			return true
+		}
+		_ = a.sendHeartbeat()
+		ack(true, "blacklist synced")
+		return true
+	}
+	return false
+}
+
+func (a *Agent) handleSysRPC(req protocol.RPCRequestPayload) protocol.RPCResponsePayload {
+	resp := protocol.RPCResponsePayload{RequestID: req.RequestID}
+	okJSON := func(v any) protocol.RPCResponsePayload {
+		raw, _ := json.Marshal(v)
+		resp.OK = true
+		resp.BodyBase64 = base64.StdEncoding.EncodeToString(raw)
+		return resp
+	}
+	switch req.Method {
+	case "check_port":
+		port, _ := strconv.Atoi(req.Params["port"])
+		proto := req.Params["proto"]
+		if proto == "" {
+			proto = "tcp"
+		}
+		inUse, detail := checkPortInUse(proto, port)
+		return okJSON(map[string]any{
+			"proto":  proto,
+			"port":   port,
+			"in_use": inUse,
+			"detail": detail,
+		})
+	case "listening_ports":
+		meshIP := ""
+		if a.meshMgr != nil {
+			if st := a.meshMgr.Status(); st != nil {
+				meshIP = st.MeshIP
+			}
+		}
+		return okJSON(map[string]any{
+			"ports": readListeningPorts(meshIP),
+		})
+	default:
+		resp.Error = "unknown sys rpc method: " + req.Method
+		return resp
+	}
+}
+
+func (a *Agent) handleFirewallRPC(ctx context.Context, req protocol.RPCRequestPayload) protocol.RPCResponsePayload {
+	resp := protocol.RPCResponsePayload{RequestID: req.RequestID}
+	okJSON := func(v any) protocol.RPCResponsePayload {
+		raw, _ := json.Marshal(v)
+		resp.OK = true
+		resp.BodyBase64 = base64.StdEncoding.EncodeToString(raw)
+		return resp
+	}
+	switch req.Method {
+	case "preflight":
+		var spec protocol.FirewallAgentConfig
+		if err := json.Unmarshal([]byte(req.Params["config_json"]), &spec); err != nil {
+			resp.Error = "invalid firewall spec: " + err.Error()
+			return resp
+		}
+		_, err := a.fwCtrl.Preflight(ctx, spec)
+		preview := firewall.RenderNftRulesetPreview(spec)
+		if err != nil {
+			return okJSON(map[string]any{
+				"ok":     false,
+				"error":  err.Error(),
+				"script": preview,
+			})
+		}
+		return okJSON(map[string]any{
+			"ok":     true,
+			"script": preview,
+		})
+	default:
+		resp.Error = "unknown firewall rpc method: " + req.Method
+		return resp
+	}
+}
+
+func (a *Agent) masterHTTPBase() string {
+	u := strings.TrimSpace(a.cfg.Master.URL)
+	u = strings.TrimSuffix(u, "/ws/agent")
+	u = strings.Replace(u, "wss://", "https://", 1)
+	u = strings.Replace(u, "ws://", "http://", 1)
+	return u
+}
+
+func (a *Agent) startThreatSensorLoop(ctx context.Context) {
+	if a.fwSensor == nil {
+		a.fwSensor = firewall.NewSensorAnalyzer(a.cfg.NodeID)
+	}
+	sCtx, cancel := context.WithCancel(ctx)
+	a.sensorCancel = cancel
+
+	go a.streamLogSource(
+		sCtx,
+		[]string{"/var/log/auth.log", "/var/log/secure"},
+		[]string{"-f", "-n", "20", "-o", "cat", "-u", "ssh", "-u", "sshd", "-t", "sshd"},
+		func(line string) {
+			if ev := a.fwSensor.AnalyzeSSHLine(line, time.Now().UTC()); ev != nil {
+				_ = a.sendMessage(protocol.MsgThreatEvent, "", ev)
+			}
+		},
+	)
+	go a.streamLogSource(
+		sCtx,
+		[]string{"/var/log/kern.log"},
+		[]string{"-k", "-f", "-n", "100", "-o", "cat"},
+		func(line string) {
+			if ev := a.fwSensor.AnalyzeKernelLogLine(line, time.Now().UTC()); ev != nil {
+				_ = a.sendMessage(protocol.MsgThreatEvent, "", ev)
+			}
+		},
+	)
+}
+
+func resolveJournalctlBin() string {
+	if p, err := exec.LookPath("journalctl"); err == nil {
+		return p
+	}
+	for _, cand := range []string{"/usr/bin/journalctl", "/bin/journalctl"} {
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func (a *Agent) streamLogSource(ctx context.Context, filePaths []string, journalArgs []string, onLine func(string)) {
+	for _, p := range filePaths {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			a.tailLogFile(ctx, p, onLine)
+			return
+		}
+	}
+	if jbin := resolveJournalctlBin(); jbin != "" {
+		a.streamJournalctl(ctx, jbin, journalArgs, onLine)
+		return
+	}
+	if len(filePaths) > 0 {
+		a.tailLogFile(ctx, filePaths[0], onLine)
+	}
+}
+
+func (a *Agent) streamJournalctl(ctx context.Context, bin string, args []string, onLine func(string)) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		cmd := exec.CommandContext(ctx, bin, args...)
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
+		if err := cmd.Start(); err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 0, 64*1024), 256*1024)
+		for sc.Scan() {
+			onLine(sc.Text())
+		}
+		_ = cmd.Wait()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func (a *Agent) tailLogFile(ctx context.Context, path string, onLine func(string)) {
+	var offset int64
+	if st, err := os.Stat(path); err == nil {
+		offset = st.Size()
+	}
+	tk := time.NewTicker(3 * time.Second)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			st, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			if st.Size() < offset {
+				offset = 0
+			}
+			if st.Size() == offset {
+				continue
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				continue
+			}
+			_, _ = f.Seek(offset, 0)
+			sc := bufio.NewScanner(f)
+			for sc.Scan() {
+				onLine(sc.Text())
+			}
+			pos, err := f.Seek(0, 1)
+			if err == nil {
+				offset = pos
+			}
+			_ = f.Close()
+		}
+	}
+}
+
+// CleanupSubsystems stops managed subprocesses cleanly on shutdown.
+func (a *Agent) CleanupSubsystems() {
+	a.jailMu.Lock()
+	if a.jailCancel != nil {
+		a.jailCancel()
+		a.jailCancel = nil
+	}
+	a.jailSig = ""
+	a.jailMu.Unlock()
+	if a.sensorCancel != nil {
+		a.sensorCancel()
+	}
+	if a.meshMgr != nil {
+		a.meshMgr.Stop()
+	}
+	if a.proxyMgr != nil {
+		a.proxyMgr.Stop()
+	}
+	if a.driveSvc != nil {
+		a.driveSvc.Stop()
+	}
+	if a.sitesMgr != nil {
+		a.sitesMgr.Stop()
+	}
+}
+
+func isHubCommandAction(act protocol.CommandAction) bool {
+	switch act {
+	case protocol.CmdMeshApply, protocol.CmdFirewallApply, protocol.CmdFirewallCommit,
+		protocol.CmdFirewallRollback, protocol.CmdFirewallDisable, protocol.CmdDriveApply, protocol.CmdProxyApply, protocol.CmdSitesApply,
+		protocol.CmdSSHInjectKey, protocol.CmdSyncBlacklist:
+		return true
+	}
+	return false
+}
+
+var _ = errors.New
+var _ = filepath.Join
+var _ = exec.Command
+
+func (a *Agent) reconcileCustomJails(jails []protocol.CustomLogJail) {
+	a.profMu.RLock()
+	alias := a.nodeAlias
+	a.profMu.RUnlock()
+
+	active := make([]protocol.CustomLogJail, 0, len(jails))
+	for _, j := range jails {
+		if j.Enabled && j.MatchesNode(a.cfg.NodeID, alias) {
+			active = append(active, j)
+		}
+	}
+	sigBytes, _ := json.Marshal(active)
+	sig := string(sigBytes)
+
+	a.jailMu.Lock()
+	if sig == a.jailSig {
+		a.jailMu.Unlock()
+		return
+	}
+	if a.jailCancel != nil {
+		a.jailCancel()
+		a.jailCancel = nil
+	}
+	a.jailSig = sig
+	if len(active) == 0 || a.runCtx == nil {
+		a.jailMu.Unlock()
+		return
+	}
+	jCtx, cancel := context.WithCancel(a.runCtx)
+	a.jailCancel = cancel
+	a.jailMu.Unlock()
+
+	for _, jail := range active {
+		j := jail
+		onLine := func(line string) {
+			if a.fwSensor == nil {
+				return
+			}
+			if ev := a.fwSensor.AnalyzeCustomJailLine(j.Name, line, time.Now().UTC()); ev != nil {
+				_ = a.sendMessage(protocol.MsgThreatEvent, "", ev)
+			}
+		}
+		src := strings.TrimSpace(j.Source)
+		switch {
+		case strings.HasPrefix(src, "docker:"):
+			cname := strings.TrimSpace(strings.TrimPrefix(src, "docker:"))
+			go a.streamDockerLogs(jCtx, cname, onLine)
+		case strings.HasPrefix(src, "journal:"):
+			unit := strings.TrimSpace(strings.TrimPrefix(src, "journal:"))
+			if jbin := resolveJournalctlBin(); jbin != "" {
+				go a.streamJournalctl(jCtx, jbin, []string{"-f", "-n", "0", "-o", "cat", "-u", unit}, onLine)
+			}
+		default:
+			go a.tailLogFile(jCtx, src, onLine)
+		}
+	}
+}
+
+func (a *Agent) streamDockerLogs(ctx context.Context, container string, onLine func(string)) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		dbin, err := exec.LookPath("docker")
+		if err != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(30 * time.Second):
+				continue
+			}
+		}
+		// Stream both stdout and stderr (Nginx/Caddy/App containers frequently write access logs to stdout and errors to stderr).
+		cmd := exec.CommandContext(ctx, dbin, "logs", "-f", "--tail", "0", container)
+		pr, pw, pErr := os.Pipe()
+		if pErr != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
+		cmd.Stdout = pw
+		cmd.Stderr = pw
+		if err := cmd.Start(); err != nil {
+			_ = pr.Close()
+			_ = pw.Close()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(10 * time.Second):
+				continue
+			}
+		}
+		_ = pw.Close()
+		sc := bufio.NewScanner(pr)
+		sc.Buffer(make([]byte, 0, 64*1024), 256*1024)
+		for sc.Scan() {
+			onLine(sc.Text())
+		}
+		_ = pr.Close()
+		_ = cmd.Wait()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}

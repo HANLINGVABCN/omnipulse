@@ -1,0 +1,2657 @@
+{
+  "continents": [
+    {
+      "id": "ASIA",
+      "name": "亚太 (Asia-Pacific)",
+      "countries": [
+        {
+          "id": "JP",
+          "name": "Japan (日本)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "JP-Tokyo",
+                  "city_id": "Tokyo",
+                  "name": "Tokyo (东京)",
+                  "label": "JP · Tokyo (东京)",
+                  "lat": 35.6812,
+                  "lon": 139.7671,
+                  "timezone": "Asia/Tokyo"
+                },
+                {
+                  "id": "JP-Osaka",
+                  "city_id": "Osaka",
+                  "name": "Osaka (大阪)",
+                  "label": "JP · Osaka (大阪)",
+                  "lat": 34.6937,
+                  "lon": 135.5023,
+                  "timezone": "Asia/Tokyo"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SG",
+          "name": "Singapore (新加坡)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "SG-Singapore",
+                  "city_id": "Singapore",
+                  "name": "Singapore (新加坡)",
+                  "label": "SG · Singapore (新加坡)",
+                  "lat": 1.3521,
+                  "lon": 103.8198,
+                  "timezone": "Asia/Singapore"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "PH",
+          "name": "Philippines (菲律宾)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "PH-Manila",
+                  "city_id": "Manila",
+                  "name": "Manila (马尼拉)",
+                  "label": "PH · Manila (马尼拉)",
+                  "lat": 14.5995,
+                  "lon": 120.9842,
+                  "timezone": "Asia/Manila"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "TH",
+          "name": "Thailand (泰国)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "TH-Bangkok",
+                  "city_id": "Bangkok",
+                  "name": "Bangkok (曼谷)",
+                  "label": "TH · Bangkok (曼谷)",
+                  "lat": 13.7563,
+                  "lon": 100.5018,
+                  "timezone": "Asia/Bangkok"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "KH",
+          "name": "Cambodia (柬埔寨)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "KH-PhnomPenh",
+                  "city_id": "PhnomPenh",
+                  "name": "Phnom Penh (金边)",
+                  "label": "KH · Phnom Penh (金边)",
+                  "lat": 11.5564,
+                  "lon": 104.9282,
+                  "timezone": "Asia/Phnom_Penh"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "MM",
+          "name": "Myanmar (缅甸)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "MM-Yangon",
+                  "city_id": "Yangon",
+                  "name": "Yangon (仰光)",
+                  "label": "MM · Yangon (仰光)",
+                  "lat": 16.8409,
+                  "lon": 96.1735,
+                  "timezone": "Asia/Yangon"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "LA",
+          "name": "Laos (老挝)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "LA-Vientiane",
+                  "city_id": "Vientiane",
+                  "name": "Vientiane (万象)",
+                  "label": "LA · Vientiane (万象)",
+                  "lat": 17.9757,
+                  "lon": 102.6331,
+                  "timezone": "Asia/Vientiane"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ID",
+          "name": "Indonesia (印度尼西亚)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "ID-Jakarta",
+                  "city_id": "Jakarta",
+                  "name": "Jakarta (雅加达)",
+                  "label": "ID · Jakarta (雅加达)",
+                  "lat": -6.2088,
+                  "lon": 106.8456,
+                  "timezone": "Asia/Jakarta"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "IN",
+          "name": "India (印度)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "IN-Delhi",
+                  "city_id": "Delhi",
+                  "name": "Delhi (新德里)",
+                  "label": "IN · Delhi (新德里)",
+                  "lat": 28.6139,
+                  "lon": 77.209,
+                  "timezone": "Asia/Kolkata"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "MN",
+          "name": "Mongolia (蒙古)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "MN-Ulaanbaatar",
+                  "city_id": "Ulaanbaatar",
+                  "name": "Ulaanbaatar (乌兰巴托)",
+                  "label": "MN · Ulaanbaatar (乌兰巴托)",
+                  "lat": 47.8864,
+                  "lon": 106.9057,
+                  "timezone": "UTC"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "NP",
+          "name": "Nepal (尼泊尔)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "NP-Kathmandu",
+                  "city_id": "Kathmandu",
+                  "name": "Kathmandu (加德满都)",
+                  "label": "NP · Kathmandu (加德满都)",
+                  "lat": 27.7172,
+                  "lon": 85.324,
+                  "timezone": "UTC"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "BD",
+          "name": "Bangladesh (孟加拉)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "BD-Dhaka",
+                  "city_id": "Dhaka",
+                  "name": "Dhaka (达卡)",
+                  "label": "BD · Dhaka (达卡)",
+                  "lat": 23.8103,
+                  "lon": 90.4125,
+                  "timezone": "Asia/Dhaka"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "AE",
+          "name": "United Arab Emirates (阿联酋)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "AE-Dubai",
+                  "city_id": "Dubai",
+                  "name": "Dubai (迪拜)",
+                  "label": "AE · Dubai (迪拜)",
+                  "lat": 25.2048,
+                  "lon": 55.2708,
+                  "timezone": "Asia/Dubai"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "SA",
+          "name": "Saudi Arabia (沙特阿拉伯)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "SA-Riyadh",
+                  "city_id": "Riyadh",
+                  "name": "Riyadh (利雅得)",
+                  "label": "SA · Riyadh (利雅得)",
+                  "lat": 24.7136,
+                  "lon": 46.6753,
+                  "timezone": "UTC"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "KR",
+          "name": "South Korea (韩国)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "KR-Seoul",
+                  "city_id": "Seoul",
+                  "name": "Seoul (首尔)",
+                  "label": "KR · Seoul (首尔)",
+                  "lat": 37.5665,
+                  "lon": 126.978,
+                  "timezone": "Asia/Seoul"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "HK",
+          "name": "Hong Kong (香港)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "HK-HongKong",
+                  "city_id": "HongKong",
+                  "name": "Hong Kong (香港)",
+                  "label": "HK · Hong Kong (香港)",
+                  "lat": 22.2847,
+                  "lon": 114.1582,
+                  "timezone": "Asia/Hong_Kong"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "MO",
+          "name": "Macau (澳门)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "MO-Macau",
+                  "city_id": "Macau",
+                  "name": "Macau (澳门)",
+                  "label": "MO · Macau (澳门)",
+                  "lat": 22.1987,
+                  "lon": 113.5439,
+                  "timezone": "Asia/Macau"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "VN",
+          "name": "Vietnam (越南)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "VN-Hanoi",
+                  "city_id": "Hanoi",
+                  "name": "Hanoi (河内)",
+                  "label": "VN · Hanoi (河内)",
+                  "lat": 21.0285,
+                  "lon": 105.8542,
+                  "timezone": "Asia/Ho_Chi_Minh"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "TW",
+          "name": "Taiwan (台湾)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "TW-Taipei",
+                  "city_id": "Taipei",
+                  "name": "Taipei (台北)",
+                  "label": "TW · Taipei (台北)",
+                  "lat": 25.033,
+                  "lon": 121.5654,
+                  "timezone": "Asia/Taipei"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "MY",
+          "name": "Malaysia (马来西亚)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "MY-Kuala_Lumpur",
+                  "city_id": "Kuala_Lumpur",
+                  "name": "Kuala Lumpur (吉隆坡)",
+                  "label": "MY · Kuala Lumpur (吉隆坡)",
+                  "lat": 3.139,
+                  "lon": 101.6869,
+                  "timezone": "Asia/Kuala_Lumpur"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "EUROPE",
+      "name": "欧洲 (Europe)",
+      "countries": [
+        {
+          "id": "UK",
+          "name": "United Kingdom (英国)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "UK-London",
+                  "city_id": "London",
+                  "name": "London (伦敦)",
+                  "label": "UK · London (伦敦)",
+                  "lat": 51.5074,
+                  "lon": -0.1278,
+                  "timezone": "Europe/London"
+                },
+                {
+                  "id": "UK-Coventry",
+                  "city_id": "Coventry",
+                  "name": "Coventry (考文垂)",
+                  "label": "UK · Coventry (考文垂)",
+                  "lat": 52.4068,
+                  "lon": -1.5197,
+                  "timezone": "Europe/London"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "TR",
+          "name": "Turkey (土耳其)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "TR-Istanbul",
+                  "city_id": "Istanbul",
+                  "name": "Istanbul (伊斯坦布尔)",
+                  "label": "TR · Istanbul (伊斯坦布尔)",
+                  "lat": 41.0082,
+                  "lon": 28.9784,
+                  "timezone": "Europe/Istanbul"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "BG",
+          "name": "Bulgaria (保加利亚)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "BG-Sofia",
+                  "city_id": "Sofia",
+                  "name": "Sofia (索非亚)",
+                  "label": "BG · Sofia (索非亚)",
+                  "lat": 42.6977,
+                  "lon": 23.3219,
+                  "timezone": "Europe/Sofia"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "DE",
+          "name": "Germany (德国)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "DE-Frankfurt",
+                  "city_id": "Frankfurt",
+                  "name": "Frankfurt (法兰克福)",
+                  "label": "DE · Frankfurt (法兰克福)",
+                  "lat": 50.1109,
+                  "lon": 8.6821,
+                  "timezone": "Europe/Berlin"
+                }
+              ]
+            },
+            {
+              "id": "SN",
+              "name": "Saxony (萨克森州)",
+              "cities": [
+                {
+                  "id": "DE-SN-Falkenstein",
+                  "city_id": "Falkenstein",
+                  "name": "Falkenstein (法尔肯施泰因)",
+                  "label": "DE · Saxony (萨克森州) · Falkenstein (法尔肯施泰因)",
+                  "lat": 50.4779,
+                  "lon": 12.3713,
+                  "timezone": "Europe/Berlin"
+                }
+              ]
+            },
+            {
+              "id": "BY",
+              "name": "Bavaria (巴伐利亚州)",
+              "cities": [
+                {
+                  "id": "DE-BY-Nuremberg",
+                  "city_id": "Nuremberg",
+                  "name": "Nuremberg (纽伦堡)",
+                  "label": "DE · Bavaria (巴伐利亚州) · Nuremberg (纽伦堡)",
+                  "lat": 49.4521,
+                  "lon": 11.0767,
+                  "timezone": "Europe/Berlin"
+                }
+              ]
+            },
+            {
+              "id": "BE",
+              "name": "Berlin (柏林州)",
+              "cities": [
+                {
+                  "id": "DE-BE-Berlin",
+                  "city_id": "Berlin",
+                  "name": "Berlin (柏林)",
+                  "label": "DE · Berlin (柏林州) · Berlin (柏林)",
+                  "lat": 52.52,
+                  "lon": 13.405,
+                  "timezone": "Europe/Berlin"
+                }
+              ]
+            },
+            {
+              "id": "NW",
+              "name": "North Rhine-Westphalia (北莱茵-威斯特法伦州)",
+              "cities": [
+                {
+                  "id": "DE-NW-Aachen",
+                  "city_id": "Aachen",
+                  "name": "Aachen (亚琛)",
+                  "label": "DE · North Rhine-Westphalia (北莱茵-威斯特法伦州) · Aachen (亚琛)",
+                  "lat": 50.7753,
+                  "lon": 6.0839,
+                  "timezone": "Europe/Berlin"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "FR",
+          "name": "France (法国)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "FR-Paris",
+                  "city_id": "Paris",
+                  "name": "Paris (巴黎)",
+                  "label": "FR · Paris (巴黎)",
+                  "lat": 48.8566,
+                  "lon": 2.3522,
+                  "timezone": "Europe/Paris"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "NL",
+          "name": "Netherlands (荷兰)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "NL-Amsterdam",
+                  "city_id": "Amsterdam",
+                  "name": "Amsterdam (阿姆斯特丹)",
+                  "label": "NL · Amsterdam (阿姆斯特丹)",
+                  "lat": 52.3676,
+                  "lon": 4.9041,
+                  "timezone": "Europe/Amsterdam"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "ES",
+          "name": "Spain (西班牙)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "ES-Madrid",
+                  "city_id": "Madrid",
+                  "name": "Madrid (马德里)",
+                  "label": "ES · Madrid (马德里)",
+                  "lat": 40.4168,
+                  "lon": -3.7038,
+                  "timezone": "Europe/Madrid"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "AMERICAS",
+      "name": "美洲 (Americas)",
+      "countries": [
+        {
+          "id": "US",
+          "name": "United States (美国)",
+          "states": [
+            {
+              "id": "AZ",
+              "name": "Arizona (亚利桑那州)",
+              "cities": [
+                {
+                  "id": "US-AZ-Phoenix",
+                  "city_id": "Phoenix",
+                  "name": "Phoenix (凤凰城)",
+                  "label": "US · Arizona (亚利桑那州) · Phoenix (凤凰城)",
+                  "lat": 33.4484,
+                  "lon": -112.074,
+                  "timezone": "America/Phoenix"
+                }
+              ]
+            },
+            {
+              "id": "CA",
+              "name": "California (加州)",
+              "cities": [
+                {
+                  "id": "US-CA-Los_Angeles",
+                  "city_id": "Los_Angeles",
+                  "name": "Los Angeles (洛杉矶)",
+                  "label": "US · California (加州) · Los Angeles (洛杉矶)",
+                  "lat": 34.0522,
+                  "lon": -118.2437,
+                  "timezone": "America/Los_Angeles"
+                },
+                {
+                  "id": "US-CA-Ontario",
+                  "city_id": "Ontario",
+                  "name": "Ontario (安大略)",
+                  "label": "US · California (加州) · Ontario (安大略)",
+                  "lat": 34.0633,
+                  "lon": -117.6509,
+                  "timezone": "America/Los_Angeles"
+                },
+                {
+                  "id": "US-CA-San_Jose",
+                  "city_id": "San_Jose",
+                  "name": "San Jose (圣何塞)",
+                  "label": "US · California (加州) · San Jose (圣何塞)",
+                  "lat": 37.3382,
+                  "lon": -121.8863,
+                  "timezone": "America/Los_Angeles"
+                },
+                {
+                  "id": "US-CA-Fremont",
+                  "city_id": "Fremont",
+                  "name": "Fremont (弗里蒙特)",
+                  "label": "US · California (加州) · Fremont (弗里蒙特)",
+                  "lat": 37.5485,
+                  "lon": -121.9886,
+                  "timezone": "America/Los_Angeles"
+                },
+                {
+                  "id": "US-CA-Irvine",
+                  "city_id": "Irvine",
+                  "name": "Irvine (尔湾)",
+                  "label": "US · California (加州) · Irvine (尔湾)",
+                  "lat": 33.6846,
+                  "lon": -117.8265,
+                  "timezone": "America/Los_Angeles"
+                }
+              ]
+            },
+            {
+              "id": "FL",
+              "name": "Florida (佛罗里达州)",
+              "cities": [
+                {
+                  "id": "US-FL-Miami",
+                  "city_id": "Miami",
+                  "name": "Miami (迈阿密)",
+                  "label": "US · Florida (佛罗里达州) · Miami (迈阿密)",
+                  "lat": 25.7617,
+                  "lon": -80.1918,
+                  "timezone": "America/New_York"
+                }
+              ]
+            },
+            {
+              "id": "GA",
+              "name": "Georgia (佐治亚州)",
+              "cities": [
+                {
+                  "id": "US-GA-Atlanta",
+                  "city_id": "Atlanta",
+                  "name": "Atlanta (亚特兰大)",
+                  "label": "US · Georgia (佐治亚州) · Atlanta (亚特兰大)",
+                  "lat": 33.749,
+                  "lon": -84.388,
+                  "timezone": "America/New_York"
+                }
+              ]
+            },
+            {
+              "id": "HI",
+              "name": "Hawaii (夏威夷州)",
+              "cities": [
+                {
+                  "id": "US-HI-Honolulu",
+                  "city_id": "Honolulu",
+                  "name": "Honolulu (檀香山)",
+                  "label": "US · Hawaii (夏威夷州) · Honolulu (檀香山)",
+                  "lat": 21.3069,
+                  "lon": -157.8583,
+                  "timezone": "Pacific/Honolulu"
+                }
+              ]
+            },
+            {
+              "id": "IA",
+              "name": "Iowa (爱荷华州)",
+              "cities": [
+                {
+                  "id": "US-IA-Council_Bluffs",
+                  "city_id": "Council_Bluffs",
+                  "name": "Council Bluffs (康瑟尔布拉夫斯)",
+                  "label": "US · Iowa (爱荷华州) · Council Bluffs (康瑟尔布拉夫斯)",
+                  "lat": 41.2619,
+                  "lon": -95.8608,
+                  "timezone": "America/Chicago"
+                }
+              ]
+            },
+            {
+              "id": "IL",
+              "name": "Illinois (伊利诺伊州)",
+              "cities": [
+                {
+                  "id": "US-IL-Warrenville",
+                  "city_id": "Warrenville",
+                  "name": "Warrenville (沃伦维尔)",
+                  "label": "US · Illinois (伊利诺伊州) · Warrenville (沃伦维尔)",
+                  "lat": 41.8164,
+                  "lon": -88.1748,
+                  "timezone": "America/Chicago"
+                },
+                {
+                  "id": "US-IL-Chicago",
+                  "city_id": "Chicago",
+                  "name": "Chicago (芝加哥)",
+                  "label": "US · Illinois (伊利诺伊州) · Chicago (芝加哥)",
+                  "lat": 41.8818,
+                  "lon": -87.6231,
+                  "timezone": "America/Chicago"
+                }
+              ]
+            },
+            {
+              "id": "KS",
+              "name": "Kansas (堪萨斯州)",
+              "cities": [
+                {
+                  "id": "US-KS-Kansas_City",
+                  "city_id": "Kansas_City",
+                  "name": "Kansas City (堪萨斯城)",
+                  "label": "US · Kansas (堪萨斯州) · Kansas City (堪萨斯城)",
+                  "lat": 39.1155,
+                  "lon": -94.6268,
+                  "timezone": "America/Chicago"
+                }
+              ]
+            },
+            {
+              "id": "NC",
+              "name": "North Carolina (北卡罗来纳州)",
+              "cities": [
+                {
+                  "id": "US-NC-Charlotte",
+                  "city_id": "Charlotte",
+                  "name": "Charlotte (夏洛特)",
+                  "label": "US · North Carolina (北卡罗来纳州) · Charlotte (夏洛特)",
+                  "lat": 35.2271,
+                  "lon": -80.8431,
+                  "timezone": "America/New_York"
+                }
+              ]
+            },
+            {
+              "id": "NJ",
+              "name": "New Jersey (新泽西州)",
+              "cities": [
+                {
+                  "id": "US-NJ-Newark",
+                  "city_id": "Newark",
+                  "name": "Newark (纽瓦克)",
+                  "label": "US · New Jersey (新泽西州) · Newark (纽瓦克)",
+                  "lat": 40.7357,
+                  "lon": -74.1724,
+                  "timezone": "America/New_York"
+                }
+              ]
+            },
+            {
+              "id": "NV",
+              "name": "Nevada (内华达州)",
+              "cities": [
+                {
+                  "id": "US-NV-Las_Vegas",
+                  "city_id": "Las_Vegas",
+                  "name": "Las Vegas (拉斯维加斯)",
+                  "label": "US · Nevada (内华达州) · Las Vegas (拉斯维加斯)",
+                  "lat": 36.1699,
+                  "lon": -115.1398,
+                  "timezone": "America/Los_Angeles"
+                }
+              ]
+            },
+            {
+              "id": "NY",
+              "name": "New York (纽约州)",
+              "cities": [
+                {
+                  "id": "US-NY-New_York",
+                  "city_id": "New_York",
+                  "name": "New York (纽约)",
+                  "label": "US · New York (纽约州) · New York (纽约)",
+                  "lat": 40.7128,
+                  "lon": -74.006,
+                  "timezone": "America/New_York"
+                },
+                {
+                  "id": "US-NY-Buffalo",
+                  "city_id": "Buffalo",
+                  "name": "Buffalo (布法罗)",
+                  "label": "US · New York (纽约州) · Buffalo (布法罗)",
+                  "lat": 42.8864,
+                  "lon": -78.8784,
+                  "timezone": "America/New_York"
+                }
+              ]
+            },
+            {
+              "id": "OH",
+              "name": "Ohio (俄亥俄州)",
+              "cities": [
+                {
+                  "id": "US-OH-Columbus",
+                  "city_id": "Columbus",
+                  "name": "Columbus (哥伦布)",
+                  "label": "US · Ohio (俄亥俄州) · Columbus (哥伦布)",
+                  "lat": 39.9612,
+                  "lon": -83.0007,
+                  "timezone": "America/New_York"
+                }
+              ]
+            },
+            {
+              "id": "OR",
+              "name": "Oregon (俄勒冈州)",
+              "cities": [
+                {
+                  "id": "US-OR-Bend",
+                  "city_id": "Bend",
+                  "name": "Bend (本德)",
+                  "label": "US · Oregon (俄勒冈州) · Bend (本德)",
+                  "lat": 44.0582,
+                  "lon": -121.3153,
+                  "timezone": "America/Los_Angeles"
+                }
+              ]
+            },
+            {
+              "id": "TX",
+              "name": "Texas (得克萨斯州)",
+              "cities": [
+                {
+                  "id": "US-TX-Dallas",
+                  "city_id": "Dallas",
+                  "name": "Dallas (达拉斯)",
+                  "label": "US · Texas (得克萨斯州) · Dallas (达拉斯)",
+                  "lat": 32.7767,
+                  "lon": -96.797,
+                  "timezone": "America/Chicago"
+                },
+                {
+                  "id": "US-TX-Houston",
+                  "city_id": "Houston",
+                  "name": "Houston (休斯顿)",
+                  "label": "US · Texas (得克萨斯州) · Houston (休斯顿)",
+                  "lat": 29.7604,
+                  "lon": -95.3698,
+                  "timezone": "America/Chicago"
+                }
+              ]
+            },
+            {
+              "id": "UT",
+              "name": "Utah (犹他州)",
+              "cities": [
+                {
+                  "id": "US-UT-Salt_Lake_City",
+                  "city_id": "Salt_Lake_City",
+                  "name": "Salt Lake City (盐湖城)",
+                  "label": "US · Utah (犹他州) · Salt Lake City (盐湖城)",
+                  "lat": 40.7608,
+                  "lon": -111.891,
+                  "timezone": "America/Denver"
+                }
+              ]
+            },
+            {
+              "id": "VA",
+              "name": "Virginia (弗吉尼亚州)",
+              "cities": [
+                {
+                  "id": "US-VA-Ashburn",
+                  "city_id": "Ashburn",
+                  "name": "Ashburn (阿什本)",
+                  "label": "US · Virginia (弗吉尼亚州) · Ashburn (阿什本)",
+                  "lat": 39.0438,
+                  "lon": -77.4874,
+                  "timezone": "America/New_York"
+                }
+              ]
+            },
+            {
+              "id": "WA",
+              "name": "Washington (华盛顿州)",
+              "cities": [
+                {
+                  "id": "US-WA-Seattle",
+                  "city_id": "Seattle",
+                  "name": "Seattle (西雅图)",
+                  "label": "US · Washington (华盛顿州) · Seattle (西雅图)",
+                  "lat": 47.6062,
+                  "lon": -122.3321,
+                  "timezone": "America/Los_Angeles"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "CA",
+          "name": "Canada (加拿大)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "CA-Toronto",
+                  "city_id": "Toronto",
+                  "name": "Toronto (多伦多)",
+                  "label": "CA · Toronto (多伦多)",
+                  "lat": 43.6532,
+                  "lon": -79.3832,
+                  "timezone": "America/Toronto"
+                },
+                {
+                  "id": "CA-Montreal",
+                  "city_id": "Montreal",
+                  "name": "Montreal (蒙特利尔)",
+                  "label": "CA · Montreal (蒙特利尔)",
+                  "lat": 45.5017,
+                  "lon": -73.5673,
+                  "timezone": "America/Toronto"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "OCEANIA",
+      "name": "大洋洲 (Oceania)",
+      "countries": [
+        {
+          "id": "AU",
+          "name": "Australia (澳大利亚)",
+          "states": [
+            {
+              "id": "NSW",
+              "name": "New South Wales (新南威尔士州)",
+              "cities": [
+                {
+                  "id": "AU-NSW-Sydney",
+                  "city_id": "Sydney",
+                  "name": "Sydney (悉尼)",
+                  "label": "AU · New South Wales (新南威尔士州) · Sydney (悉尼)",
+                  "lat": -33.8697,
+                  "lon": 151.2085,
+                  "timezone": "Australia/Sydney"
+                }
+              ]
+            },
+            {
+              "id": "VIC",
+              "name": "Victoria (维多利亚州)",
+              "cities": [
+                {
+                  "id": "AU-VIC-Melbourne",
+                  "city_id": "Melbourne",
+                  "name": "Melbourne (墨尔本)",
+                  "label": "AU · Victoria (维多利亚州) · Melbourne (墨尔本)",
+                  "lat": -37.8106,
+                  "lon": 144.9624,
+                  "timezone": "Australia/Sydney"
+                }
+              ]
+            },
+            {
+              "id": "QLD",
+              "name": "Queensland (昆士兰州)",
+              "cities": [
+                {
+                  "id": "AU-QLD-Brisbane",
+                  "city_id": "Brisbane",
+                  "name": "Brisbane (布里斯班)",
+                  "label": "AU · Queensland (昆士兰州) · Brisbane (布里斯班)",
+                  "lat": -27.4697,
+                  "lon": 153.0252,
+                  "timezone": "Australia/Sydney"
+                }
+              ]
+            },
+            {
+              "id": "WA",
+              "name": "Western Australia (西澳大利亚州)",
+              "cities": [
+                {
+                  "id": "AU-WA-Perth",
+                  "city_id": "Perth",
+                  "name": "Perth (珀斯)",
+                  "label": "AU · Western Australia (西澳大利亚州) · Perth (珀斯)",
+                  "lat": -31.9545,
+                  "lon": 115.8582,
+                  "timezone": "Australia/Sydney"
+                }
+              ]
+            },
+            {
+              "id": "SA",
+              "name": "South Australia (南澳大利亚州)",
+              "cities": [
+                {
+                  "id": "AU-SA-Adelaide",
+                  "city_id": "Adelaide",
+                  "name": "Adelaide (阿德莱德)",
+                  "label": "AU · South Australia (南澳大利亚州) · Adelaide (阿德莱德)",
+                  "lat": -34.9227,
+                  "lon": 138.6016,
+                  "timezone": "Australia/Sydney"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "AFRICA",
+      "name": "非洲 (Africa)",
+      "countries": [
+        {
+          "id": "NG",
+          "name": "Nigeria (尼日利亚)",
+          "states": [
+            {
+              "id": "Default",
+              "name": "Default State",
+              "cities": [
+                {
+                  "id": "NG-Lagos",
+                  "city_id": "Lagos",
+                  "name": "Lagos (拉各斯)",
+                  "label": "NG · Lagos (拉各斯)",
+                  "lat": 6.5244,
+                  "lon": 3.3792,
+                  "timezone": "UTC"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "entries": [
+    {
+      "id": "JP-Tokyo",
+      "country_code": "JP",
+      "country_name": "Japan (日本)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Tokyo",
+      "city_name": "Tokyo (东京)",
+      "label": "JP · Tokyo (东京)",
+      "lat": 35.6812,
+      "lon": 139.7671,
+      "hl": "ja",
+      "gl": "JP",
+      "timezone": "Asia/Tokyo",
+      "static_urls": [
+        "https://www.rakuten.co.jp/",
+        "https://www.amazon.co.jp/",
+        "https://www.smbc.co.jp/",
+        "https://www.yahoo.co.jp/",
+        "https://www.jreast.co.jp/",
+        "https://www.japan.go.jp/"
+      ]
+    },
+    {
+      "id": "JP-Osaka",
+      "country_code": "JP",
+      "country_name": "Japan (日本)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Osaka",
+      "city_name": "Osaka (大阪)",
+      "label": "JP · Osaka (大阪)",
+      "lat": 34.6937,
+      "lon": 135.5023,
+      "hl": "ja",
+      "gl": "JP",
+      "timezone": "Asia/Tokyo",
+      "static_urls": [
+        "https://www.nhk.or.jp/",
+        "https://www.japan.go.jp/",
+        "https://www.rakuten.co.jp/",
+        "https://www.yahoo.co.jp/",
+        "https://www.jnto.go.jp/"
+      ]
+    },
+    {
+      "id": "SG-Singapore",
+      "country_code": "SG",
+      "country_name": "Singapore (新加坡)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Singapore",
+      "city_name": "Singapore (新加坡)",
+      "label": "SG · Singapore (新加坡)",
+      "lat": 1.3521,
+      "lon": 103.8198,
+      "hl": "en-SG",
+      "gl": "SG",
+      "timezone": "Asia/Singapore",
+      "static_urls": [
+        "https://www.singpass.gov.sg/",
+        "https://www.cpf.gov.sg/",
+        "https://www.gov.sg/",
+        "https://www.shopee.sg/",
+        "https://www.nus.edu.sg/",
+        "https://www.iras.gov.sg/"
+      ]
+    },
+    {
+      "id": "PH-Manila",
+      "country_code": "PH",
+      "country_name": "Philippines (菲律宾)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Manila",
+      "city_name": "Manila (马尼拉)",
+      "label": "PH · Manila (马尼拉)",
+      "lat": 14.5995,
+      "lon": 120.9842,
+      "hl": "en-PH",
+      "gl": "PH",
+      "timezone": "Asia/Manila",
+      "static_urls": [
+        "https://www.gov.ph/",
+        "https://www.pna.gov.ph/",
+        "https://www.bsp.gov.ph/",
+        "https://en.wikipedia.org/wiki/Special:Random",
+        "https://www.apple.com/",
+        "https://www.microsoft.com/"
+      ]
+    },
+    {
+      "id": "TH-Bangkok",
+      "country_code": "TH",
+      "country_name": "Thailand (泰国)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Bangkok",
+      "city_name": "Bangkok (曼谷)",
+      "label": "TH · Bangkok (曼谷)",
+      "lat": 13.7563,
+      "lon": 100.5018,
+      "hl": "th-TH",
+      "gl": "TH",
+      "timezone": "Asia/Bangkok",
+      "static_urls": [
+        "https://www.bangkokpost.com/",
+        "https://www.set.or.th/",
+        "https://www.thaigov.go.th/",
+        "https://www.bot.or.th/",
+        "https://www.thairath.co.th/"
+      ]
+    },
+    {
+      "id": "KH-PhnomPenh",
+      "country_code": "KH",
+      "country_name": "Cambodia (柬埔寨)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "PhnomPenh",
+      "city_name": "Phnom Penh (金边)",
+      "label": "KH · Phnom Penh (金边)",
+      "lat": 11.5564,
+      "lon": 104.9282,
+      "hl": "en-KH",
+      "gl": "KH",
+      "timezone": "Asia/Phnom_Penh",
+      "static_urls": [
+        "https://www.akp.gov.kh/",
+        "https://www.khmertimeskh.com/",
+        "https://www.nbc.gov.kh/",
+        "https://www.gov.kh/",
+        "https://www.phnompenhpost.com/"
+      ]
+    },
+    {
+      "id": "MM-Yangon",
+      "country_code": "MM",
+      "country_name": "Myanmar (缅甸)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Yangon",
+      "city_name": "Yangon (仰光)",
+      "label": "MM · Yangon (仰光)",
+      "lat": 16.8409,
+      "lon": 96.1735,
+      "hl": "en-MM",
+      "gl": "MM",
+      "timezone": "Asia/Yangon",
+      "static_urls": [
+        "https://www.irrawaddy.com/",
+        "https://www.cbmm.gov.mm/",
+        "https://www.moi.gov.mm/",
+        "https://www.apple.com/",
+        "https://en.wikipedia.org/wiki/Special:Random",
+        "https://www.microsoft.com/"
+      ]
+    },
+    {
+      "id": "LA-Vientiane",
+      "country_code": "LA",
+      "country_name": "Laos (老挝)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Vientiane",
+      "city_name": "Vientiane (万象)",
+      "label": "LA · Vientiane (万象)",
+      "lat": 17.9757,
+      "lon": 102.6331,
+      "hl": "en-LA",
+      "gl": "LA",
+      "timezone": "Asia/Vientiane",
+      "static_urls": [
+        "https://kpl.gov.la/",
+        "https://www.mof.gov.la/",
+        "https://www.laotel.com/",
+        "https://www.bol.gov.la/",
+        "https://www.vientianetimes.org.la/"
+      ]
+    },
+    {
+      "id": "ID-Jakarta",
+      "country_code": "ID",
+      "country_name": "Indonesia (印度尼西亚)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Jakarta",
+      "city_name": "Jakarta (雅加达)",
+      "label": "ID · Jakarta (雅加达)",
+      "lat": -6.2088,
+      "lon": 106.8456,
+      "hl": "id-ID",
+      "gl": "ID",
+      "timezone": "Asia/Jakarta",
+      "static_urls": [
+        "https://www.antaranews.com/",
+        "https://www.bi.go.id/",
+        "https://www.setneg.go.id/",
+        "https://www.kominfo.go.id/",
+        "https://www.kompas.com/"
+      ]
+    },
+    {
+      "id": "IN-Delhi",
+      "country_code": "IN",
+      "country_name": "India (印度)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Delhi",
+      "city_name": "Delhi (新德里)",
+      "label": "IN · Delhi (新德里)",
+      "lat": 28.6139,
+      "lon": 77.209,
+      "hl": "en-IN",
+      "gl": "IN",
+      "timezone": "Asia/Kolkata",
+      "static_urls": [
+        "https://www.rbi.org.in/",
+        "https://www.pib.gov.in/",
+        "https://www.thehindu.com/",
+        "https://www.india.gov.in/",
+        "https://timesofindia.indiatimes.com/"
+      ]
+    },
+    {
+      "id": "MN-Ulaanbaatar",
+      "country_code": "MN",
+      "country_name": "Mongolia (蒙古)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Ulaanbaatar",
+      "city_name": "Ulaanbaatar (乌兰巴托)",
+      "label": "MN · Ulaanbaatar (乌兰巴托)",
+      "lat": 47.8864,
+      "lon": 106.9057,
+      "hl": "mn-MN",
+      "gl": "MN",
+      "timezone": "UTC",
+      "static_urls": [
+        "https://www.mongolbank.mn/",
+        "https://www.apple.com/",
+        "https://www.microsoft.com/",
+        "https://news.mn/",
+        "https://www.gov.mn/",
+        "https://montsame.mn/"
+      ]
+    },
+    {
+      "id": "NP-Kathmandu",
+      "country_code": "NP",
+      "country_name": "Nepal (尼泊尔)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Kathmandu",
+      "city_name": "Kathmandu (加德满都)",
+      "label": "NP · Kathmandu (加德满都)",
+      "lat": 27.7172,
+      "lon": 85.324,
+      "hl": "en-NP",
+      "gl": "NP",
+      "timezone": "UTC",
+      "static_urls": [
+        "https://kathmandupost.com/",
+        "https://www.nrb.org.np/",
+        "https://nepal.gov.np/",
+        "https://www.onlinekhabar.com/",
+        "https://thehimalayantimes.com/"
+      ]
+    },
+    {
+      "id": "BD-Dhaka",
+      "country_code": "BD",
+      "country_name": "Bangladesh (孟加拉)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Dhaka",
+      "city_name": "Dhaka (达卡)",
+      "label": "BD · Dhaka (达卡)",
+      "lat": 23.8103,
+      "lon": 90.4125,
+      "hl": "en-BD",
+      "gl": "BD",
+      "timezone": "Asia/Dhaka",
+      "static_urls": [
+        "https://www.bb.org.bd/",
+        "https://www.bdnews24.com/",
+        "https://www.prothomalo.com/",
+        "https://bangladesh.gov.bd/",
+        "https://www.thedailystar.net/"
+      ]
+    },
+    {
+      "id": "AE-Dubai",
+      "country_code": "AE",
+      "country_name": "United Arab Emirates (阿联酋)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Dubai",
+      "city_name": "Dubai (迪拜)",
+      "label": "AE · Dubai (迪拜)",
+      "lat": 25.2048,
+      "lon": 55.2708,
+      "hl": "en-AE",
+      "gl": "AE",
+      "timezone": "Asia/Dubai",
+      "static_urls": [
+        "https://gulfnews.com/",
+        "https://www.thenationalnews.com/",
+        "https://u.ae/",
+        "https://www.khaleejtimes.com/",
+        "https://www.centralbank.ae/"
+      ]
+    },
+    {
+      "id": "SA-Riyadh",
+      "country_code": "SA",
+      "country_name": "Saudi Arabia (沙特阿拉伯)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Riyadh",
+      "city_name": "Riyadh (利雅得)",
+      "label": "SA · Riyadh (利雅得)",
+      "lat": 24.7136,
+      "lon": 46.6753,
+      "hl": "ar-SA",
+      "gl": "SA",
+      "timezone": "UTC",
+      "static_urls": [
+        "https://www.my.gov.sa/",
+        "https://www.arabnews.com/",
+        "https://www.saudigazette.com.sa/",
+        "https://www.sama.gov.sa/",
+        "https://www.spa.gov.sa/"
+      ]
+    },
+    {
+      "id": "KR-Seoul",
+      "country_code": "KR",
+      "country_name": "South Korea (韩国)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Seoul",
+      "city_name": "Seoul (首尔)",
+      "label": "KR · Seoul (首尔)",
+      "lat": 37.5665,
+      "lon": 126.978,
+      "hl": "ko",
+      "gl": "KR",
+      "timezone": "Asia/Seoul",
+      "static_urls": [
+        "https://www.daum.net/",
+        "https://www.coupang.com/",
+        "https://www.korea.kr/",
+        "https://www.snu.ac.kr/",
+        "https://www.hometax.go.kr/",
+        "https://www.kakao.com/"
+      ]
+    },
+    {
+      "id": "HK-HongKong",
+      "country_code": "HK",
+      "country_name": "Hong Kong (香港)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "HongKong",
+      "city_name": "Hong Kong (香港)",
+      "label": "HK · Hong Kong (香港)",
+      "lat": 22.2847,
+      "lon": 114.1582,
+      "hl": "zh-HK",
+      "gl": "HK",
+      "timezone": "Asia/Hong_Kong",
+      "static_urls": [
+        "https://www.hsbc.com.hk/",
+        "https://www.hktvmall.com/",
+        "https://www.mtr.com.hk/",
+        "https://www.gov.hk/",
+        "https://www.hku.hk/",
+        "https://www.police.gov.hk/"
+      ]
+    },
+    {
+      "id": "MO-Macau",
+      "country_code": "MO",
+      "country_name": "Macau (澳门)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Macau",
+      "city_name": "Macau (澳门)",
+      "label": "MO · Macau (澳门)",
+      "lat": 22.1987,
+      "lon": 113.5439,
+      "hl": "zh-HK",
+      "gl": "MO",
+      "timezone": "Asia/Macau",
+      "static_urls": [
+        "https://www.macau.gov.mo/",
+        "https://www.ctm.net/",
+        "https://www.umac.mo/",
+        "https://www.gov.mo/",
+        "https://www.macaudailytimes.com.mo/",
+        "https://www.bocmacau.com/"
+      ]
+    },
+    {
+      "id": "VN-Hanoi",
+      "country_code": "VN",
+      "country_name": "Vietnam (越南)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Hanoi",
+      "city_name": "Hanoi (河内)",
+      "label": "VN · Hanoi (河内)",
+      "lat": 21.0285,
+      "lon": 105.8542,
+      "hl": "vi",
+      "gl": "VN",
+      "timezone": "Asia/Ho_Chi_Minh",
+      "static_urls": [
+        "https://chinhphu.vn/",
+        "https://vnu.edu.vn/",
+        "https://tiki.vn/",
+        "https://dichvucong.gov.vn/",
+        "https://vnexpress.net/",
+        "https://www.vietcombank.com.vn/"
+      ]
+    },
+    {
+      "id": "TW-Taipei",
+      "country_code": "TW",
+      "country_name": "Taiwan (台湾)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Taipei",
+      "city_name": "Taipei (台北)",
+      "label": "TW · Taipei (台北)",
+      "lat": 25.033,
+      "lon": 121.5654,
+      "hl": "zh-TW",
+      "gl": "TW",
+      "timezone": "Asia/Taipei",
+      "static_urls": [
+        "https://www.momoshop.com.tw/",
+        "https://www.ntu.edu.tw/",
+        "https://www.pchome.com.tw/",
+        "https://tw.yahoo.com/",
+        "https://www.thsrc.com.tw/",
+        "https://www.cathaybk.com.tw/"
+      ]
+    },
+    {
+      "id": "MY-Kuala_Lumpur",
+      "country_code": "MY",
+      "country_name": "Malaysia (马来西亚)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Kuala_Lumpur",
+      "city_name": "Kuala Lumpur (吉隆坡)",
+      "label": "MY · Kuala Lumpur (吉隆坡)",
+      "lat": 3.139,
+      "lon": 101.6869,
+      "hl": "en-MY",
+      "gl": "MY",
+      "timezone": "Asia/Kuala_Lumpur",
+      "static_urls": [
+        "https://www.lazada.com.my/",
+        "https://www.cimbclicks.com.my/",
+        "https://www.hasil.gov.my/",
+        "https://um.edu.my/",
+        "https://www.pos.com.my/",
+        "https://www.thestar.com.my/"
+      ]
+    },
+    {
+      "id": "UK-London",
+      "country_code": "UK",
+      "country_name": "United Kingdom (英国)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "London",
+      "city_name": "London (伦敦)",
+      "label": "UK · London (伦敦)",
+      "lat": 51.5074,
+      "lon": -0.1278,
+      "hl": "en",
+      "gl": "GB",
+      "timezone": "Europe/London",
+      "static_urls": [
+        "https://www.gov.uk/",
+        "https://www.amazon.co.uk/",
+        "https://www.postoffice.co.uk/",
+        "https://www.barclays.co.uk/",
+        "https://www.nationalrail.co.uk/",
+        "https://www.ox.ac.uk/"
+      ]
+    },
+    {
+      "id": "UK-Coventry",
+      "country_code": "UK",
+      "country_name": "United Kingdom (英国)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Coventry",
+      "city_name": "Coventry (考文垂)",
+      "label": "UK · Coventry (考文垂)",
+      "lat": 52.4068,
+      "lon": -1.5197,
+      "hl": "en",
+      "gl": "GB",
+      "timezone": "Europe/London",
+      "static_urls": [
+        "https://www.gov.uk/",
+        "https://www.ebay.co.uk/",
+        "https://www.postoffice.co.uk/",
+        "https://www.nationalrail.co.uk/",
+        "https://www.ox.ac.uk/",
+        "https://www.amazon.co.uk/"
+      ]
+    },
+    {
+      "id": "TR-Istanbul",
+      "country_code": "TR",
+      "country_name": "Turkey (土耳其)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Istanbul",
+      "city_name": "Istanbul (伊斯坦布尔)",
+      "label": "TR · Istanbul (伊斯坦布尔)",
+      "lat": 41.0082,
+      "lon": 28.9784,
+      "hl": "tr-TR",
+      "gl": "TR",
+      "timezone": "Europe/Istanbul",
+      "static_urls": [
+        "https://www.sahibinden.com/",
+        "https://www.turkiye.gov.tr/",
+        "https://www.milliyet.com.tr/",
+        "https://www.trendyol.com/",
+        "https://www.hurriyet.com.tr/",
+        "https://www.ziraatbank.com.tr/"
+      ]
+    },
+    {
+      "id": "BG-Sofia",
+      "country_code": "BG",
+      "country_name": "Bulgaria (保加利亚)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Sofia",
+      "city_name": "Sofia (索非亚)",
+      "label": "BG · Sofia (索非亚)",
+      "lat": 42.6977,
+      "lon": 23.3219,
+      "hl": "bg",
+      "gl": "BG",
+      "timezone": "Europe/Sofia",
+      "static_urls": [
+        "https://www.uni-sofia.bg/",
+        "https://www.bnb.bg/",
+        "https://www.bdz.bg/",
+        "https://www.nra.bg/",
+        "https://www.vivacom.bg/",
+        "https://www.gov.bg/"
+      ]
+    },
+    {
+      "id": "DE-Frankfurt",
+      "country_code": "DE",
+      "country_name": "Germany (德国)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Frankfurt",
+      "city_name": "Frankfurt (法兰克福)",
+      "label": "DE · Frankfurt (法兰克福)",
+      "lat": 50.1109,
+      "lon": 8.6821,
+      "hl": "de",
+      "gl": "DE",
+      "timezone": "Europe/Berlin",
+      "static_urls": [
+        "https://www.bahn.de/",
+        "https://www.spiegel.de/",
+        "https://www.bundesregierung.de/",
+        "https://www.ebay.de/",
+        "https://www.sparkasse.de/",
+        "https://www.arbeitsagentur.de/"
+      ]
+    },
+    {
+      "id": "DE-SN-Falkenstein",
+      "country_code": "DE",
+      "country_name": "Germany (德国)",
+      "state_id": "SN",
+      "state_name": "Saxony (萨克森州)",
+      "city_id": "Falkenstein",
+      "city_name": "Falkenstein (法尔肯施泰因)",
+      "label": "DE · Saxony (萨克森州) · Falkenstein (法尔肯施泰因)",
+      "lat": 50.4779,
+      "lon": 12.3713,
+      "hl": "de-DE",
+      "gl": "DE",
+      "timezone": "Europe/Berlin",
+      "static_urls": [
+        "https://www.arbeitsagentur.de/",
+        "https://www.edeka.de/",
+        "https://www.dwd.de/",
+        "https://www.rewe.de/",
+        "https://www.stepstone.de/",
+        "https://www.obi.de/"
+      ]
+    },
+    {
+      "id": "DE-BY-Nuremberg",
+      "country_code": "DE",
+      "country_name": "Germany (德国)",
+      "state_id": "BY",
+      "state_name": "Bavaria (巴伐利亚州)",
+      "city_id": "Nuremberg",
+      "city_name": "Nuremberg (纽伦堡)",
+      "label": "DE · Bavaria (巴伐利亚州) · Nuremberg (纽伦堡)",
+      "lat": 49.4521,
+      "lon": 11.0767,
+      "hl": "de-DE",
+      "gl": "DE",
+      "timezone": "Europe/Berlin",
+      "static_urls": [
+        "https://www.rewe.de/",
+        "https://www.amazon.de/",
+        "https://www.arbeitsagentur.de/",
+        "https://www.dwd.de/",
+        "https://www.sparkasse.de/",
+        "https://www.immobilienscout24.de/"
+      ]
+    },
+    {
+      "id": "DE-BE-Berlin",
+      "country_code": "DE",
+      "country_name": "Germany (德国)",
+      "state_id": "BE",
+      "state_name": "Berlin (柏林州)",
+      "city_id": "Berlin",
+      "city_name": "Berlin (柏林)",
+      "label": "DE · Berlin (柏林州) · Berlin (柏林)",
+      "lat": 52.52,
+      "lon": 13.405,
+      "hl": "de-DE",
+      "gl": "DE",
+      "timezone": "Europe/Berlin",
+      "static_urls": [
+        "https://www.immobilienscout24.de/",
+        "https://www.bundesregierung.de/",
+        "https://www.dwd.de/",
+        "https://www.rewe.de/",
+        "https://www.stepstone.de/",
+        "https://www.obi.de/"
+      ]
+    },
+    {
+      "id": "DE-NW-Aachen",
+      "country_code": "DE",
+      "country_name": "Germany (德国)",
+      "state_id": "NW",
+      "state_name": "North Rhine-Westphalia (北莱茵-威斯特法伦州)",
+      "city_id": "Aachen",
+      "city_name": "Aachen (亚琛)",
+      "label": "DE · North Rhine-Westphalia (北莱茵-威斯特法伦州) · Aachen (亚琛)",
+      "lat": 50.7753,
+      "lon": 6.0839,
+      "hl": "de",
+      "gl": "DE",
+      "timezone": "Europe/Berlin",
+      "static_urls": [
+        "https://www.tagesschau.de/",
+        "https://www.zeit.de/",
+        "https://www.spiegel.de/",
+        "https://www.sueddeutsche.de/",
+        "https://www.faz.net/"
+      ]
+    },
+    {
+      "id": "FR-Paris",
+      "country_code": "FR",
+      "country_name": "France (法国)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Paris",
+      "city_name": "Paris (巴黎)",
+      "label": "FR · Paris (巴黎)",
+      "lat": 48.8566,
+      "lon": 2.3522,
+      "hl": "fr",
+      "gl": "FR",
+      "timezone": "Europe/Paris",
+      "static_urls": [
+        "https://www.amazon.fr/",
+        "https://www.cdiscount.com/",
+        "https://www.sorbonne-universite.fr/",
+        "https://www.credit-agricole.fr/",
+        "https://www.service-public.fr/",
+        "https://www.sncf.com/"
+      ]
+    },
+    {
+      "id": "NL-Amsterdam",
+      "country_code": "NL",
+      "country_name": "Netherlands (荷兰)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Amsterdam",
+      "city_name": "Amsterdam (阿姆斯特丹)",
+      "label": "NL · Amsterdam (阿姆斯特丹)",
+      "lat": 52.3676,
+      "lon": 4.9041,
+      "hl": "nl",
+      "gl": "NL",
+      "timezone": "Europe/Amsterdam",
+      "static_urls": [
+        "https://www.marktplaats.nl/",
+        "https://www.belastingdienst.nl/",
+        "https://www.ns.nl/",
+        "https://www.ing.nl/",
+        "https://www.bol.com/",
+        "https://www.rijksoverheid.nl/"
+      ]
+    },
+    {
+      "id": "ES-Madrid",
+      "country_code": "ES",
+      "country_name": "Spain (西班牙)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Madrid",
+      "city_name": "Madrid (马德里)",
+      "label": "ES · Madrid (马德里)",
+      "lat": 40.4168,
+      "lon": -3.7038,
+      "hl": "es",
+      "gl": "ES",
+      "timezone": "Europe/Madrid",
+      "static_urls": [
+        "https://www.santander.es/",
+        "https://www.agenciatributaria.es/",
+        "https://administracion.gob.es/",
+        "https://www.amazon.es/",
+        "https://www.renfe.com/",
+        "https://www.elcorteingles.es/"
+      ]
+    },
+    {
+      "id": "US-AZ-Phoenix",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "AZ",
+      "state_name": "Arizona (亚利桑那州)",
+      "city_id": "Phoenix",
+      "city_name": "Phoenix (凤凰城)",
+      "label": "US · Arizona (亚利桑那州) · Phoenix (凤凰城)",
+      "lat": 33.4484,
+      "lon": -112.074,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/Phoenix",
+      "static_urls": [
+        "https://www.indeed.com/",
+        "https://www.chase.com/",
+        "https://www.irs.gov/",
+        "https://www.weather.gov/",
+        "https://www.homedepot.com/",
+        "https://www.amazon.com/"
+      ]
+    },
+    {
+      "id": "US-CA-Los_Angeles",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "CA",
+      "state_name": "California (加州)",
+      "city_id": "Los_Angeles",
+      "city_name": "Los Angeles (洛杉矶)",
+      "label": "US · California (加州) · Los Angeles (洛杉矶)",
+      "lat": 34.0522,
+      "lon": -118.2437,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Los_Angeles",
+      "static_urls": [
+        "https://www.harvard.edu/",
+        "https://www.irs.gov/",
+        "https://www.walmart.com/",
+        "https://www.chase.com/",
+        "https://www.usa.gov/",
+        "https://www.target.com/"
+      ]
+    },
+    {
+      "id": "US-CA-Ontario",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "CA",
+      "state_name": "California (加州)",
+      "city_id": "Ontario",
+      "city_name": "Ontario (安大略)",
+      "label": "US · California (加州) · Ontario (安大略)",
+      "lat": 34.0633,
+      "lon": -117.6509,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/Los_Angeles",
+      "static_urls": [
+        "https://www.homedepot.com/",
+        "https://www.chase.com/",
+        "https://www.target.com/",
+        "https://www.zillow.com/",
+        "https://www.amazon.com/",
+        "https://www.usa.gov/"
+      ]
+    },
+    {
+      "id": "US-CA-San_Jose",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "CA",
+      "state_name": "California (加州)",
+      "city_id": "San_Jose",
+      "city_name": "San Jose (圣何塞)",
+      "label": "US · California (加州) · San Jose (圣何塞)",
+      "lat": 37.3382,
+      "lon": -121.8863,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Los_Angeles",
+      "static_urls": [
+        "https://www.irs.gov/",
+        "https://www.target.com/",
+        "https://www.cdc.gov/",
+        "https://www.usps.com/",
+        "https://www.walmart.com/",
+        "https://www.bankofamerica.com/"
+      ]
+    },
+    {
+      "id": "US-CA-Fremont",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "CA",
+      "state_name": "California (加州)",
+      "city_id": "Fremont",
+      "city_name": "Fremont (弗里蒙特)",
+      "label": "US · California (加州) · Fremont (弗里蒙特)",
+      "lat": 37.5485,
+      "lon": -121.9886,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/Los_Angeles",
+      "static_urls": [
+        "https://www.ca.gov/",
+        "https://www.fremont.gov/",
+        "https://www.sfgate.com/",
+        "https://www.bart.gov/",
+        "https://www.mercurynews.com/"
+      ]
+    },
+    {
+      "id": "US-CA-Irvine",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "CA",
+      "state_name": "California (加州)",
+      "city_id": "Irvine",
+      "city_name": "Irvine (尔湾)",
+      "label": "US · California (加州) · Irvine (尔湾)",
+      "lat": 33.6846,
+      "lon": -117.8265,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/Los_Angeles",
+      "static_urls": [
+        "https://www.chase.com/",
+        "https://www.amazon.com/",
+        "https://www.zillow.com/",
+        "https://www.irs.gov/",
+        "https://www.walmart.com/",
+        "https://www.homedepot.com/"
+      ]
+    },
+    {
+      "id": "US-FL-Miami",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "FL",
+      "state_name": "Florida (佛罗里达州)",
+      "city_id": "Miami",
+      "city_name": "Miami (迈阿密)",
+      "label": "US · Florida (佛罗里达州) · Miami (迈阿密)",
+      "lat": 25.7617,
+      "lon": -80.1918,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/New_York",
+      "static_urls": [
+        "https://www.walmart.com/",
+        "https://www.weather.gov/",
+        "https://www.usa.gov/",
+        "https://www.zillow.com/",
+        "https://www.amazon.com/",
+        "https://www.target.com/"
+      ]
+    },
+    {
+      "id": "US-GA-Atlanta",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "GA",
+      "state_name": "Georgia (佐治亚州)",
+      "city_id": "Atlanta",
+      "city_name": "Atlanta (亚特兰大)",
+      "label": "US · Georgia (佐治亚州) · Atlanta (亚特兰大)",
+      "lat": 33.749,
+      "lon": -84.388,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/New_York",
+      "static_urls": [
+        "https://www.usa.gov/",
+        "https://www.irs.gov/",
+        "https://www.amazon.com/",
+        "https://www.indeed.com/",
+        "https://www.target.com/",
+        "https://www.zillow.com/"
+      ]
+    },
+    {
+      "id": "US-HI-Honolulu",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "HI",
+      "state_name": "Hawaii (夏威夷州)",
+      "city_id": "Honolulu",
+      "city_name": "Honolulu (檀香山)",
+      "label": "US · Hawaii (夏威夷州) · Honolulu (檀香山)",
+      "lat": 21.3069,
+      "lon": -157.8583,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "Pacific/Honolulu",
+      "static_urls": [
+        "https://en.wikipedia.org/wiki/Special:Random",
+        "https://health.hawaii.gov/",
+        "https://www.hawaii.gov/",
+        "https://www.apple.com/",
+        "https://www.hawaiinewsnow.com/",
+        "https://www.staradvertiser.com/"
+      ]
+    },
+    {
+      "id": "US-IA-Council_Bluffs",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "IA",
+      "state_name": "Iowa (爱荷华州)",
+      "city_id": "Council_Bluffs",
+      "city_name": "Council Bluffs (康瑟尔布拉夫斯)",
+      "label": "US · Iowa (爱荷华州) · Council Bluffs (康瑟尔布拉夫斯)",
+      "lat": 41.2619,
+      "lon": -95.8608,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/Chicago",
+      "static_urls": [
+        "https://www.zillow.com/",
+        "https://www.target.com/",
+        "https://www.weather.gov/",
+        "https://www.indeed.com/",
+        "https://www.homedepot.com/",
+        "https://www.chase.com/"
+      ]
+    },
+    {
+      "id": "US-IL-Warrenville",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "IL",
+      "state_name": "Illinois (伊利诺伊州)",
+      "city_id": "Warrenville",
+      "city_name": "Warrenville (沃伦维尔)",
+      "label": "US · Illinois (伊利诺伊州) · Warrenville (沃伦维尔)",
+      "lat": 41.8164,
+      "lon": -88.1748,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Chicago",
+      "static_urls": [
+        "https://www.harvard.edu/",
+        "https://www.usa.gov/",
+        "https://www.cdc.gov/",
+        "https://www.irs.gov/",
+        "https://www.bankofamerica.com/",
+        "https://www.amazon.com/"
+      ]
+    },
+    {
+      "id": "US-IL-Chicago",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "IL",
+      "state_name": "Illinois (伊利诺伊州)",
+      "city_id": "Chicago",
+      "city_name": "Chicago (芝加哥)",
+      "label": "US · Illinois (伊利诺伊州) · Chicago (芝加哥)",
+      "lat": 41.8818,
+      "lon": -87.6231,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Chicago",
+      "static_urls": [
+        "https://www.walmart.com/",
+        "https://www.amazon.com/",
+        "https://www.cdc.gov/",
+        "https://www.bankofamerica.com/",
+        "https://www.target.com/",
+        "https://www.usps.com/"
+      ]
+    },
+    {
+      "id": "US-KS-Kansas_City",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "KS",
+      "state_name": "Kansas (堪萨斯州)",
+      "city_id": "Kansas_City",
+      "city_name": "Kansas City (堪萨斯城)",
+      "label": "US · Kansas (堪萨斯州) · Kansas City (堪萨斯城)",
+      "lat": 39.1155,
+      "lon": -94.6268,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/Chicago",
+      "static_urls": [
+        "https://www.target.com/",
+        "https://www.amazon.com/",
+        "https://www.homedepot.com/",
+        "https://www.chase.com/",
+        "https://www.weather.gov/",
+        "https://www.irs.gov/"
+      ]
+    },
+    {
+      "id": "US-NC-Charlotte",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "NC",
+      "state_name": "North Carolina (北卡罗来纳州)",
+      "city_id": "Charlotte",
+      "city_name": "Charlotte (夏洛特)",
+      "label": "US · North Carolina (北卡罗来纳州) · Charlotte (夏洛特)",
+      "lat": 35.2271,
+      "lon": -80.8431,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/New_York",
+      "static_urls": [
+        "https://www.bankofamerica.com/",
+        "https://www.target.com/",
+        "https://www.cdc.gov/",
+        "https://www.harvard.edu/",
+        "https://www.amazon.com/",
+        "https://www.irs.gov/"
+      ]
+    },
+    {
+      "id": "US-NJ-Newark",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "NJ",
+      "state_name": "New Jersey (新泽西州)",
+      "city_id": "Newark",
+      "city_name": "Newark (纽瓦克)",
+      "label": "US · New Jersey (新泽西州) · Newark (纽瓦克)",
+      "lat": 40.7357,
+      "lon": -74.1724,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/New_York",
+      "static_urls": [
+        "https://www.zillow.com/",
+        "https://www.amazon.com/",
+        "https://www.indeed.com/",
+        "https://www.irs.gov/",
+        "https://www.target.com/",
+        "https://www.chase.com/"
+      ]
+    },
+    {
+      "id": "US-NV-Las_Vegas",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "NV",
+      "state_name": "Nevada (内华达州)",
+      "city_id": "Las_Vegas",
+      "city_name": "Las Vegas (拉斯维加斯)",
+      "label": "US · Nevada (内华达州) · Las Vegas (拉斯维加斯)",
+      "lat": 36.1699,
+      "lon": -115.1398,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Los_Angeles",
+      "static_urls": [
+        "https://www.bankofamerica.com/",
+        "https://www.usps.com/",
+        "https://www.chase.com/",
+        "https://www.walmart.com/",
+        "https://www.harvard.edu/",
+        "https://www.target.com/"
+      ]
+    },
+    {
+      "id": "US-NY-New_York",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "NY",
+      "state_name": "New York (纽约州)",
+      "city_id": "New_York",
+      "city_name": "New York (纽约)",
+      "label": "US · New York (纽约州) · New York (纽约)",
+      "lat": 40.7128,
+      "lon": -74.006,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/New_York",
+      "static_urls": [
+        "https://www.weather.gov/",
+        "https://www.usa.gov/",
+        "https://www.homedepot.com/",
+        "https://www.amazon.com/",
+        "https://www.irs.gov/",
+        "https://www.indeed.com/"
+      ]
+    },
+    {
+      "id": "US-NY-Buffalo",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "NY",
+      "state_name": "New York (纽约州)",
+      "city_id": "Buffalo",
+      "city_name": "Buffalo (布法罗)",
+      "label": "US · New York (纽约州) · Buffalo (布法罗)",
+      "lat": 42.8864,
+      "lon": -78.8784,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/New_York",
+      "static_urls": [
+        "https://www.wkbw.com/",
+        "https://www.buffalony.gov/",
+        "https://www.visitbuffaloniagara.com/",
+        "https://www.weather.gov/buf",
+        "https://www.target.com/",
+        "https://www.wgrz.com/"
+      ]
+    },
+    {
+      "id": "US-OH-Columbus",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "OH",
+      "state_name": "Ohio (俄亥俄州)",
+      "city_id": "Columbus",
+      "city_name": "Columbus (哥伦布)",
+      "label": "US · Ohio (俄亥俄州) · Columbus (哥伦布)",
+      "lat": 39.9612,
+      "lon": -83.0007,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/New_York",
+      "static_urls": [
+        "https://www.chase.com/",
+        "https://www.weather.gov/",
+        "https://www.amazon.com/",
+        "https://www.zillow.com/",
+        "https://www.irs.gov/",
+        "https://www.target.com/"
+      ]
+    },
+    {
+      "id": "US-OR-Bend",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "OR",
+      "state_name": "Oregon (俄勒冈州)",
+      "city_id": "Bend",
+      "city_name": "Bend (本德)",
+      "label": "US · Oregon (俄勒冈州) · Bend (本德)",
+      "lat": 44.0582,
+      "lon": -121.3153,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Los_Angeles",
+      "static_urls": [
+        "https://www.chase.com/",
+        "https://www.cdc.gov/",
+        "https://www.harvard.edu/",
+        "https://www.bankofamerica.com/",
+        "https://www.usa.gov/",
+        "https://www.target.com/"
+      ]
+    },
+    {
+      "id": "US-TX-Dallas",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "TX",
+      "state_name": "Texas (得克萨斯州)",
+      "city_id": "Dallas",
+      "city_name": "Dallas (达拉斯)",
+      "label": "US · Texas (得克萨斯州) · Dallas (达拉斯)",
+      "lat": 32.7767,
+      "lon": -96.797,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Chicago",
+      "static_urls": [
+        "https://www.chase.com/",
+        "https://www.nytimes.com/",
+        "https://www.foxnews.com/",
+        "https://www.bankofamerica.com/",
+        "https://www.texas.gov/",
+        "https://www.amazon.com/"
+      ]
+    },
+    {
+      "id": "US-TX-Houston",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "TX",
+      "state_name": "Texas (得克萨斯州)",
+      "city_id": "Houston",
+      "city_name": "Houston (休斯顿)",
+      "label": "US · Texas (得克萨斯州) · Houston (休斯顿)",
+      "lat": 29.7604,
+      "lon": -95.3698,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/Chicago",
+      "static_urls": [
+        "https://www.rice.edu/",
+        "https://www.mdanderson.org/",
+        "https://www.houstonchronicle.com/",
+        "https://www.nasa.gov/",
+        "https://www.houstontx.gov/"
+      ]
+    },
+    {
+      "id": "US-UT-Salt_Lake_City",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "UT",
+      "state_name": "Utah (犹他州)",
+      "city_id": "Salt_Lake_City",
+      "city_name": "Salt Lake City (盐湖城)",
+      "label": "US · Utah (犹他州) · Salt Lake City (盐湖城)",
+      "lat": 40.7608,
+      "lon": -111.891,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Denver",
+      "static_urls": [
+        "https://www.cdc.gov/",
+        "https://www.chase.com/",
+        "https://www.harvard.edu/",
+        "https://www.usps.com/",
+        "https://www.bankofamerica.com/",
+        "https://www.usa.gov/"
+      ]
+    },
+    {
+      "id": "US-VA-Ashburn",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "VA",
+      "state_name": "Virginia (弗吉尼亚州)",
+      "city_id": "Ashburn",
+      "city_name": "Ashburn (阿什本)",
+      "label": "US · Virginia (弗吉尼亚州) · Ashburn (阿什本)",
+      "lat": 39.0438,
+      "lon": -77.4874,
+      "hl": "en-US",
+      "gl": "US",
+      "timezone": "America/New_York",
+      "static_urls": [
+        "https://www.irs.gov/",
+        "https://www.homedepot.com/",
+        "https://www.amazon.com/",
+        "https://www.walmart.com/",
+        "https://www.weather.gov/",
+        "https://www.indeed.com/"
+      ]
+    },
+    {
+      "id": "US-WA-Seattle",
+      "country_code": "US",
+      "country_name": "United States (美国)",
+      "state_id": "WA",
+      "state_name": "Washington (华盛顿州)",
+      "city_id": "Seattle",
+      "city_name": "Seattle (西雅图)",
+      "label": "US · Washington (华盛顿州) · Seattle (西雅图)",
+      "lat": 47.6062,
+      "lon": -122.3321,
+      "hl": "en",
+      "gl": "US",
+      "timezone": "America/Los_Angeles",
+      "static_urls": [
+        "https://www.cdc.gov/",
+        "https://www.usps.com/",
+        "https://www.walmart.com/",
+        "https://www.usa.gov/",
+        "https://www.irs.gov/",
+        "https://www.harvard.edu/"
+      ]
+    },
+    {
+      "id": "CA-Toronto",
+      "country_code": "CA",
+      "country_name": "Canada (加拿大)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Toronto",
+      "city_name": "Toronto (多伦多)",
+      "label": "CA · Toronto (多伦多)",
+      "lat": 43.6532,
+      "lon": -79.3832,
+      "hl": "en",
+      "gl": "CA",
+      "timezone": "America/Toronto",
+      "static_urls": [
+        "https://www.canada.ca/en.html",
+        "https://www.td.com/",
+        "https://www.amazon.ca/",
+        "https://www.cra-arc.gc.ca/",
+        "https://www.theweathernetwork.com/ca",
+        "https://www.utoronto.ca/"
+      ]
+    },
+    {
+      "id": "CA-Montreal",
+      "country_code": "CA",
+      "country_name": "Canada (加拿大)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Montreal",
+      "city_name": "Montreal (蒙特利尔)",
+      "label": "CA · Montreal (蒙特利尔)",
+      "lat": 45.5017,
+      "lon": -73.5673,
+      "hl": "en",
+      "gl": "CA",
+      "timezone": "America/Toronto",
+      "static_urls": [
+        "https://www.theweathernetwork.com/ca",
+        "https://www.rbcroyalbank.com/",
+        "https://www.utoronto.ca/",
+        "https://www.canadapost-postescanada.ca/",
+        "https://www.td.com/",
+        "https://www.amazon.ca/"
+      ]
+    },
+    {
+      "id": "AU-NSW-Sydney",
+      "country_code": "AU",
+      "country_name": "Australia (澳大利亚)",
+      "state_id": "NSW",
+      "state_name": "New South Wales (新南威尔士州)",
+      "city_id": "Sydney",
+      "city_name": "Sydney (悉尼)",
+      "label": "AU · New South Wales (新南威尔士州) · Sydney (悉尼)",
+      "lat": -33.8697,
+      "lon": 151.2085,
+      "hl": "en-AU",
+      "gl": "AU",
+      "timezone": "Australia/Sydney",
+      "static_urls": [
+        "https://www.woolworths.com.au/",
+        "https://www.seek.com.au/",
+        "https://www.commbank.com.au/",
+        "https://www.realestate.com.au/",
+        "https://www.coles.com.au/",
+        "https://my.gov.au/"
+      ]
+    },
+    {
+      "id": "AU-VIC-Melbourne",
+      "country_code": "AU",
+      "country_name": "Australia (澳大利亚)",
+      "state_id": "VIC",
+      "state_name": "Victoria (维多利亚州)",
+      "city_id": "Melbourne",
+      "city_name": "Melbourne (墨尔本)",
+      "label": "AU · Victoria (维多利亚州) · Melbourne (墨尔本)",
+      "lat": -37.8106,
+      "lon": 144.9624,
+      "hl": "en-AU",
+      "gl": "AU",
+      "timezone": "Australia/Sydney",
+      "static_urls": [
+        "https://www.bunnings.com.au/",
+        "https://my.gov.au/",
+        "https://www.commbank.com.au/",
+        "https://www.bom.gov.au/",
+        "https://www.realestate.com.au/",
+        "https://www.seek.com.au/"
+      ]
+    },
+    {
+      "id": "AU-QLD-Brisbane",
+      "country_code": "AU",
+      "country_name": "Australia (澳大利亚)",
+      "state_id": "QLD",
+      "state_name": "Queensland (昆士兰州)",
+      "city_id": "Brisbane",
+      "city_name": "Brisbane (布里斯班)",
+      "label": "AU · Queensland (昆士兰州) · Brisbane (布里斯班)",
+      "lat": -27.4697,
+      "lon": 153.0252,
+      "hl": "en-AU",
+      "gl": "AU",
+      "timezone": "Australia/Sydney",
+      "static_urls": [
+        "https://www.seek.com.au/",
+        "https://my.gov.au/",
+        "https://www.woolworths.com.au/",
+        "https://www.coles.com.au/",
+        "https://www.bunnings.com.au/",
+        "https://www.amazon.com.au/"
+      ]
+    },
+    {
+      "id": "AU-WA-Perth",
+      "country_code": "AU",
+      "country_name": "Australia (澳大利亚)",
+      "state_id": "WA",
+      "state_name": "Western Australia (西澳大利亚州)",
+      "city_id": "Perth",
+      "city_name": "Perth (珀斯)",
+      "label": "AU · Western Australia (西澳大利亚州) · Perth (珀斯)",
+      "lat": -31.9545,
+      "lon": 115.8582,
+      "hl": "en-AU",
+      "gl": "AU",
+      "timezone": "Australia/Sydney",
+      "static_urls": [
+        "https://my.gov.au/",
+        "https://www.realestate.com.au/",
+        "https://www.woolworths.com.au/",
+        "https://www.amazon.com.au/",
+        "https://www.bunnings.com.au/",
+        "https://www.ato.gov.au/"
+      ]
+    },
+    {
+      "id": "AU-SA-Adelaide",
+      "country_code": "AU",
+      "country_name": "Australia (澳大利亚)",
+      "state_id": "SA",
+      "state_name": "South Australia (南澳大利亚州)",
+      "city_id": "Adelaide",
+      "city_name": "Adelaide (阿德莱德)",
+      "label": "AU · South Australia (南澳大利亚州) · Adelaide (阿德莱德)",
+      "lat": -34.9227,
+      "lon": 138.6016,
+      "hl": "en-AU",
+      "gl": "AU",
+      "timezone": "Australia/Sydney",
+      "static_urls": [
+        "https://www.ato.gov.au/",
+        "https://www.bom.gov.au/",
+        "https://www.woolworths.com.au/",
+        "https://www.seek.com.au/",
+        "https://www.amazon.com.au/",
+        "https://www.commbank.com.au/"
+      ]
+    },
+    {
+      "id": "NG-Lagos",
+      "country_code": "NG",
+      "country_name": "Nigeria (尼日利亚)",
+      "state_id": "Default",
+      "state_name": "Default State",
+      "city_id": "Lagos",
+      "city_name": "Lagos (拉各斯)",
+      "label": "NG · Lagos (拉各斯)",
+      "lat": 6.5244,
+      "lon": 3.3792,
+      "hl": "en-NG",
+      "gl": "NG",
+      "timezone": "UTC",
+      "static_urls": [
+        "https://www.konga.com/",
+        "https://www.firstbanknigeria.com/",
+        "https://www.punchng.com/",
+        "https://www.gtbank.com/",
+        "https://www.vanguardngr.com/",
+        "https://www.airtel.com.ng/"
+      ]
+    }
+  ]
+}

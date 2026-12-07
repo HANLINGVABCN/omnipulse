@@ -1,0 +1,17 @@
+/* Seamless OmniPulse theme alignment for native embedded ShellPilot */
+[data-resolved-mode="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.22);
+}
+
+[data-resolved-mode="light"] .sidebar,
+[data-resolved-mode="light"] .chat-panel,
+[data-resolved-mode="light"] .card,
+[data-resolved-mode="light"] .subtab,
+[data-resolved-mode="light"] .modal {
+  border-color: var(--border);
+}
+
+[data-resolved-mode="light"] .terminal-el,
+[data-resolved-mode="light"] .workspace-terminal-body {
+  background: var(--bg);
+}

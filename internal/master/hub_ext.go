@@ -1,0 +1,1273 @@
+package master
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/HANLINGVABCN/omnipulse/internal/config"
+	"github.com/HANLINGVABCN/omnipulse/internal/drive"
+	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"github.com/HANLINGVABCN/omnipulse/internal/sites"
+	"github.com/HANLINGVABCN/omnipulse/internal/security"
+	"github.com/HANLINGVABCN/omnipulse/internal/sshmgmt"
+	"github.com/HANLINGVABCN/omnipulse/internal/storage"
+)
+
+func (h *Hub) SetSSHKeyPair(kp *sshmgmt.KeyPair) {
+	h.mu.Lock()
+	h.sshKeyPair = kp
+	h.mu.Unlock()
+}
+
+func (h *Hub) SSHKeyPair() *sshmgmt.KeyPair {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.sshKeyPair
+}
+
+func (h *Hub) IsNodeOnline(nodeID string) bool {
+	h.mu.RLock()
+	_, ok := h.conns[nodeID]
+	h.mu.RUnlock()
+	return ok
+}
+
+func (h *Hub) NodeRuntime(nodeID string) nodeRuntimeSnapshot {
+	h.mu.RLock()
+	snap := h.nodeRuntime[nodeID]
+	h.mu.RUnlock()
+	if snap == nil {
+		return nodeRuntimeSnapshot{}
+	}
+	return *snap
+}
+
+// PatchNodeSiteInstalled immediately updates the cached Sites runtime snapshot after Caddy install/uninstall
+// so the UI reflects the new installed state without waiting for the next Agent heartbeat.
+func (h *Hub) PatchNodeSiteInstalled(nodeID string, installed bool, version string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	snap := h.nodeRuntime[nodeID]
+	if snap == nil {
+		snap = &nodeRuntimeSnapshot{}
+		h.nodeRuntime[nodeID] = snap
+	}
+	if snap.Sites == nil {
+		snap.Sites = &protocol.SiteRuntimeStatus{}
+	}
+	snap.Sites.CaddyInstalled = installed
+	if installed {
+		if version != "" {
+			snap.Sites.CaddyVersion = version
+		}
+		snap.Sites.LastErr = ""
+	} else {
+		snap.Sites.CaddyVersion = ""
+		snap.Sites.Running = false
+		snap.Sites.PortConflict = ""
+		snap.Sites.LastErr = ""
+	}
+}
+
+// PatchNodeMeshUninstalled immediately clears EasyTier running/peers state after uninstall.
+func (h *Hub) PatchNodeMeshUninstalled(nodeID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	snap := h.nodeRuntime[nodeID]
+	if snap == nil {
+		return
+	}
+	if snap.Mesh != nil {
+		snap.Mesh.Enabled = false
+		snap.Mesh.Running = false
+		snap.Mesh.LastErr = ""
+		snap.Mesh.Self = nil
+		snap.Mesh.Peers = nil
+		snap.Mesh.Forwards = nil
+	}
+}
+
+func (h *Hub) lockShellPilotSync(nodeID string) func() {
+	h.spSyncMu.Lock()
+	mu, ok := h.spSyncLocks[nodeID]
+	if !ok {
+		mu = &sync.Mutex{}
+		h.spSyncLocks[nodeID] = mu
+	}
+	h.spSyncMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
+// SendRPC sends a synchronous RPC request to a connected Edge Agent over WSS and waits for its response.
+func (h *Hub) SendRPC(ctx context.Context, nodeID string, req protocol.RPCRequestPayload) (protocol.RPCResponsePayload, error) {
+	if req.RequestID == "" {
+		id, _ := security.GenerateSecretHex(8)
+		req.RequestID = id
+	}
+	h.mu.RLock()
+	ac, ok := h.conns[nodeID]
+	h.mu.RUnlock()
+	if !ok {
+		if req.Service == "drive" {
+			if resp, mErr := h.sendDriveRPCViaMesh(ctx, nodeID, req); mErr == nil {
+				return resp, nil
+			}
+		}
+		return protocol.RPCResponsePayload{}, fmt.Errorf("node %s is offline", nodeID)
+	}
+
+	ch := make(chan protocol.RPCResponsePayload, 1)
+	waitKey := nodeID + ":" + req.RequestID
+	h.mu.Lock()
+	h.rpcWaiters[waitKey] = ch
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.rpcWaiters, waitKey)
+		h.mu.Unlock()
+	}()
+
+	raw, err := protocol.Wrap(protocol.MsgRPCRequest, req.RequestID, req)
+	if err != nil {
+		return protocol.RPCResponsePayload{}, err
+	}
+	if err := ac.writeJSON(raw); err != nil {
+		if req.Service == "drive" {
+			if resp, mErr := h.sendDriveRPCViaMesh(ctx, nodeID, req); mErr == nil {
+				return resp, nil
+			}
+		}
+		return protocol.RPCResponsePayload{}, err
+	}
+
+	select {
+	case resp := <-ch:
+		return resp, nil
+	case <-ctx.Done():
+		return protocol.RPCResponsePayload{}, ctx.Err()
+	case <-time.After(60 * time.Second):
+		return protocol.RPCResponsePayload{}, errors.New("agent rpc timeout")
+	}
+}
+
+func (h *Hub) resolveRPCWaiter(nodeID string, resp protocol.RPCResponsePayload) {
+	h.mu.RLock()
+	ch, ok := h.rpcWaiters[nodeID+":"+resp.RequestID]
+	h.mu.RUnlock()
+	if ok {
+		select {
+		case ch <- resp:
+		default:
+		}
+	}
+}
+
+func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.HeartbeatPayload) {
+	h.mu.Lock()
+	prevSnap := h.nodeRuntime[hb.NodeID]
+	var prevMeshRunning bool
+	var prevMeshIP string
+	var prevTunnelSupported bool
+	if prevSnap != nil {
+		prevTunnelSupported = prevSnap.TunnelSupported
+		if prevSnap.Mesh != nil {
+			prevMeshRunning = prevSnap.Mesh.Running
+			prevMeshIP = prevSnap.Mesh.MeshIP
+		}
+	}
+	nextSnap := &nodeRuntimeSnapshot{}
+	if prevSnap != nil {
+		*nextSnap = *prevSnap
+	}
+	if hb.AgentVersion != "" {
+		nextSnap.AgentVersion = hb.AgentVersion
+	}
+	if hb.BinarySHA256 != "" {
+		nextSnap.BinarySHA256 = hb.BinarySHA256
+	}
+	if hb.Arch != "" {
+		nextSnap.Arch = hb.Arch
+	}
+	if hb.SysMetrics != nil && hb.SysMetrics.TunnelSupported {
+		nextSnap.TunnelSupported = true
+	}
+	if hb.Mesh != nil {
+		cp := *hb.Mesh
+		if hb.Mesh.Self != nil {
+			selfCp := *hb.Mesh.Self
+			cp.Self = &selfCp
+		}
+		nextSnap.Mesh = &cp
+	}
+	if hb.Firewall != nil {
+		cp := *hb.Firewall
+		nextSnap.Firewall = &cp
+	}
+	if hb.Drive != nil {
+		cp := *hb.Drive
+		nextSnap.Drive = &cp
+	}
+	if hb.Proxy != nil {
+		cp := *hb.Proxy
+		nextSnap.Proxy = &cp
+	}
+	if hb.Sites != nil {
+		cp := *hb.Sites
+		nextSnap.Sites = &cp
+	}
+	if hb.Docker != nil {
+		cp := *hb.Docker
+		nextSnap.Docker = &cp
+	}
+	h.nodeRuntime[hb.NodeID] = nextSnap
+	h.mu.Unlock()
+
+	meshTransitioned := false
+	if hb.Mesh != nil {
+		st := "stopped"
+		if hb.Mesh.Running {
+			st = "running"
+		} else if hb.Mesh.Enabled && hb.Mesh.LastErr != "" {
+			st = "degraded"
+		}
+		_ = h.store.UpdateMeshRuntime(hb.NodeID, st, hb.Mesh.Peers, hb.PublicIPv4)
+		if prevMeshRunning != hb.Mesh.Running || prevMeshIP != hb.Mesh.MeshIP {
+			meshTransitioned = true
+		}
+	}
+
+	if hb.Firewall != nil {
+		if fp, err := h.store.GetFirewallPolicy(hb.NodeID); err == nil {
+			changed := fp.State != hb.Firewall.State || fp.AppliedRevision != hb.Firewall.AppliedRevision
+			rolledBack := hb.Firewall.State == "rolled_back" && (fp.TakeoverEnabled || fp.StrictWhitelist)
+			if rolledBack {
+				changed = true
+			}
+			if changed {
+				_ = h.store.UpdateFirewallRuntimeState(hb.NodeID, hb.Firewall.State, hb.Firewall.AppliedRevision, rolledBack)
+			}
+			if hb.Firewall.State == "pending_confirm" && !hb.Firewall.StrictWhitelist {
+				_ = h.SendCommand(hb.NodeID, protocol.CommandPayload{
+					Action: protocol.CmdFirewallCommit,
+					Params: map[string]string{"revision": strconv.FormatInt(hb.Firewall.AppliedRevision, 10)},
+				})
+			}
+		}
+	}
+
+	if hb.Drive != nil {
+		if di, err := h.store.GetDriveInstance(hb.NodeID); err == nil {
+			di.Status = "stopped"
+			if hb.Drive.Enabled {
+				di.Status = "running"
+			}
+			di.DiskUsed = hb.Drive.DiskUsed
+			di.DiskTotal = hb.Drive.DiskTotal
+			di.FileCount = hb.Drive.FileCount
+			_ = h.store.UpsertDriveInstance(*di)
+		}
+	}
+
+	sshAdopted := false
+	if hb.DetectedSSHPort > 0 || strings.TrimSpace(hb.DetectedSSHUser) != "" {
+		if changed, err := h.store.ApplyDetectedSSH(h.cfg.TenantID, hb.NodeID, hb.DetectedSSHPort, hb.DetectedSSHUser); err == nil && changed {
+			sshAdopted = true
+			go h.PushConfigSync(hb.NodeID)
+			go func(id string) {
+				if fp, err := h.store.GetFirewallPolicy(id); err == nil && fp.TakeoverEnabled {
+					_ = h.PushFirewallNode(id, false)
+				}
+			}(hb.NodeID)
+		}
+	}
+
+	if meshTransitioned {
+		go func(id string) { _ = h.PushDriveNode(id) }(hb.NodeID)
+	}
+
+	tunnelSupportedNow := hb.SysMetrics != nil && hb.SysMetrics.TunnelSupported
+	tunnelTransitioned := !prevTunnelSupported && tunnelSupportedNow
+	if !tunnelTransitioned && tunnelSupportedNow {
+		spCfg := h.loadShellPilotConfig()
+		if strings.EqualFold(strings.TrimSpace(spCfg.Mode), "embedded") && strings.TrimSpace(spCfg.UnixSocket) != "" {
+			if b, bErr := h.store.GetExternalBinding(hb.NodeID, "shellpilot"); bErr == nil && b != nil && b.SyncedAddr != "agent-tunnel" {
+				tunnelTransitioned = true
+			}
+		}
+	}
+
+	ipChanged := prevNode == nil ||
+		(hb.PublicIPv4 != "" && prevNode.PublicIPv4 != hb.PublicIPv4) ||
+		(hb.PublicIPv6 != "" && prevNode.PublicIPv6 != hb.PublicIPv6)
+	if (ipChanged && (hb.PublicIPv4 != "" || hb.PublicIPv6 != "")) || sshAdopted || meshTransitioned || tunnelTransitioned {
+		if ipChanged && (hb.PublicIPv4 != "" || hb.PublicIPv6 != "") {
+			go h.BroadcastMeshWhitelist()
+			if hb.PublicIPv4 != "" {
+				if mn, mErr := h.store.GetMeshNode(hb.NodeID); mErr == nil && mn != nil && mn.Enabled && mn.Role == "relay" {
+					go h.PushAllEnabledMeshNodes()
+				}
+			}
+		}
+		go h.SyncNodeToShellPilot(hb.NodeID)
+	}
+}
+
+func (h *Hub) SetOnClusterBanFunc(fn func(entry protocol.BlacklistEntry)) {
+	h.mu.Lock()
+	h.onClusterBanFn = fn
+	h.mu.Unlock()
+}
+
+func (h *Hub) handleThreatEvent(ev protocol.ThreatEventPayload) {
+	diff, action := h.correlator.ProcessThreatEvent(ev, h.protectedCIDRs())
+	if h.logger != nil {
+		h.logger.Info("firewall threat evaluated", "node_id", ev.NodeID, "source_ip", ev.SourceIP, "category", ev.Category, "action", action)
+	}
+	if diff != nil {
+		h.BroadcastBlacklistDiff(*diff)
+		h.mu.RLock(); cb := h.onClusterBanFn; h.mu.RUnlock()
+		if cb != nil { for _, e := range diff.Add { cb(e) } }
+	}
+}
+
+func (h *Hub) BroadcastBlacklistDiff(diff protocol.BlacklistDiffPayload) {
+	policies, err := h.store.ListFirewallPolicies()
+	if err != nil {
+		return
+	}
+	raw, err := protocol.Wrap(protocol.MsgBlacklistDiff, "", diff)
+	if err != nil {
+		return
+	}
+	for _, fp := range policies {
+		if !fp.TakeoverEnabled {
+			continue
+		}
+		h.mu.RLock()
+		ac, ok := h.conns[fp.NodeID]
+		h.mu.RUnlock()
+		if ok {
+			_ = ac.writeJSON(raw)
+		}
+	}
+}
+
+func (h *Hub) BroadcastMeshWhitelist() {
+	policies, err := h.store.ListFirewallPolicies()
+	if err != nil {
+		return
+	}
+	for _, fp := range policies {
+		if !fp.TakeoverEnabled {
+			continue
+		}
+		_ = h.PushFirewallNode(fp.NodeID, false)
+	}
+}
+
+func (h *Hub) enrichConfigSync(nodeID string, p *protocol.ConfigSyncPayload) {
+	node, err := h.store.GetNodeByID(h.cfg.TenantID, nodeID)
+	if err == nil {
+		p.ProtectedLock = node.ProtectedLock
+		p.Capabilities = node.Capabilities
+		p.SSHUser = node.SSHUser
+	}
+	if kp := h.SSHKeyPair(); kp != nil && (node == nil || node.Capabilities.ShellPilot) {
+		p.SSHPublicKeys = []string{kp.PublicAuth}
+	}
+	if mc := h.buildMeshAgentConfig(nodeID); mc != nil {
+		p.MeshConfig = mc
+	}
+	if !h.isPendingFirstTakeover(nodeID) {
+		if fc := h.buildFirewallAgentConfig(nodeID, false); fc != nil {
+			p.FirewallConfig = fc
+		}
+	}
+	if dc := h.buildDriveAgentConfig(nodeID); dc != nil {
+		p.DriveConfig = dc
+	}
+	if pc := h.buildProxyAgentConfig(nodeID); pc != nil {
+		p.ProxyConfig = pc
+	}
+	if sc := h.buildSiteAgentConfig(nodeID); sc != nil {
+		p.SiteConfig = sc
+	}
+}
+
+func (h *Hub) ensureMeshSecret() string {
+	if strings.TrimSpace(h.cfg.Mesh.NetworkSecret) != "" {
+		return h.cfg.Mesh.NetworkSecret
+	}
+	if sec, ok, err := h.store.GetKV("mesh_network_secret"); err == nil && ok && sec != "" {
+		return sec
+	}
+	sec, _ := security.GenerateSecretHex(16)
+	_ = h.store.SetKV("mesh_network_secret", sec)
+	h.cfg.Mesh.NetworkSecret = sec
+	return sec
+}
+
+func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
+	mn, err := h.store.GetMeshNode(nodeID)
+	if err != nil {
+		return nil
+	}
+	subnet := h.cfg.Mesh.Subnet
+	if v, ok, _ := h.store.GetKV("mesh_subnet"); ok && v != "" {
+		subnet = v
+	}
+	mask := 16
+	if pref, err := netip.ParsePrefix(subnet); err == nil {
+		mask = pref.Bits()
+	}
+	allMesh, _ := h.store.ListMeshNodes()
+	nodes, _ := h.store.ListNodes(h.cfg.TenantID, "")
+	liveByID := make(map[string]bool, len(nodes))
+	pubByID := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		liveByID[n.ID] = true
+		if n.PublicIPv4 != "" {
+			pubByID[n.ID] = n.PublicIPv4
+		}
+	}
+	selfPubIP := strings.TrimSpace(mn.PublicEndpoint)
+	if selfPubIP == "" {
+		selfPubIP = pubByID[nodeID]
+	}
+	var relays []string
+	seenRelays := make(map[string]bool)
+	for _, peer := range allMesh {
+		if peer.NodeID == nodeID || !liveByID[peer.NodeID] || !peer.Enabled || peer.Role != "relay" {
+			continue
+		}
+		ep := strings.TrimSpace(pubByID[peer.NodeID])
+		if ep == "" {
+			ep = strings.TrimSpace(peer.PublicEndpoint)
+		}
+		if ep == "" || (selfPubIP != "" && ep == selfPubIP) {
+			continue
+		}
+		port := peer.ListenPort
+		if port <= 0 {
+			port = 11010
+		}
+		addr := fmt.Sprintf("tcp://%s:%d", ep, port)
+		if !seenRelays[addr] {
+			seenRelays[addr] = true
+			relays = append(relays, addr)
+		}
+	}
+	netName := h.cfg.Mesh.NetworkName
+	if v, ok, _ := h.store.GetKV("mesh_network_name"); ok && v != "" {
+		netName = v
+	}
+	ipMode := strings.TrimSpace(mn.IPMode)
+	if ipMode == "" {
+		if v, ok, _ := h.store.GetKV("mesh_default_ip_mode"); ok && v != "" {
+			ipMode = v
+		} else {
+			ipMode = "ipam"
+		}
+	}
+	return &protocol.MeshAgentConfig{
+		Enabled:       mn.Enabled,
+		NetworkName:   netName,
+		NetworkSecret: h.ensureMeshSecret(),
+		IPMode:        ipMode,
+		MeshIP:        mn.MeshIP,
+		SubnetMask:    mask,
+		Role:          mn.Role,
+		ListenPort:    mn.ListenPort,
+		RelayPeers:    relays,
+		PortForwards:  mn.PortForwards,
+	}
+}
+
+func portRuleCovers(r protocol.FirewallPortRule, proto string, port int) bool {
+	if r.Port <= 0 || port <= 0 {
+		return false
+	}
+	end := r.PortEnd
+	if end < r.Port {
+		end = r.Port
+	}
+	if port < r.Port || port > end {
+		return false
+	}
+	rp := strings.ToLower(strings.TrimSpace(r.Proto))
+	if rp == "" {
+		rp = "tcp"
+	}
+	return rp == "both" || rp == proto
+}
+
+func storedCoversProtoPort(stored []protocol.FirewallPortRule, proto string, port int) bool {
+	for _, r := range stored {
+		if portRuleCovers(r, proto, port) {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveFirewallPorts merges auto-protected system ports (SSH, EasyTier) with stored proxy & manual rules.
+
+func (h *Hub) LoadBanPolicy() protocol.FirewallBanPolicy {
+	pol := h.correlator.Policy()
+	if raw, ok, err := h.store.GetKV("firewall_ban_policy"); err == nil && ok && strings.TrimSpace(raw) != "" {
+		var saved protocol.FirewallBanPolicy
+		if json.Unmarshal([]byte(raw), &saved) == nil {
+			pol = saved.Normalized()
+			h.correlator.SetPolicy(pol)
+		}
+	}
+	return pol
+}
+
+func (h *Hub) SaveBanPolicy(pol protocol.FirewallBanPolicy) error {
+	pol = pol.Normalized()
+	if err := pol.Validate(); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(pol)
+	if err != nil {
+		return err
+	}
+	if err := h.store.SetKV("firewall_ban_policy", string(raw)); err != nil {
+		return err
+	}
+	h.correlator.SetPolicy(pol)
+	// Push updated BanPolicy (including custom log jails) live to all online nodes.
+	takeoverSet := make(map[string]bool)
+	if policies, err := h.store.ListFirewallPolicies(); err == nil {
+		for _, fp := range policies {
+			if fp.TakeoverEnabled {
+				takeoverSet[fp.NodeID] = true
+			}
+		}
+	}
+	h.mu.RLock()
+	onlineIDs := make([]string, 0, len(h.conns))
+	for id := range h.conns {
+		onlineIDs = append(onlineIDs, id)
+	}
+	h.mu.RUnlock()
+	for _, id := range onlineIDs {
+		nid := id
+		if takeoverSet[nid] {
+			go func() { _ = h.PushFirewallNode(nid, false) }()
+		} else {
+			go func() { _ = h.PushConfigSync(nid) }()
+		}
+	}
+	return nil
+}
+
+func (h *Hub) EffectiveFirewallPorts(nodeID string, stored []protocol.FirewallPortRule) []protocol.FirewallPortRule {
+	out := make([]protocol.FirewallPortRule, 0, len(stored)+2)
+	sshPort := 22
+	if node, err := h.store.GetNodeByID(h.cfg.TenantID, nodeID); err == nil && node != nil && node.SSHPort > 0 {
+		sshPort = node.SSHPort
+	}
+	if !storedCoversProtoPort(stored, "tcp", sshPort) {
+		out = append(out, protocol.FirewallPortRule{
+			Proto: "tcp", Port: sshPort, Action: "accept", Source: "system", Remark: "SSH 远程管理",
+		})
+	}
+	if mn, err := h.store.GetMeshNode(nodeID); err == nil && mn != nil && mn.Enabled {
+		mp := mn.ListenPort
+		if mp <= 0 {
+			mp = 11010
+		}
+		hasTCP := storedCoversProtoPort(stored, "tcp", mp)
+		hasUDP := storedCoversProtoPort(stored, "udp", mp)
+		if !hasTCP && !hasUDP {
+			out = append(out, protocol.FirewallPortRule{
+				Proto: "both", Port: mp, Action: "accept", Source: "system", Remark: "EasyTier 私有组网",
+			})
+		} else if !hasTCP {
+			out = append(out, protocol.FirewallPortRule{
+				Proto: "tcp", Port: mp, Action: "accept", Source: "system", Remark: "EasyTier 私有组网",
+			})
+		} else if !hasUDP {
+			out = append(out, protocol.FirewallPortRule{
+				Proto: "udp", Port: mp, Action: "accept", Source: "system", Remark: "EasyTier 私有组网",
+			})
+		}
+	}
+	for _, sr := range h.autoSiteFirewallPorts(nodeID) {
+		if !storedCoversProtoPort(stored, sr.Proto, sr.Port) {
+			out = append(out, sr)
+		}
+	}
+	for _, r := range stored {
+		if r.Port <= 0 || r.Port > 65535 || r.Source == "system" || r.Source == "site" {
+			continue
+		}
+		if strings.TrimSpace(r.Proto) == "" {
+			r.Proto = "tcp"
+		}
+		if strings.TrimSpace(r.Action) == "" {
+			r.Action = "accept"
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// EffectiveStrictExemptPorts returns ONLY the user's explicitly manually added exempt ports
+// for Strict Whitelist mode. Neither Proxy nor Website hosting ever punches holes through
+// Strict Whitelist automatically — the user remains in 100% manual control.
+func (h *Hub) EffectiveStrictExemptPorts(nodeID string, stored []protocol.FirewallPortRule) []protocol.FirewallPortRule {
+	out := make([]protocol.FirewallPortRule, 0, len(stored))
+	for _, r := range stored {
+		if r.Port <= 0 || r.Port > 65535 || r.Source == "proxy" || r.Source == "system" || r.Source == "site" {
+			continue
+		}
+		if strings.TrimSpace(r.Proto) == "" {
+			r.Proto = "tcp"
+		}
+		r.Action = "accept"
+		r.AllowIPs = ""
+		r.Source = "manual"
+		out = append(out, r)
+	}
+	return out
+}
+
+func (h *Hub) buildFirewallAgentConfig(nodeID string, requireConfirm bool) *protocol.FirewallAgentConfig {
+	fp, err := h.store.GetFirewallPolicy(nodeID)
+	if err != nil {
+		return nil
+	}
+	nodes, _ := h.store.ListNodes(h.cfg.TenantID, "")
+	var meshIPs []string
+	for _, n := range nodes {
+		if n.PublicIPv4 != "" {
+			meshIPs = append(meshIPs, n.PublicIPv4)
+		}
+		if n.PublicIPv6 != "" {
+			meshIPs = append(meshIPs, n.PublicIPv6)
+		}
+	}
+	wl, _ := h.store.ListFirewallWhitelist(nodeID)
+	var userWL []string
+	for _, w := range wl {
+		userWL = append(userWL, w.CIDR)
+	}
+	userWL = append(userWL, h.cfg.Firewall.ProtectedCIDRs...)
+
+	bl, maxVer, _ := h.store.ListFirewallBlacklist(true)
+	entries := make([]protocol.BlacklistEntry, 0, len(bl))
+	for _, b := range bl {
+		var ttl int64
+		if b.ExpiresAt != nil {
+			ttl = int64(time.Until(*b.ExpiresAt).Seconds())
+			if ttl <= 0 {
+				continue
+			}
+		}
+		entries = append(entries, protocol.BlacklistEntry{
+			CIDR:      b.CIDR,
+			TTLSec:    ttl,
+			ExpiresAt: b.ExpiresAt,
+			Reason:    b.Reason,
+		})
+	}
+	rev := fp.AppliedRevision + 1
+	if rev <= 0 {
+		rev = 1
+	}
+	return &protocol.FirewallAgentConfig{
+		TakeoverEnabled:   fp.TakeoverEnabled,
+		StrictWhitelist:   fp.StrictWhitelist,
+		RequireConfirm:    requireConfirm,
+		ConfirmTimeoutSec: h.cfg.Firewall.ConfirmTimeoutSec,
+		Revision:          rev,
+		MeshInterface:     "et0",
+		MeshNodeIPs:       meshIPs,
+		UserWhitelist:     userWL,
+		PublicPorts:       h.EffectiveFirewallPorts(nodeID, fp.PublicPorts),
+		StrictExemptPorts: h.EffectiveStrictExemptPorts(nodeID, fp.StrictExemptPorts),
+		BlacklistVersion:  maxVer,
+		Blacklist:         entries,
+		Sensors:           fp.Sensors,
+		BanPolicy:         func() *protocol.FirewallBanPolicy { p := h.correlator.Policy(); return &p }(),
+	}
+}
+
+func (h *Hub) buildDriveAgentConfig(nodeID string) *protocol.DriveAgentConfig {
+	di, err := h.store.GetDriveInstance(nodeID)
+	if err != nil {
+		return nil
+	}
+	bindIP := ""
+	if mn, err := h.store.GetMeshNode(nodeID); err == nil && mn.Enabled && mn.Status == "running" && strings.TrimSpace(mn.MeshIP) != "" {
+		bindIP = strings.TrimSpace(mn.MeshIP)
+	}
+	return &protocol.DriveAgentConfig{
+		Enabled:       di.Enabled,
+		RootDir:       di.RootDir,
+		WebDAVEnabled: di.WebDAVEnabled && bindIP != "",
+		WebDAVBindIP:  bindIP,
+		WebDAVPort:    18989,
+	}
+}
+
+func (h *Hub) buildProxyAgentConfig(nodeID string) *protocol.ProxyAgentConfig {
+	inbs, err := h.store.ListProxyInbounds(nodeID)
+	if err != nil {
+		return nil
+	}
+	var out []protocol.ProxyAgentInbound
+	for _, inb := range inbs {
+		out = append(out, protocol.ProxyAgentInbound{
+			ID:         inb.ID,
+			Protocol:   inb.Protocol,
+			Tag:        inb.Tag,
+			ListenPort: inb.ListenPort,
+			Enabled:    inb.Enabled,
+			ConfigJSON: inb.ConfigJSON,
+		})
+	}
+	return &protocol.ProxyAgentConfig{Inbounds: out}
+}
+
+func (h *Hub) PushMeshNode(nodeID string) error {
+	cfg := h.buildMeshAgentConfig(nodeID)
+	if cfg == nil {
+		cfg = &protocol.MeshAgentConfig{Enabled: false}
+	}
+	raw, _ := json.Marshal(cfg)
+	return h.SendCommand(nodeID, protocol.CommandPayload{
+		Action: protocol.CmdMeshApply,
+		Params: map[string]string{"config_json": string(raw)},
+	})
+}
+
+func (h *Hub) PushFirewallNode(nodeID string, requireConfirm bool) error {
+	spec := h.buildFirewallAgentConfig(nodeID, requireConfirm)
+	if spec == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(spec)
+	return h.SendCommand(nodeID, protocol.CommandPayload{
+		Action: protocol.CmdFirewallApply,
+		Params: map[string]string{"config_json": string(raw)},
+	})
+}
+
+func (h *Hub) PushDriveNode(nodeID string) error {
+	cfg := h.buildDriveAgentConfig(nodeID)
+	if cfg == nil {
+		cfg = &protocol.DriveAgentConfig{Enabled: false}
+	}
+	raw, _ := json.Marshal(cfg)
+	return h.SendCommand(nodeID, protocol.CommandPayload{
+		Action: protocol.CmdDriveApply,
+		Params: map[string]string{"config_json": string(raw)},
+	})
+}
+
+func (h *Hub) PushProxyNode(nodeID string) error {
+	cfg := h.buildProxyAgentConfig(nodeID)
+	if cfg == nil {
+		cfg = &protocol.ProxyAgentConfig{}
+	}
+	raw, _ := json.Marshal(cfg)
+	return h.SendCommand(nodeID, protocol.CommandPayload{
+		Action: protocol.CmdProxyApply,
+		Params: map[string]string{"config_json": string(raw)},
+	})
+}
+
+func (h *Hub) nodeHasActiveSites(nodeID string) (protocol.SiteNodeSettings, []protocol.SiteRecord, bool) {
+	st, err := h.store.GetSiteNodeSettings(nodeID)
+	if err != nil {
+		return protocol.DefaultSiteNodeSettings(nodeID), nil, false
+	}
+	list, _ := h.store.ListSites(nodeID)
+	if !st.Enabled {
+		return st, list, false
+	}
+	if st.CustomCaddyfileMode && strings.TrimSpace(st.CustomCaddyfile) != "" {
+		return st, list, true
+	}
+	for _, s := range list {
+		if s.Enabled {
+			return st, list, true
+		}
+	}
+	return st, list, false
+}
+
+func (h *Hub) autoSiteFirewallPorts(nodeID string) []protocol.FirewallPortRule {
+	st, list, active := h.nodeHasActiveSites(nodeID)
+	if !active || !st.AutoOpenFirewall {
+		return nil
+	}
+	anyHTTPS := st.CustomCaddyfileMode
+	for _, s := range list {
+		if s.Enabled && (s.CustomBlockMode || s.EffectiveTLSMode() != "off") {
+			anyHTTPS = true
+			break
+		}
+	}
+	out := []protocol.FirewallPortRule{
+		{Proto: "tcp", Port: st.HTTPPort, Action: "accept", Source: "site", Remark: "网站托管 HTTP (Caddy)"},
+	}
+	if anyHTTPS && st.HTTPSPort != st.HTTPPort {
+		out = append(out, protocol.FirewallPortRule{
+			Proto: "both", Port: st.HTTPSPort, Action: "accept", Source: "site", Remark: "网站托管 HTTPS (Caddy)",
+		})
+	}
+	return out
+}
+
+func (h *Hub) hydrateSiteCertRefs(list []protocol.SiteRecord) []protocol.SiteRecord {
+	if len(list) == 0 {
+		return list
+	}
+	certs, err := h.store.ListSiteCerts()
+	if err != nil || len(certs) == 0 {
+		return list
+	}
+	certMap := make(map[string]protocol.SiteCertRecord, len(certs))
+	for _, c := range certs {
+		certMap[c.ID] = c
+	}
+	out := make([]protocol.SiteRecord, len(list))
+	copy(out, list)
+	for i := range out {
+		if out[i].CertID != "" {
+			if c, ok := certMap[out[i].CertID]; ok {
+				out[i].CertName = c.Name
+				out[i].CustomCertPEM = c.CertPEM
+				out[i].CustomKeyPEM = c.KeyPEM
+				_, _, _, out[i].CustomCertInfo = protocol.ParseCertPEMMeta(c.CertPEM)
+			}
+		}
+	}
+	return out
+}
+
+func (h *Hub) buildSiteAgentConfig(nodeID string) *protocol.SiteAgentConfig {
+	st, err := h.store.GetSiteNodeSettings(nodeID)
+	if err != nil {
+		return nil
+	}
+	list, _ := h.store.ListSites(nodeID)
+	list = h.hydrateSiteCertRefs(list)
+	return &protocol.SiteAgentConfig{
+		Enabled:             st.Enabled,
+		HTTPPort:            st.HTTPPort,
+		HTTPSPort:           st.HTTPSPort,
+		ACMEEmail:           st.ACMEEmail,
+		AutoFail2ban:        st.AutoFail2ban,
+		CustomCaddyfileMode: st.CustomCaddyfileMode,
+		CustomCaddyfile:     st.CustomCaddyfile,
+		Sites:               list,
+	}
+}
+
+func (h *Hub) PushSitesNode(nodeID string) error {
+	cfg := h.buildSiteAgentConfig(nodeID)
+	if cfg == nil {
+		cfg = &protocol.SiteAgentConfig{}
+	}
+	raw, _ := json.Marshal(cfg)
+	return h.SendCommand(nodeID, protocol.CommandPayload{
+		Action: protocol.CmdSitesApply,
+		Params: map[string]string{"config_json": string(raw)},
+	})
+}
+
+// ReconcileSitesFail2banJails automatically wires Caddy's structured JSON access log into
+// OmniPulse's cluster-wide Fail2ban CustomLogJails whenever any node has AutoFail2ban enabled.
+func (h *Hub) ReconcileSitesFail2banJails() {
+	allSettings, err := h.store.ListAllSiteNodeSettings()
+	if err != nil {
+		return
+	}
+	var targetNodes []string
+	for _, st := range allSettings {
+		if !st.Enabled {
+			continue
+		}
+		list, _ := h.store.ListSites(st.NodeID)
+		want := st.AutoFail2ban && (st.CustomCaddyfileMode && strings.TrimSpace(st.CustomCaddyfile) != "")
+		if !want {
+			for _, s := range list {
+				if s.Enabled && (s.AutoFail2ban || st.AutoFail2ban) {
+					want = true
+					break
+				}
+			}
+		}
+		if want {
+			targetNodes = append(targetNodes, st.NodeID)
+		}
+	}
+
+	pol := h.LoadBanPolicy()
+	kept := make([]protocol.CustomLogJail, 0, len(pol.CustomJails)+2)
+	for _, j := range pol.CustomJails {
+		if j.Name == "sites-probe-guard" || j.Name == "sites-flood-guard" {
+			continue
+		}
+		kept = append(kept, j)
+	}
+	if len(targetNodes) > 0 {
+		kept = append(kept,
+			protocol.CustomLogJail{
+				Name:        "sites-probe-guard",
+				Enabled:     true,
+				Nodes:       targetNodes,
+				Source:      sites.DefaultAccessLogPath,
+				Pattern:     `"(?:client_ip|remote_ip)":"(?P<ip>[0-9a-fA-F:.]+)".*"uri":"[^"]*(?:/\.env|/wp-login\.php|/xmlrpc\.php|/phpmyadmin|/\.git/|/actuator|\.\./)`,
+				IgnoreRegex: `Googlebot|bingbot|UptimeRobot`,
+				WindowSec:   300,
+				Threshold:   2,
+				BanHours:    72,
+				Remark:      "网站托管自动防护：敏感路径/注入扫描秒封（自动联动）",
+			},
+			protocol.CustomLogJail{
+				Name:        "sites-flood-guard",
+				Enabled:     true,
+				Nodes:       targetNodes,
+				Source:      sites.DefaultAccessLogPath,
+				Pattern:     `"(?:client_ip|remote_ip)":"(?P<ip>[0-9a-fA-F:.]+)".*"status":(?:401|403|404)\b`,
+				IgnoreRegex: `Googlebot|bingbot|UptimeRobot`,
+				WindowSec:   60,
+				Threshold:   30,
+				BanHours:    24,
+				Remark:      "网站托管自动防护：高频 401/403/404 暴力扫描拦截（自动联动）",
+			},
+		)
+	}
+	before, _ := json.Marshal(pol.CustomJails)
+	after, _ := json.Marshal(kept)
+	if string(before) == string(after) {
+		return
+	}
+	pol.CustomJails = kept
+	_ = h.SaveBanPolicy(pol)
+}
+
+// SyncSiteAndFirewall applies Caddy site config, updates managed Fail2ban jails, and opens/closes
+// site HTTP/HTTPS ports in nftables automatically (including Strict Whitelist exempt ports).
+func (h *Hub) SyncSiteAndFirewall(nodeID string) error {
+	h.ReconcileSitesFail2banJails()
+	if fp, err := h.store.GetFirewallPolicy(nodeID); err == nil && fp != nil && fp.TakeoverEnabled && h.IsNodeOnline(nodeID) {
+		go func(id string) { _ = h.PushFirewallNode(id, false) }(nodeID)
+	}
+	if h.IsNodeOnline(nodeID) {
+		return h.PushSitesNode(nodeID)
+	}
+	return nil
+}
+
+func (h *Hub) SetShellPilotEmbedded(sockPath, secret string) {
+	h.spEmbedMu.Lock()
+	h.spEmbedSock = strings.TrimSpace(sockPath)
+	h.spEmbedSecret = strings.TrimSpace(secret)
+	h.spEmbedMu.Unlock()
+}
+
+func (h *Hub) loadShellPilotConfig() config.ShellPilotSyncConfig {
+	spCfg := h.cfg.ShellPilotSync
+	if rawCfg, ok, _ := h.store.GetKV("shellpilot_sync_config"); ok && rawCfg != "" {
+		_ = json.Unmarshal([]byte(rawCfg), &spCfg)
+	}
+	h.spEmbedMu.RLock()
+	sock, sec := h.spEmbedSock, h.spEmbedSecret
+	h.spEmbedMu.RUnlock()
+	if strings.ToLower(strings.TrimSpace(spCfg.Mode)) != "external" && sock != "" && sec != "" {
+		spCfg.Mode = "embedded"
+		spCfg.Enabled = true
+		spCfg.UnixSocket = sock
+		spCfg.BaseURL = "unix://" + sock
+		spCfg.InternalSecret = sec
+	}
+	return spCfg
+}
+
+// DeleteNodeFromShellPilot deletes ONLY the exact bound ShellPilot host belonging to nodeID
+// (never touching user-added non-Agent hosts) and clears external_sync_bindings.
+func (h *Hub) DeleteNodeFromShellPilot(nodeID string) {
+	unlock := h.lockShellPilotSync(nodeID)
+	defer unlock()
+	h.CloseSSHTunnelBridge(nodeID)
+
+	binding, err := h.store.GetExternalBinding(nodeID, "shellpilot")
+	if err != nil || binding == nil || strings.TrimSpace(binding.ExternalID) == "" {
+		_ = h.store.DeleteExternalBinding(nodeID, "shellpilot")
+		return
+	}
+	spCfg := h.loadShellPilotConfig()
+	if spCfg.Enabled && strings.TrimSpace(spCfg.BaseURL) != "" {
+		if cl, cErr := sshmgmt.NewShellPilotClient(spCfg); cErr == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = cl.DeleteHost(ctx, binding.ExternalID)
+			cancel()
+		}
+	}
+	_ = h.store.DeleteExternalBinding(nodeID, "shellpilot")
+}
+
+func (h *Hub) SyncNodeToShellPilot(nodeID string) {
+	unlock := h.lockShellPilotSync(nodeID)
+	defer unlock()
+
+	spCfg := h.loadShellPilotConfig()
+	if !spCfg.Enabled || strings.TrimSpace(spCfg.BaseURL) == "" {
+		return
+	}
+	node, err := h.store.GetNodeByID(h.cfg.TenantID, nodeID)
+	if err != nil {
+		return
+	}
+	if !node.Capabilities.ShellPilot {
+		h.CloseSSHTunnelBridge(nodeID)
+		if binding, bErr := h.store.GetExternalBinding(nodeID, "shellpilot"); bErr == nil && binding != nil && binding.ExternalID != "" {
+			if cl, cErr := sshmgmt.NewShellPilotClient(spCfg); cErr == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = cl.DeleteHost(ctx, binding.ExternalID)
+				cancel()
+			}
+			_ = h.store.DeleteExternalBinding(nodeID, "shellpilot")
+		}
+		return
+	}
+
+	port := node.SSHPort
+	if port <= 0 {
+		port = 22
+	}
+	user := strings.TrimSpace(node.SSHUser)
+	if user == "" {
+		user = "root"
+	}
+
+	meshIP := ""
+	meshRunning := false
+	if mn, mErr := h.store.GetMeshNode(nodeID); mErr == nil && mn != nil {
+		meshIP = strings.TrimSpace(mn.MeshIP)
+		meshRunning = mn.Enabled && mn.Status == "running" && meshIP != ""
+	}
+
+	targetHost := ""
+	targetPort := port
+	syncedLabel := ""
+
+	// Unified Agent Tunnel: Embedded UDS ShellPilot connects via Master's localhost loopback
+	// bridge directly into the node's Agent WSS connection — zero dependency on EasyTier or public SSH ports!
+	isEmbedded := strings.EqualFold(strings.TrimSpace(spCfg.Mode), "embedded") && strings.TrimSpace(spCfg.UnixSocket) != ""
+	hasTunnel := h.NodeSupportsTunnel(nodeID) || (node.SysMetrics != nil && node.SysMetrics.TunnelSupported)
+	if isEmbedded && hasTunnel {
+		if bridgePort, bErr := h.EnsureSSHTunnelBridge(nodeID, port); bErr == nil && bridgePort > 0 {
+			targetHost = "127.0.0.1"
+			targetPort = bridgePort
+			syncedLabel = "agent-tunnel"
+		}
+	}
+
+	if targetHost == "" {
+		targetHost = node.PublicIPv4
+		if spCfg.PreferMeshIP && meshRunning {
+			targetHost = meshIP
+		}
+		if targetHost == "" {
+			targetHost = node.PublicIPv6
+		}
+		syncedLabel = targetHost
+	}
+	if targetHost == "" {
+		return
+	}
+
+	cl, err := sshmgmt.NewShellPilotClient(spCfg)
+	if err != nil {
+		return
+	}
+	privKey := ""
+	if kp := h.SSHKeyPair(); kp != nil {
+		privKey = kp.PrivatePEM
+	}
+	payload := sshmgmt.ShellPilotHostPayload{
+		Name:          node.Alias,
+		Host:          targetHost,
+		Port:          targetPort,
+		Username:      user,
+		AuthType:      "key",
+		PrivateKey:    privKey,
+		Group:         "OmniPulse",
+		ManagedBy:     "omnipulse",
+		ManagedNodeID: nodeID,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if binding, bErr := h.store.GetExternalBinding(nodeID, "shellpilot"); bErr == nil && binding != nil && binding.ExternalID != "" {
+		uErr := cl.UpdateHost(ctx, binding.ExternalID, payload)
+		if uErr == nil {
+			_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
+				NodeID: nodeID, Target: "shellpilot", ExternalID: binding.ExternalID, SyncedAddr: syncedLabel,
+			})
+			return
+		}
+		if !sshmgmt.IsShellPilotNotFound(uErr) {
+			return
+		}
+	}
+
+	if hosts, lErr := cl.ListHosts(ctx); lErr == nil && len(hosts) > 0 {
+		bound := make(map[string]bool)
+		if allB, bErr := h.store.ListExternalBindings("shellpilot"); bErr == nil {
+			for _, b := range allB {
+				if b.NodeID != nodeID {
+					bound[b.ExternalID] = true
+				}
+			}
+		}
+		for _, rh := range hosts {
+			if bound[rh.ID] || rh.Group != "OmniPulse" {
+				continue
+			}
+			addrMatch := rh.Host == targetHost || rh.Host == "127.0.0.1" || (node.PublicIPv4 != "" && rh.Host == node.PublicIPv4) || (meshIP != "" && rh.Host == meshIP)
+			if rh.Name == node.Alias && addrMatch {
+				if cl.UpdateHost(ctx, rh.ID, payload) == nil {
+					_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
+						NodeID: nodeID, Target: "shellpilot", ExternalID: rh.ID, SyncedAddr: syncedLabel,
+					})
+					return
+				}
+			}
+		}
+	}
+
+	if extID, cErr := cl.CreateHost(ctx, payload); cErr == nil && extID != "" {
+		_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
+			NodeID: nodeID, Target: "shellpilot", ExternalID: extID, SyncedAddr: syncedLabel,
+		})
+	}
+}
+
+// CanReachDriveViaMesh checks whether nodeID's EasyTier private mesh Drive listener
+// is reachable via TCP (used as a fast UI/mount hint when Agent WSS is offline).
+func (h *Hub) CanReachDriveViaMesh(nodeID string) bool {
+	mn, err := h.store.GetMeshNode(nodeID)
+	if err != nil || mn == nil || !mn.Enabled || strings.TrimSpace(mn.MeshIP) == "" {
+		return false
+	}
+	di, err := h.store.GetDriveInstance(nodeID)
+	if err != nil || di == nil || !di.Enabled {
+		return false
+	}
+	port := h.driveMeshPort(nodeID)
+	conn, dErr := net.DialTimeout("tcp", net.JoinHostPort(strings.TrimSpace(mn.MeshIP), strconv.Itoa(port)), 500*time.Millisecond)
+	if dErr != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// sendDriveRPCViaMesh transparently falls back Drive RPC calls (Web Drive UI, Per-Drive WebDAV,
+// file download/management) over the encrypted EasyTier private mesh listener (<meshIP>:<port>)
+// authenticated by the node's own secret when the Agent WSS connection is offline.
+func (h *Hub) sendDriveRPCViaMesh(ctx context.Context, nodeID string, req protocol.RPCRequestPayload) (protocol.RPCResponsePayload, error) {
+	mn, err := h.store.GetMeshNode(nodeID)
+	if err != nil || mn == nil || !mn.Enabled || strings.TrimSpace(mn.MeshIP) == "" {
+		return protocol.RPCResponsePayload{}, errors.New("mesh not enabled for drive fallback")
+	}
+	di, err := h.store.GetDriveInstance(nodeID)
+	if err != nil || di == nil || !di.Enabled {
+		return protocol.RPCResponsePayload{}, errors.New("drive not enabled on node")
+	}
+	nodeSecret, exists, err := h.store.GetNodeAuth(h.cfg.TenantID, nodeID)
+	if err != nil || !exists || strings.TrimSpace(nodeSecret) == "" {
+		return protocol.RPCResponsePayload{}, errors.New("node secret unavailable for mesh drive fallback")
+	}
+	port := h.driveMeshPort(nodeID)
+	bodyBytes, err := json.Marshal(req)
+	if err != nil {
+		return protocol.RPCResponsePayload{}, err
+	}
+	targetURL := "http://" + net.JoinHostPort(strings.TrimSpace(mn.MeshIP), strconv.Itoa(port)) + drive.MeshRPCPath
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return protocol.RPCResponsePayload{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set(drive.MeshRPCHeader, drive.MeshRPCToken(nodeSecret))
+
+	client := &http.Client{
+		Timeout: 45 * time.Second,
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+		},
+	}
+	httpResp, err := client.Do(httpReq)
+	if err != nil {
+		return protocol.RPCResponsePayload{}, err
+	}
+	defer func() { _ = httpResp.Body.Close() }()
+	if httpResp.StatusCode != http.StatusOK {
+		return protocol.RPCResponsePayload{}, fmt.Errorf("mesh drive fallback status %d", httpResp.StatusCode)
+	}
+	rawResp, err := io.ReadAll(io.LimitReader(httpResp.Body, 64<<20))
+	if err != nil {
+		return protocol.RPCResponsePayload{}, err
+	}
+	var rpcResp protocol.RPCResponsePayload
+	if err := json.Unmarshal(rawResp, &rpcResp); err != nil {
+		return protocol.RPCResponsePayload{}, err
+	}
+	if h.logger != nil {
+		h.logger.Debug("drive rpc served via easytier mesh fallback", "node_id", nodeID, "method", req.Method)
+	}
+	return rpcResp, nil
+}
+
+func (h *Hub) driveMeshPort(nodeID string) int {
+	if raw, ok, _ := h.store.GetKV("drive_mesh_port:" + nodeID); ok && raw != "" {
+		if p, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && p > 0 && p <= 65535 {
+			return p
+		}
+	}
+	return 18989
+}
+
+func (h *Hub) PushAllEnabledMeshNodes() {
+	nodes, err := h.store.ListNodes(h.cfg.TenantID, "")
+	if err != nil {
+		return
+	}
+	live := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		live[n.ID] = true
+	}
+	allMesh, err := h.store.ListMeshNodes()
+	if err != nil {
+		return
+	}
+	for _, m := range allMesh {
+		if m.Enabled && live[m.NodeID] {
+			_ = h.PushMeshNode(m.NodeID)
+		}
+	}
+}

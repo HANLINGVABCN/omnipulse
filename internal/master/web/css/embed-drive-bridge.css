@@ -1,0 +1,36 @@
+/* Embedded webdav-filemanager adjustments inside OmniPulse workspace */
+.bg-orb,
+#loginOverlay,
+#logoutBtn,
+[data-op-hidden="1"] {
+  display: none !important;
+}
+
+#settingsBtn {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+}
+
+.container {
+  max-width: none !important;
+  padding: 12px 16px !important;
+  min-height: 100vh !important;
+}
+
+.glass {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.header-title h1 {
+  background: none !important;
+  -webkit-text-fill-color: var(--text-primary) !important;
+  color: var(--text-primary) !important;
+}
+
+[data-resolved-mode="light"] input,
+[data-resolved-mode="light"] select,
+[data-resolved-mode="light"] textarea {
+  color: var(--text-primary);
+}

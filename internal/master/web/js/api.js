@@ -1,0 +1,416 @@
+let authRequiredCb = null;
+let authExpired = false;
+let authAbortCtrl = new AbortController();
+
+export function onAuthRequired(cb) {
+  authRequiredCb = cb;
+}
+
+export function markAuthenticated() {
+  authExpired = false;
+  authAbortCtrl = new AbortController();
+}
+
+export function markUnauthenticated() {
+  const firstTrip = !authExpired;
+  authExpired = true;
+  try { authAbortCtrl.abort(); } catch {}
+  authAbortCtrl = new AbortController();
+  setToken("");
+  if (firstTrip && authRequiredCb) authRequiredCb();
+}
+
+export function getToken() {
+  return localStorage.getItem("omnipulse_token") || "";
+}
+
+export function setToken(t) {
+  if (t) localStorage.setItem("omnipulse_token", t);
+  else localStorage.removeItem("omnipulse_token");
+}
+
+function make401Error() {
+  const err = new Error("登录已失效，请重新登录");
+  err.status = 401;
+  return err;
+}
+
+export async function api(path, opts = {}) {
+  if (!opts.skipAuth && authExpired) {
+    throw make401Error();
+  }
+  const headers = { "X-Requested-With": "OmniPulse-UI", ...(opts.headers || {}) };
+  const tok = getToken();
+  if (tok) headers["Authorization"] = "Bearer " + tok;
+  const fetchOpts = { credentials: "same-origin", ...opts, headers };
+  if (opts.json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    fetchOpts.body = JSON.stringify(opts.json);
+  }
+  const method = String(fetchOpts.method || "GET").toUpperCase();
+  const isLongOp = /\/(install|uninstall|pull|action|certs|issue-cert|validate|ota\/update)/.test(path);
+  const timeoutMs = Number(opts.timeoutMs) || (isLongOp ? 300000 : 18000);
+  const maxAttempts = method === "GET" ? 2 : 1;
+
+  let res;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const reqCtrl = new AbortController();
+    let timedOut = false;
+    const onAuthAbort = () => reqCtrl.abort();
+    if (!opts.skipAuth) {
+      if (authAbortCtrl.signal.aborted) throw make401Error();
+      authAbortCtrl.signal.addEventListener("abort", onAuthAbort, { once: true });
+    }
+    const externalSig = opts.signal;
+    const onExtAbort = () => reqCtrl.abort();
+    if (externalSig) {
+      if (externalSig.aborted) reqCtrl.abort();
+      else externalSig.addEventListener("abort", onExtAbort, { once: true });
+    }
+    const timer = setTimeout(() => { timedOut = true; reqCtrl.abort(); }, timeoutMs);
+    try {
+      res = await fetch(path, { ...fetchOpts, signal: reqCtrl.signal });
+      clearTimeout(timer);
+      if (!opts.skipAuth) authAbortCtrl.signal.removeEventListener("abort", onAuthAbort);
+      if (externalSig) externalSig.removeEventListener("abort", onExtAbort);
+      break;
+    } catch (e) {
+      clearTimeout(timer);
+      if (!opts.skipAuth) authAbortCtrl.signal.removeEventListener("abort", onAuthAbort);
+      if (externalSig) externalSig.removeEventListener("abort", onExtAbort);
+      if (!opts.skipAuth && authExpired) throw make401Error();
+      if (externalSig && externalSig.aborted) throw e;
+      if (attempt + 1 < maxAttempts) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+      if (timedOut) {
+        throw new Error("请求超时（网络波动或隧道暂时断开），请稍后重试");
+      }
+      throw e;
+    }
+  }
+  if (res.status === 401 && !opts.skipAuth) {
+    markUnauthenticated();
+    throw make401Error();
+  }
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { raw: text };
+  }
+  if (!res.ok) {
+    const err = new Error((data && (data.error || data.message)) || text || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+export function toast(msg, kind = 'info') {
+  const box = document.getElementById('toastBox');
+  if (!box) return;
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind === 'err' ? ' err' : kind === 'ok' ? ' ok' : '');
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制到剪贴板', 'ok');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast('已复制到剪贴板', 'ok');
+  }
+}
+
+export function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+export function fmtBytes(bytes) {
+  const b = Number(bytes || 0);
+  if (b < 1024) return `${b} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = b / 1024;
+  let idx = 0;
+  while (v >= 1024 && idx < units.length - 1) { v /= 1024; idx++; }
+  return `${v.toFixed(v >= 10 ? 1 : 2)} ${units[idx]}`;
+}
+
+export function showModal(html) {
+  const root = document.getElementById('modalRoot');
+  root.innerHTML = `<div class="modal-card">${html}</div>`;
+  root.classList.remove('hidden');
+  root.onclick = (e) => { if (e.target === root) closeModal(); };
+  return root.querySelector('.modal-card');
+}
+
+export function closeModal() {
+  const root = document.getElementById('modalRoot');
+  root.classList.add('hidden');
+  root.innerHTML = '';
+}
+
+let routeNavigator = null;
+
+export function registerNavigator(fn) {
+  routeNavigator = fn;
+}
+
+export function routeHref(path) {
+  const clean = String(path || 'nodes').replace(/^#?\/+/, '');
+  return '/' + clean;
+}
+
+export function syncRoutePath(path, push = false) {
+  const clean = routeHref(path);
+  const current = window.location.pathname + window.location.search;
+  if (current !== clean || window.location.hash) {
+    try {
+      if (push) window.history.pushState(null, '', clean);
+      else window.history.replaceState(null, '', clean);
+    } catch {}
+  }
+}
+
+export function syncHashRoute(path, push = false) {
+  syncRoutePath(path, push);
+}
+
+export function navigateTo(path) {
+  const clean = routeHref(path);
+  if (routeNavigator) {
+    routeNavigator(clean, true);
+  } else {
+    window.location.assign(clean);
+  }
+}
+
+export function summarizeProfilesHealth(profiles) {
+  if (!Array.isArray(profiles) || profiles.length === 0) return null;
+  let cnLocked = false;
+  let highRisk = false;
+  let drifted = false;
+  let riskScore = 0;
+  let googleRegion = '';
+  let captcha = false;
+  let checked = 0;
+  for (const p of profiles) {
+    if (!p) continue;
+    const st = String(p.state || p.last_state || '').toUpperCase();
+    const rs = Number(p.risk_score || p.last_risk_score || 0);
+    const gr = String(p.google_region || p.last_google_region || '');
+    if (st || rs > 0 || gr) checked++;
+    if (st === 'CN_LOCKED' || gr.toUpperCase() === 'CN') cnLocked = true;
+    if (st === 'DRIFT' || st === 'DRIFTED') drifted = true;
+    if (rs >= 60) highRisk = true;
+    if (rs > riskScore) riskScore = rs;
+    if (gr && !googleRegion) googleRegion = gr;
+    if (p.captcha || p.last_captcha) captcha = true;
+  }
+  if (!checked) return null;
+  return {
+    profile_count: profiles.length,
+    state: cnLocked ? 'CN_LOCKED' : (highRisk ? 'HIGH_RISK' : (drifted ? 'DRIFT' : 'HEALTHY')),
+    cn_locked: cnLocked,
+    high_risk: highRisk,
+    risk_score: riskScore,
+    google_region: googleRegion,
+    captcha,
+  };
+}
+
+export function renderIPHealthBadges(h) {
+  if (!h || !h.profile_count) return '';
+  const st = String(h.state || '').toUpperCase();
+  const out = [];
+  if (h.cn_locked || st === 'CN_LOCKED') {
+    out.push(`<span class="badge danger" title="检测到 Google 送中/CN 锁定，请前往 IP 养护纠偏">🚨 送中 (${esc(h.google_region || 'CN')})</span>`);
+  }
+  if (h.high_risk || h.risk_score >= 60) {
+    out.push(`<span class="badge warn" title="IP 欺诈风险分偏高">⚠️ 风险 ${h.risk_score}分</span>`);
+  }
+  if (!h.cn_locked && (st === 'DRIFT' || st === 'DRIFTED')) {
+    out.push(`<span class="badge warn" title="Google 归属地与目标地区不一致">🧭 定位偏移${h.google_region ? ' (' + esc(h.google_region) + ')' : ''}</span>`);
+  }
+  if (h.captcha) {
+    out.push(`<span class="badge warn">🧩 触发验证</span>`);
+  }
+  if (!h.cn_locked && !h.high_risk && st !== 'DRIFT' && st !== 'DRIFTED' && st !== 'UNKNOWN') {
+    const regTxt = h.google_region ? ` · ${esc(h.google_region)}` : '';
+    const scoreTxt = h.risk_score > 0 ? ` (${h.risk_score}分)` : '';
+    out.push(`<span class="badge ok" title="IP 定位健康">✅ IP 正常${regTxt}${scoreTxt}</span>`);
+  }
+  return out.join('');
+}
+
+export function renderListeningPortsPanel(listening, opts = {}) {
+  const list = Array.isArray(listening) ? listening : [];
+  const rules = Array.isArray(opts.publicPorts) ? opts.publicPorts : [];
+  const strictExempt = Array.isArray(opts.strictExemptPorts) ? opts.strictExemptPorts : [];
+  const sshPort = Number(opts.sshPort) || 0;
+  const takeover = opts.takeover !== false;
+  const strictWL = !!opts.strictWhitelist;
+  const interactive = !!opts.interactive;
+
+  if (list.length === 0) {
+    return `
+      <div class="compact-panel">
+        <div class="compact-toolbar"><span class="title">本机当前实际监听中的端口 (0)</span></div>
+        <div class="muted" style="padding:14px;font-size:12px">节点离线或暂无监听端口信息</div>
+      </div>`;
+  }
+
+  const pub = [], mesh = [], local = [];
+  for (const lp of list) {
+    const sc = lp.scope || 'public';
+    if (sc === 'local') local.push(lp);
+    else if (sc === 'mesh') mesh.push(lp);
+    else pub.push(lp);
+  }
+
+  const findRule = (lp, arr) => arr.find(r => {
+    const pMatch = r.proto === 'both' || r.proto === lp.proto;
+    const end = r.port_end > r.port ? r.port_end : r.port;
+    return pMatch && lp.port >= r.port && lp.port <= end;
+  });
+
+  const badgeHtml = (lp, cls) => {
+    const rule = cls === 'pub' ? findRule(lp, rules) : null;
+    const strictRule = cls === 'pub' ? findRule(lp, strictExempt) : null;
+    const isSSH = sshPort > 0 && lp.proto === 'tcp' && lp.port === sshPort;
+    let tone = cls === 'mesh' ? 'ok' : '';
+    let extra = cls === 'mesh' && lp.addr ? ` · ${esc(lp.addr)}` : '';
+    let isAllowed = false;
+    if (cls === 'pub') {
+      if (!takeover) {
+        tone = 'warn';
+        extra = isSSH ? ' · SSH' : ' · 未接管';
+      } else if (strictWL) {
+        if (strictRule) {
+          tone = 'ok';
+          extra = ' · ✓任意IP放行';
+          isAllowed = true;
+        } else if (rule && rule.action === 'drop') {
+          tone = 'danger';
+          extra = ' · ✕已拦截';
+        } else if (rule) {
+          tone = 'accent';
+          extra = isSSH ? ' · 🛡️SSH仅白名单' : ' · 🛡️仅白名单IP';
+          isAllowed = true;
+        } else {
+          tone = '';
+          extra = ' · 🔒未放行';
+        }
+      } else {
+        if (rule && rule.action === 'drop') {
+          tone = 'danger';
+          extra = ' · ✕已拦截';
+        } else if (rule && rule.allow_ips) {
+          tone = 'accent';
+          extra = ' · 🔒限IP';
+          isAllowed = true;
+        } else if (rule) {
+          tone = 'ok';
+          extra = isSSH ? ' · SSH 已放行' : ' · ✓已放行';
+          isAllowed = true;
+        } else {
+          tone = '';
+          extra = ' · 🔒未放行';
+        }
+      }
+    }
+    const proc = lp.process ? ` <span style="opacity:.82">${esc(lp.process)}</span>` : '';
+    const actionTip = interactive && cls === 'pub'
+      ? (isAllowed ? '（点击编辑或限制来源 IP）' : '（当前未放行，点击可快速放行）')
+      : '';
+    const tip = `${lp.proto}://${lp.addr || '*'}:${lp.port}${lp.process ? ' · ' + lp.process : ''}${actionTip}`;
+    const clickAttrs = interactive && cls === 'pub'
+      ? ` data-lp-proto="${esc(lp.proto)}" data-lp-port="${lp.port}" data-lp-proc="${esc(lp.process || '')}" data-lp-open="${isAllowed ? '1' : '0'}"`
+      : '';
+    const extraCls = interactive && cls === 'pub' ? ' port-badge-btn' : '';
+    return `<span class="badge ${tone} mono${extraCls}"${clickAttrs} title="${esc(tip)}">${esc(lp.proto)}/${lp.port}${proc}${extra}</span>`;
+  };
+
+  const row = (label, desc, items, cls) => `
+    <div class="rule-row" style="align-items:flex-start">
+      <div class="rule-meta" style="min-width:185px;flex:0 0 205px">
+        <div class="rule-name">${label} (${items.length})</div>
+        <div class="rule-desc">${desc}</div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;flex:1;justify-content:flex-start">
+        ${items.length === 0 ? `<span class="muted" style="font-size:11.5px">无</span>` : items.map(lp => badgeHtml(lp, cls)).join('')}
+      </div>
+    </div>`;
+
+  return `
+    <div class="rule-list">
+      <div class="compact-toolbar">
+        <span class="title">本机当前实际监听中的端口 (${list.length})</span>
+        <span class="muted" style="font-size:11.5px">${interactive ? '绿标已放行，灰标未放行；点击任意公网监听端口可一键配置' : '按绑定范围区分公网、私有内网与仅本机回环'}</span>
+      </div>
+      ${row('🌐 公网监听', '程序绑定在 0.0.0.0 / ::（是否放行由防火墙规则决定）', pub, 'pub')}
+      ${row('🕸️ 私有内网', '仅绑定组网内网 IP，公网不可达', mesh, 'mesh')}
+      ${row('🔒 仅本机回环', '仅监听 127.0.0.1 / ::1，外网不可达', local, 'local')}
+    </div>`;
+}
+
+
+const followUpTimers = new Map();
+
+export function cancelFollowUpRefresh(key) {
+  const list = followUpTimers.get(key);
+  if (list) {
+    list.forEach(id => clearTimeout(id));
+    followUpTimers.delete(key);
+  }
+}
+
+export function cancelAllFollowUpRefreshes() {
+  for (const list of followUpTimers.values()) {
+    list.forEach(id => clearTimeout(id));
+  }
+  followUpTimers.clear();
+}
+
+// scheduleFollowUpRefresh runs gentle staggered refreshes after async node actions
+// (OTA update, Caddy install/reload, EasyTier start, firewall apply) so the user never
+// has to manually press F5. Automatically pauses if modal is open or user is typing,
+// and stops early when fn() returns true (settled).
+export function scheduleFollowUpRefresh(key, fn, delays = [1500, 4000, 8500, 14000]) {
+  cancelFollowUpRefresh(key);
+  let stopped = false;
+  const ids = [];
+  delays.forEach((ms) => {
+    const id = setTimeout(async () => {
+      if (stopped || document.hidden) return;
+      const modal = document.getElementById('modalRoot');
+      if (modal && !modal.classList.contains('hidden')) return;
+      const ae = document.activeElement;
+      if (ae && ['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName)) return;
+      try {
+        const done = await fn();
+        if (done === true) {
+          stopped = true;
+          cancelFollowUpRefresh(key);
+        }
+      } catch {}
+    }, ms);
+    ids.push(id);
+  });
+  followUpTimers.set(key, ids);
+}

@@ -1,0 +1,19 @@
+[Unit]
+Description=OmniPulse Edge Agent (Network & Managed Services Mode)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+StateDirectory=omnipulse-agent
+ConfigurationDirectory=omnipulse
+ExecStart=/usr/local/bin/omnipulse agent --config /etc/omnipulse/agent.yaml
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

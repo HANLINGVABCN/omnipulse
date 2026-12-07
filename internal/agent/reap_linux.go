@@ -1,0 +1,103 @@
+//go:build linux
+
+package agent
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// reapExecInheritedChildren terminates and reaps any managed child subprocesses
+// (easytier-core, sing-box, webdav-fm) left running across an in-place syscall.Exec
+// OTA update from an older agent binary. Without this, an old easytier-core stays
+// bound to the listen port (e.g. tcp://0.0.0.0:11110) and et0 TUN device, causing
+// the new agent's EasyTier instance to fail with "Address in use".
+func reapExecInheritedChildren(logger *slog.Logger) {
+	myPID := os.Getpid()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	var targets []int
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 1 || pid == myPID {
+			continue
+		}
+		statRaw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// Format: "<pid> (<comm>) <state> <ppid> ..."
+		rp := strings.LastIndexByte(string(statRaw), ')')
+		if rp < 0 || rp+2 >= len(statRaw) {
+			continue
+		}
+		fields := strings.Fields(string(statRaw[rp+2:]))
+		if len(fields) < 2 {
+			continue
+		}
+		ppid, err := strconv.Atoi(fields[1])
+		if err != nil || ppid != myPID {
+			continue
+		}
+		cmdRaw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		cmdLine := strings.ReplaceAll(string(cmdRaw), "\x00", " ")
+		if !strings.Contains(cmdLine, "easytier-core") &&
+			!strings.Contains(cmdLine, "sing-box") &&
+			!strings.Contains(cmdLine, "webdav-fm") {
+			continue
+		}
+		targets = append(targets, pid)
+		if logger != nil {
+			logger.Warn("cleaning up inherited managed subprocess from prior OTA exec", "pid", pid, "cmd", strings.TrimSpace(cmdLine))
+		}
+		_ = syscall.Kill(pid, syscall.SIGTERM)
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	deadline := time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		reapZombies()
+		alive := 0
+		for _, pid := range targets {
+			if syscall.Kill(pid, 0) == nil {
+				alive++
+			}
+		}
+		if alive == 0 {
+			return
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	for _, pid := range targets {
+		if syscall.Kill(pid, 0) == nil {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+	reapZombies()
+}
+
+func reapZombies() {
+	var ws syscall.WaitStatus
+	for {
+		pid, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
+		if pid <= 0 || err != nil {
+			return
+		}
+	}
+}

@@ -1,0 +1,204 @@
+/* OmniPulse Multi-Theme & Light/Dark Engine: 5 Themes x 2 Resolved Modes (dark / light) */
+:root {
+  --ui-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ui-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, ui-monospace, monospace;
+  --ui-radius: 9px;
+  --ui-radius-sm: 6px;
+  --ui-ok: #22c55e;
+  --ui-ok-soft: rgba(34, 197, 94, 0.14);
+  --ui-warn: #f59e0b;
+  --ui-warn-soft: rgba(245, 158, 11, 0.15);
+  --ui-danger: #ef4444;
+  --ui-danger-soft: rgba(239, 68, 68, 0.15);
+}
+
+/* 1. Amber Charcoal (琥珀炭黑) */
+:root,
+[data-theme="amber"][data-resolved-mode="dark"] {
+  --ui-bg: #0a0b0d;
+  --ui-sidebar: #0f1114;
+  --ui-surface: #14171c;
+  --ui-surface-2: #1b1f26;
+  --ui-hover: #21262f;
+  --ui-border: rgba(255, 255, 255, 0.08);
+  --ui-border-hi: rgba(226, 168, 92, 0.35);
+  --ui-text: #e6e8ec;
+  --ui-text-2: #b4bac4;
+  --ui-muted: #78808c;
+  --ui-accent: #e2a85c;
+  --ui-accent-fg: #141008;
+  --ui-accent-soft: rgba(226, 168, 92, 0.14);
+  --ui-term-bg: #090a0c;
+  --ui-term-fg: #e2e4e9;
+  --ui-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+[data-theme="amber"][data-resolved-mode="light"] {
+  --ui-bg: #f6f4f0;
+  --ui-sidebar: #efeae2;
+  --ui-surface: #ffffff;
+  --ui-surface-2: #f8f5ef;
+  --ui-hover: #ede7dc;
+  --ui-border: rgba(28, 25, 23, 0.1);
+  --ui-border-hi: rgba(180, 110, 20, 0.35);
+  --ui-text: #1c1917;
+  --ui-text-2: #44403c;
+  --ui-muted: #78716c;
+  --ui-accent: #b4690e;
+  --ui-accent-fg: #ffffff;
+  --ui-accent-soft: rgba(180, 105, 14, 0.12);
+  --ui-term-bg: #18181b;
+  --ui-term-fg: #f4f4f5;
+  --ui-shadow: 0 10px 26px rgba(28, 25, 23, 0.08);
+}
+
+/* 2. Cobalt Space (深空钴蓝) */
+[data-theme="cobalt"][data-resolved-mode="dark"] {
+  --ui-bg: #080c14;
+  --ui-sidebar: #0d1320;
+  --ui-surface: #121a2b;
+  --ui-surface-2: #182338;
+  --ui-hover: #1e2c46;
+  --ui-border: rgba(148, 163, 184, 0.13);
+  --ui-border-hi: rgba(59, 130, 246, 0.4);
+  --ui-text: #eef2f8;
+  --ui-text-2: #b8c4d6;
+  --ui-muted: #7a89a3;
+  --ui-accent: #3b82f6;
+  --ui-accent-fg: #ffffff;
+  --ui-accent-soft: rgba(59, 130, 246, 0.16);
+  --ui-term-bg: #070a11;
+  --ui-term-fg: #e2e8f0;
+  --ui-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+[data-theme="cobalt"][data-resolved-mode="light"] {
+  --ui-bg: #f3f6fb;
+  --ui-sidebar: #eaf0f8;
+  --ui-surface: #ffffff;
+  --ui-surface-2: #f7f9fd;
+  --ui-hover: #e5edf8;
+  --ui-border: rgba(15, 23, 42, 0.1);
+  --ui-border-hi: rgba(37, 99, 235, 0.35);
+  --ui-text: #0f172a;
+  --ui-text-2: #334155;
+  --ui-muted: #64748b;
+  --ui-accent: #2563eb;
+  --ui-accent-fg: #ffffff;
+  --ui-accent-soft: rgba(37, 99, 235, 0.11);
+  --ui-term-bg: #0f172a;
+  --ui-term-fg: #e2e8f0;
+  --ui-shadow: 0 10px 26px rgba(15, 23, 42, 0.08);
+}
+
+/* 3. Emerald Aurora (翡翠极光) */
+[data-theme="emerald"][data-resolved-mode="dark"] {
+  --ui-bg: #07100e;
+  --ui-sidebar: #0b1714;
+  --ui-surface: #10201c;
+  --ui-surface-2: #162a25;
+  --ui-hover: #1c352e;
+  --ui-border: rgba(167, 243, 208, 0.11);
+  --ui-border-hi: rgba(16, 185, 129, 0.4);
+  --ui-text: #ecfdf5;
+  --ui-text-2: #a7c4bc;
+  --ui-muted: #6c8f86;
+  --ui-accent: #10b981;
+  --ui-accent-fg: #032016;
+  --ui-accent-soft: rgba(16, 185, 129, 0.16);
+  --ui-term-bg: #050c0a;
+  --ui-term-fg: #d1fae5;
+  --ui-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+[data-theme="emerald"][data-resolved-mode="light"] {
+  --ui-bg: #f2f8f6;
+  --ui-sidebar: #e7f2ee;
+  --ui-surface: #ffffff;
+  --ui-surface-2: #f6fbf9;
+  --ui-hover: #e1efe9;
+  --ui-border: rgba(6, 78, 59, 0.11);
+  --ui-border-hi: rgba(5, 150, 105, 0.35);
+  --ui-text: #06281e;
+  --ui-text-2: #284b40;
+  --ui-muted: #5c7d72;
+  --ui-accent: #059669;
+  --ui-accent-fg: #ffffff;
+  --ui-accent-soft: rgba(5, 150, 105, 0.12);
+  --ui-term-bg: #0f241d;
+  --ui-term-fg: #ecfdf5;
+  --ui-shadow: 0 10px 26px rgba(6, 78, 59, 0.08);
+}
+
+/* 4. Violet Nebula (星云紫灰) */
+[data-theme="violet"][data-resolved-mode="dark"] {
+  --ui-bg: #090811;
+  --ui-sidebar: #0f0e1c;
+  --ui-surface: #151427;
+  --ui-surface-2: #1c1b33;
+  --ui-hover: #242240;
+  --ui-border: rgba(199, 210, 254, 0.11);
+  --ui-border-hi: rgba(129, 140, 248, 0.42);
+  --ui-text: #eef0ff;
+  --ui-text-2: #b8bce0;
+  --ui-muted: #787da8;
+  --ui-accent: #818cf8;
+  --ui-accent-fg: #0b0a1a;
+  --ui-accent-soft: rgba(129, 140, 248, 0.18);
+  --ui-term-bg: #07070e;
+  --ui-term-fg: #e0e7ff;
+  --ui-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+[data-theme="violet"][data-resolved-mode="light"] {
+  --ui-bg: #f5f4fb;
+  --ui-sidebar: #eceaf7;
+  --ui-surface: #ffffff;
+  --ui-surface-2: #f8f7fd;
+  --ui-hover: #e6e3f5;
+  --ui-border: rgba(49, 46, 129, 0.1);
+  --ui-border-hi: rgba(99, 102, 241, 0.35);
+  --ui-text: #1e1b4b;
+  --ui-text-2: #4338ca;
+  --ui-muted: #6b6896;
+  --ui-accent: #6366f1;
+  --ui-accent-fg: #ffffff;
+  --ui-accent-soft: rgba(99, 102, 241, 0.12);
+  --ui-term-bg: #16152b;
+  --ui-term-fg: #eef2ff;
+  --ui-shadow: 0 10px 26px rgba(49, 46, 129, 0.08);
+}
+
+/* 5. Pure Monochrome (纯粹黑白) */
+[data-theme="mono"][data-resolved-mode="dark"] {
+  --ui-bg: #000000;
+  --ui-sidebar: #0a0a0a;
+  --ui-surface: #111111;
+  --ui-surface-2: #191919;
+  --ui-hover: #222222;
+  --ui-border: rgba(255, 255, 255, 0.12);
+  --ui-border-hi: rgba(255, 255, 255, 0.35);
+  --ui-text: #fafafa;
+  --ui-text-2: #bbbbbb;
+  --ui-muted: #777777;
+  --ui-accent: #ffffff;
+  --ui-accent-fg: #000000;
+  --ui-accent-soft: rgba(255, 255, 255, 0.14);
+  --ui-term-bg: #050505;
+  --ui-term-fg: #fafafa;
+  --ui-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+}
+[data-theme="mono"][data-resolved-mode="light"] {
+  --ui-bg: #fafafa;
+  --ui-sidebar: #f2f2f2;
+  --ui-surface: #ffffff;
+  --ui-surface-2: #f7f7f7;
+  --ui-hover: #eaeaea;
+  --ui-border: rgba(0, 0, 0, 0.1);
+  --ui-border-hi: rgba(0, 0, 0, 0.3);
+  --ui-text: #0a0a0a;
+  --ui-text-2: #404040;
+  --ui-muted: #737373;
+  --ui-accent: #111111;
+  --ui-accent-fg: #ffffff;
+  --ui-accent-soft: rgba(0, 0, 0, 0.08);
+  --ui-term-bg: #111111;
+  --ui-term-fg: #fafafa;
+  --ui-shadow: 0 10px 26px rgba(0, 0, 0, 0.07);
+}

@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Linux amd64/arm64 & Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Run quick unit verification
+        run: go vet ./... && go test -count=1 ./...
+
+      - name: Build static binaries & checksums
+        run: |
+          make build-all VERSION="${{ steps.ver.outputs.version }}"
+          ls -lh dist/
+          cat dist/checksums.sha256
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/omnipulse-linux-amd64 \
+              dist/omnipulse-linux-arm64 \
+              dist/checksums.sha256 \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/omnipulse-linux-amd64 \
+              dist/omnipulse-linux-arm64 \
+              dist/checksums.sha256 \
+              --title "OmniPulse ${TAG}" \
+              --generate-notes
+          fi

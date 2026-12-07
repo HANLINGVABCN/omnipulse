@@ -1,0 +1,1422 @@
+package drive
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/HANLINGVABCN/omnipulse/internal/security"
+)
+
+// AllowPrivateEndpointsForTest allows loopback/private endpoints exclusively inside unit tests.
+var AllowPrivateEndpointsForTest bool
+
+// CloudMountConfig stores connection settings for an external cloud or WebDAV mount.
+type CloudMountConfig struct {
+	// Common / WebDAV
+	URL      string `json:"url,omitempty"`
+	Username string `json:"username,omitempty"`
+	Password string `json:"password,omitempty"`
+	RootPath string `json:"root_path,omitempty"`
+
+	// OAuth2 (Google Drive / Microsoft OneDrive)
+	ClientID      string `json:"client_id,omitempty"`
+	ClientSecret  string `json:"client_secret,omitempty"`
+	RefreshToken  string `json:"refresh_token,omitempty"`
+	AccessToken   string `json:"access_token,omitempty"`
+	Tenant        string `json:"tenant,omitempty"`         // OneDrive tenant, default "common"
+	RootFolderID  string `json:"root_folder_id,omitempty"` // Google Drive root folder ID, default "root"
+
+	// S3 / R2 / MinIO / OSS
+	Endpoint  string `json:"endpoint,omitempty"`
+	Region    string `json:"region,omitempty"`
+	Bucket    string `json:"bucket,omitempty"`
+	AccessKey string `json:"access_key,omitempty"`
+	SecretKey string `json:"secret_key,omitempty"`
+	PathStyle bool   `json:"path_style,omitempty"`
+}
+
+// Redacted returns a UI-safe copy with secret fields cleared and boolean flags indicating whether set.
+func (c CloudMountConfig) Redacted() map[string]any {
+	return map[string]any{
+		"url":               c.URL,
+		"username":          c.Username,
+		"has_password":      c.Password != "",
+		"root_path":         c.RootPath,
+		"client_id":         c.ClientID,
+		"has_client_secret": c.ClientSecret != "",
+		"has_refresh_token": c.RefreshToken != "",
+		"has_access_token":  c.AccessToken != "",
+		"tenant":            c.Tenant,
+		"root_folder_id":    c.RootFolderID,
+		"endpoint":          c.Endpoint,
+		"region":            c.Region,
+		"bucket":            c.Bucket,
+		"access_key":        c.AccessKey,
+		"has_secret_key":    c.SecretKey != "",
+		"path_style":        c.PathStyle,
+	}
+}
+
+// MergeSecrets keeps existing secrets when incoming update leaves them empty.
+func (c CloudMountConfig) MergeSecrets(prev CloudMountConfig) CloudMountConfig {
+	if c.Password == "" {
+		c.Password = prev.Password
+	}
+	if c.ClientSecret == "" {
+		c.ClientSecret = prev.ClientSecret
+	}
+	if c.RefreshToken == "" {
+		c.RefreshToken = prev.RefreshToken
+	}
+	if c.AccessToken == "" {
+		c.AccessToken = prev.AccessToken
+	}
+	if c.SecretKey == "" {
+		c.SecretKey = prev.SecretKey
+	}
+	return c
+}
+
+type CloudEntry struct {
+	Name    string    `json:"name"`
+	Path    string    `json:"path"`
+	IsDir   bool      `json:"is_dir"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mod_time"`
+	Mime    string    `json:"mime,omitempty"`
+}
+
+type CloudQuota struct {
+	Used  uint64 `json:"used"`
+	Total uint64 `json:"total"`
+}
+
+type CloudProvider interface {
+	List(ctx context.Context, relPath string) ([]CloudEntry, error)
+	Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error)
+	Upload(ctx context.Context, relPath string, body io.Reader, size int64) error
+	Mkdir(ctx context.Context, relPath string) error
+	Delete(ctx context.Context, relPath string) error
+	Rename(ctx context.Context, oldRel, newRel string) error
+	Quota(ctx context.Context) (CloudQuota, error)
+}
+
+func NewCloudProvider(kind string, cfg CloudMountConfig) (CloudProvider, error) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "webdav":
+		return newExternalWebDAV(cfg)
+	case "gdrive":
+		return newGoogleDriveProvider(cfg)
+	case "onedrive":
+		return newOneDriveProvider(cfg)
+	case "s3":
+		return newS3Provider(cfg)
+	default:
+		return nil, fmt.Errorf("unsupported cloud provider: %s", kind)
+	}
+}
+
+func cleanRelPath(p string) string {
+	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+	p = path.Clean("/" + p)
+	return strings.TrimPrefix(p, "/")
+}
+
+func encodePathSegments(rel string) string {
+	if rel == "" {
+		return ""
+	}
+	parts := strings.Split(rel, "/")
+	for i, seg := range parts {
+		parts[i] = url.PathEscape(seg)
+	}
+	return strings.Join(parts, "/")
+}
+
+func sortCloudEntries(entries []CloudEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+}
+
+// ==================== 1. External WebDAV Provider ====================
+
+type externalWebDAVProvider struct {
+	baseURL string
+	user    string
+	pass    string
+	client  *http.Client
+}
+
+func newExternalWebDAV(cfg CloudMountConfig) (*externalWebDAVProvider, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
+	if base == "" {
+		return nil, errors.New("WebDAV 地址不能为空")
+	}
+	if _, err := security.ValidateExternalURL(base, AllowPrivateEndpointsForTest); err != nil {
+		return nil, fmt.Errorf("WebDAV 地址不合法或指向受限内网地址: %w", err)
+	}
+	if rp := cleanRelPath(cfg.RootPath); rp != "" {
+		base = base + "/" + encodePathSegments(rp)
+	}
+	return &externalWebDAVProvider{
+		baseURL: base,
+		user:    cfg.Username,
+		pass:    cfg.Password,
+		client:  security.NewSafeHTTPClient(45*time.Second, AllowPrivateEndpointsForTest),
+	}, nil
+}
+
+func (p *externalWebDAVProvider) targetURL(rel string, trailingSlash bool) string {
+	clean := cleanRelPath(rel)
+	u := p.baseURL
+	if clean != "" {
+		u += "/" + encodePathSegments(clean)
+	}
+	if trailingSlash && !strings.HasSuffix(u, "/") {
+		u += "/"
+	}
+	return u
+}
+
+func (p *externalWebDAVProvider) do(ctx context.Context, method, rawURL string, hdr map[string]string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, body)
+	if err != nil {
+		return nil, err
+	}
+	if p.user != "" || p.pass != "" {
+		req.SetBasicAuth(p.user, p.pass)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	return p.client.Do(req)
+}
+
+type davMultiStatus struct {
+	Responses []davResponse `xml:"response"`
+}
+
+type davResponse struct {
+	Href     string        `xml:"href"`
+	PropStat []davPropStat `xml:"propstat"`
+}
+
+type davPropStat struct {
+	Prop   davProp `xml:"prop"`
+	Status string  `xml:"status"`
+}
+
+type davProp struct {
+	DisplayName   string          `xml:"displayname"`
+	ContentLength string          `xml:"getcontentlength"`
+	ContentType   string          `xml:"getcontenttype"`
+	LastModified  string          `xml:"getlastmodified"`
+	ResourceType  davResourceType `xml:"resourcetype"`
+	QuotaUsed     string          `xml:"quota-used-bytes"`
+	QuotaAvail    string          `xml:"quota-available-bytes"`
+}
+
+type davResourceType struct {
+	Collection *struct{} `xml:"collection"`
+}
+
+func (p *externalWebDAVProvider) List(ctx context.Context, relPath string) ([]CloudEntry, error) {
+	cleanDir := cleanRelPath(relPath)
+	propBody := `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:getcontentlength/><d:getcontenttype/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>`
+	resp, err := p.do(ctx, "PROPFIND", p.targetURL(cleanDir, true), map[string]string{
+		"Depth":        "1",
+		"Content-Type": "application/xml; charset=utf-8",
+	}, strings.NewReader(propBody))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("WebDAV PROPFIND failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var ms davMultiStatus
+	if err := xml.NewDecoder(resp.Body).Decode(&ms); err != nil {
+		return nil, fmt.Errorf("parse WebDAV XML: %w", err)
+	}
+
+	reqParsed, _ := url.Parse(p.targetURL(cleanDir, true))
+	reqBasePath := strings.TrimRight(reqParsed.Path, "/")
+	out := make([]CloudEntry, 0, len(ms.Responses))
+	for _, r := range ms.Responses {
+		hp := r.Href
+		if u, uErr := url.Parse(hp); uErr == nil {
+			hp = u.Path
+		}
+		if dec, uErr := url.PathUnescape(hp); uErr == nil {
+			hp = dec
+		}
+		norm := strings.TrimRight(hp, "/")
+		if norm == reqBasePath || norm == "" {
+			continue
+		}
+		name := path.Base(norm)
+		if name == "" || name == "." || name == "/" {
+			continue
+		}
+		var pr davProp
+		for _, ps := range r.PropStat {
+			if strings.Contains(ps.Status, "200") || pr.LastModified == "" {
+				pr = ps.Prop
+				if strings.Contains(ps.Status, "200") {
+					break
+				}
+			}
+		}
+		isDir := pr.ResourceType.Collection != nil || strings.HasSuffix(r.Href, "/")
+		sz, _ := strconv.ParseInt(strings.TrimSpace(pr.ContentLength), 10, 64)
+		var mod time.Time
+		if pr.LastModified != "" {
+			if t, tErr := http.ParseTime(pr.LastModified); tErr == nil {
+				mod = t
+			}
+		}
+		entryPath := name
+		if cleanDir != "" {
+			entryPath = cleanDir + "/" + name
+		}
+		out = append(out, CloudEntry{
+			Name: name, Path: entryPath, IsDir: isDir, Size: sz, ModTime: mod, Mime: pr.ContentType,
+		})
+	}
+	sortCloudEntries(out)
+	return out, nil
+}
+
+func (p *externalWebDAVProvider) Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error) {
+	resp, err := p.do(ctx, http.MethodGet, p.targetURL(relPath, false), nil, nil)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		return nil, "", 0, fmt.Errorf("WebDAV GET failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
+}
+
+func (p *externalWebDAVProvider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
+	resp, err := p.do(ctx, http.MethodPut, p.targetURL(relPath, false), nil, body)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("WebDAV PUT failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}
+
+func (p *externalWebDAVProvider) Mkdir(ctx context.Context, relPath string) error {
+	resp, err := p.do(ctx, "MKCOL", p.targetURL(relPath, true), nil, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusMethodNotAllowed {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("WebDAV MKCOL failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}
+
+func (p *externalWebDAVProvider) Delete(ctx context.Context, relPath string) error {
+	resp, err := p.do(ctx, http.MethodDelete, p.targetURL(relPath, false), nil, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("WebDAV DELETE failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}
+
+func (p *externalWebDAVProvider) Rename(ctx context.Context, oldRel, newRel string) error {
+	resp, err := p.do(ctx, "MOVE", p.targetURL(oldRel, false), map[string]string{
+		"Destination": p.targetURL(newRel, false),
+		"Overwrite":   "T",
+	}, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("WebDAV MOVE failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return nil
+}
+
+func (p *externalWebDAVProvider) Quota(ctx context.Context) (CloudQuota, error) {
+	propBody := `<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:quota-used-bytes/><d:quota-available-bytes/></d:prop></d:propfind>`
+	resp, err := p.do(ctx, "PROPFIND", p.targetURL("", true), map[string]string{
+		"Depth":        "0",
+		"Content-Type": "application/xml; charset=utf-8",
+	}, strings.NewReader(propBody))
+	if err != nil {
+		return CloudQuota{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return CloudQuota{}, fmt.Errorf("WebDAV connect failed (HTTP %d)", resp.StatusCode)
+	}
+	var ms davMultiStatus
+	_ = xml.NewDecoder(resp.Body).Decode(&ms)
+	var q CloudQuota
+	for _, r := range ms.Responses {
+		for _, ps := range r.PropStat {
+			u, _ := strconv.ParseUint(strings.TrimSpace(ps.Prop.QuotaUsed), 10, 64)
+			a, _ := strconv.ParseUint(strings.TrimSpace(ps.Prop.QuotaAvail), 10, 64)
+			if u > 0 || a > 0 {
+				q.Used = u
+				q.Total = u + a
+				return q, nil
+			}
+		}
+	}
+	return q, nil
+}
+
+// ==================== 2. Google Drive Provider (API v3) ====================
+
+type googleDriveProvider struct {
+	cfg    CloudMountConfig
+	client *http.Client
+}
+
+func newGoogleDriveProvider(cfg CloudMountConfig) (*googleDriveProvider, error) {
+	if cfg.AccessToken == "" && (cfg.RefreshToken == "" || cfg.ClientID == "" || cfg.ClientSecret == "") {
+		return nil, errors.New("Google Drive 需要填写 Access Token，或完整填写 Client ID + Client Secret + Refresh Token")
+	}
+	if strings.TrimSpace(cfg.RootFolderID) == "" {
+		cfg.RootFolderID = "root"
+	}
+	return &googleDriveProvider{cfg: cfg, client: &http.Client{Timeout: 45 * time.Second}}, nil
+}
+
+func (g *googleDriveProvider) token(ctx context.Context) (string, error) {
+	if g.cfg.RefreshToken != "" && g.cfg.ClientID != "" && g.cfg.ClientSecret != "" {
+		form := url.Values{
+			"client_id":     {g.cfg.ClientID},
+			"client_secret": {g.cfg.ClientSecret},
+			"refresh_token": {g.cfg.RefreshToken},
+			"grant_type":    {"refresh_token"},
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := g.client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out struct {
+			AccessToken string `json:"access_token"`
+			Error       string `json:"error_description"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode >= 300 || out.AccessToken == "" {
+			return "", fmt.Errorf("Google OAuth2 refresh failed (%d): %s", resp.StatusCode, out.Error)
+		}
+		return out.AccessToken, nil
+	}
+	return g.cfg.AccessToken, nil
+}
+
+func (g *googleDriveProvider) resolveItem(ctx context.Context, tok, relPath string) (string, bool, error) {
+	clean := cleanRelPath(relPath)
+	curID := g.cfg.RootFolderID
+	if clean == "" {
+		return curID, true, nil
+	}
+	parts := strings.Split(clean, "/")
+	for i, seg := range parts {
+		escaped := strings.ReplaceAll(seg, "'", "\\'")
+		q := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", curID, escaped)
+		u := "https://www.googleapis.com/drive/v3/files?fields=files(id,name,mimeType)&pageSize=5&q=" + url.QueryEscape(q)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := g.client.Do(req)
+		if err != nil {
+			return "", false, err
+		}
+		var res struct {
+			Files []struct {
+				ID       string `json:"id"`
+				MimeType string `json:"mimeType"`
+			} `json:"files"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&res)
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 300 || len(res.Files) == 0 {
+			return "", false, fmt.Errorf("路径不存在: %s", relPath)
+		}
+		curID = res.Files[0].ID
+		isDir := res.Files[0].MimeType == "application/vnd.google-apps.folder"
+		if i == len(parts)-1 {
+			return curID, isDir, nil
+		}
+	}
+	return curID, true, nil
+}
+
+func (g *googleDriveProvider) List(ctx context.Context, relPath string) ([]CloudEntry, error) {
+	tok, err := g.token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dirID, _, err := g.resolveItem(ctx, tok, relPath)
+	if err != nil {
+		return nil, err
+	}
+	q := fmt.Sprintf("'%s' in parents and trashed = false", dirID)
+	u := "https://www.googleapis.com/drive/v3/files?fields=files(id,name,mimeType,size,modifiedTime)&pageSize=200&q=" + url.QueryEscape(q)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("Google Drive list failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var res struct {
+		Files []struct {
+			ID           string `json:"id"`
+			Name         string `json:"name"`
+			MimeType     string `json:"mimeType"`
+			Size         string `json:"size"`
+			ModifiedTime string `json:"modifiedTime"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return nil, err
+	}
+	cleanDir := cleanRelPath(relPath)
+	out := make([]CloudEntry, 0, len(res.Files))
+	for _, f := range res.Files {
+		sz, _ := strconv.ParseInt(f.Size, 10, 64)
+		mod, _ := time.Parse(time.RFC3339, f.ModifiedTime)
+		ep := f.Name
+		if cleanDir != "" {
+			ep = cleanDir + "/" + f.Name
+		}
+		out = append(out, CloudEntry{
+			Name: f.Name, Path: ep, IsDir: f.MimeType == "application/vnd.google-apps.folder", Size: sz, ModTime: mod, Mime: f.MimeType,
+		})
+	}
+	sortCloudEntries(out)
+	return out, nil
+}
+
+func (g *googleDriveProvider) Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error) {
+	tok, err := g.token(ctx)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	id, _, err := g.resolveItem(ctx, tok, relPath)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(id)+"?alt=media", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		return nil, "", 0, fmt.Errorf("Google Drive download failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
+}
+
+func (g *googleDriveProvider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
+	tok, err := g.token(ctx)
+	if err != nil {
+		return err
+	}
+	clean := cleanRelPath(relPath)
+	parentRel := path.Dir(clean)
+	if parentRel == "." {
+		parentRel = ""
+	}
+	name := path.Base(clean)
+	parentID, _, err := g.resolveItem(ctx, tok, parentRel)
+	if err != nil {
+		return err
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, 40<<20))
+	if err != nil {
+		return err
+	}
+	// If file already exists, update content; else create multipart metadata+media
+	if existingID, isDir, rErr := g.resolveItem(ctx, tok, clean); rErr == nil && !isDir {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+url.PathEscape(existingID)+"?uploadType=media", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		resp, err := g.client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode >= 300 {
+			er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			return fmt.Errorf("Google Drive update failed (%d): %s", resp.StatusCode, string(er))
+		}
+		return nil
+	}
+	boundary := "omnipulse_gd_boundary"
+	metaBytes, _ := json.Marshal(map[string]any{"name": name, "parents": []string{parentID}})
+	var mb bytes.Buffer
+	fmt.Fprintf(&mb, "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n--%s\r\nContent-Type: application/octet-stream\r\n\r\n", boundary, metaBytes, boundary)
+	mb.Write(raw)
+	fmt.Fprintf(&mb, "\r\n--%s--", boundary)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", &mb)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "multipart/related; boundary="+boundary)
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("Google Drive upload failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (g *googleDriveProvider) Mkdir(ctx context.Context, relPath string) error {
+	tok, err := g.token(ctx)
+	if err != nil {
+		return err
+	}
+	clean := cleanRelPath(relPath)
+	parentRel := path.Dir(clean)
+	if parentRel == "." {
+		parentRel = ""
+	}
+	parentID, _, err := g.resolveItem(ctx, tok, parentRel)
+	if err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"name":     path.Base(clean),
+		"mimeType": "application/vnd.google-apps.folder",
+		"parents":  []string{parentID},
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/drive/v3/files", bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("Google Drive mkdir failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (g *googleDriveProvider) Delete(ctx context.Context, relPath string) error {
+	tok, err := g.token(ctx)
+	if err != nil {
+		return err
+	}
+	id, _, err := g.resolveItem(ctx, tok, relPath)
+	if err != nil {
+		return err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(id), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("Google Drive delete failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (g *googleDriveProvider) Rename(ctx context.Context, oldRel, newRel string) error {
+	tok, err := g.token(ctx)
+	if err != nil {
+		return err
+	}
+	id, _, err := g.resolveItem(ctx, tok, oldRel)
+	if err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]string{"name": path.Base(cleanRelPath(newRel))})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(id), bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("Google Drive rename failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (g *googleDriveProvider) Quota(ctx context.Context) (CloudQuota, error) {
+	tok, err := g.token(ctx)
+	if err != nil {
+		return CloudQuota{}, err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/about?fields=storageQuota", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return CloudQuota{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return CloudQuota{}, fmt.Errorf("Google Drive quota failed (%d): %s", resp.StatusCode, string(er))
+	}
+	var out struct {
+		StorageQuota struct {
+			Usage string `json:"usage"`
+			Limit string `json:"limit"`
+		} `json:"storageQuota"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	u, _ := strconv.ParseUint(out.StorageQuota.Usage, 10, 64)
+	t, _ := strconv.ParseUint(out.StorageQuota.Limit, 10, 64)
+	return CloudQuota{Used: u, Total: t}, nil
+}
+
+// ==================== 3. Microsoft OneDrive Provider (Graph v1.0) ====================
+
+type oneDriveProvider struct {
+	cfg    CloudMountConfig
+	client *http.Client
+}
+
+func newOneDriveProvider(cfg CloudMountConfig) (*oneDriveProvider, error) {
+	if cfg.AccessToken == "" && (cfg.RefreshToken == "" || cfg.ClientID == "") {
+		return nil, errors.New("Microsoft OneDrive 需要填写 Access Token，或填写 Client ID + Refresh Token（机密应用还需 Client Secret）")
+	}
+	tenant := strings.TrimSpace(cfg.Tenant)
+	if tenant == "" {
+		tenant = "common"
+	}
+	if strings.ContainsAny(tenant, "/\\?# \t\r\n") || len(tenant) > 128 {
+		return nil, errors.New("OneDrive Tenant 参数不合法")
+	}
+	cfg.Tenant = tenant
+	return &oneDriveProvider{cfg: cfg, client: &http.Client{Timeout: 45 * time.Second}}, nil
+}
+
+func (o *oneDriveProvider) token(ctx context.Context) (string, error) {
+	if o.cfg.RefreshToken != "" && o.cfg.ClientID != "" {
+		form := url.Values{
+			"client_id":     {o.cfg.ClientID},
+			"refresh_token": {o.cfg.RefreshToken},
+			"grant_type":    {"refresh_token"},
+			"scope":         {"Files.ReadWrite offline_access"},
+		}
+		if o.cfg.ClientSecret != "" {
+			form.Set("client_secret", o.cfg.ClientSecret)
+		}
+		u := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", url.PathEscape(o.cfg.Tenant))
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := o.client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out struct {
+			AccessToken string `json:"access_token"`
+			Error       string `json:"error_description"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if resp.StatusCode >= 300 || out.AccessToken == "" {
+			return "", fmt.Errorf("OneDrive OAuth2 refresh failed (%d): %s", resp.StatusCode, out.Error)
+		}
+		return out.AccessToken, nil
+	}
+	return o.cfg.AccessToken, nil
+}
+
+func (o *oneDriveProvider) fullPath(rel string) string {
+	root := cleanRelPath(o.cfg.RootPath)
+	c := cleanRelPath(rel)
+	if root == "" {
+		return c
+	}
+	if c == "" {
+		return root
+	}
+	return root + "/" + c
+}
+
+func (o *oneDriveProvider) itemURL(rel, suffix string) string {
+	fp := o.fullPath(rel)
+	if fp == "" {
+		return "https://graph.microsoft.com/v1.0/me/drive/root" + suffix
+	}
+	return "https://graph.microsoft.com/v1.0/me/drive/root:/" + encodePathSegments(fp) + ":" + suffix
+}
+
+func (o *oneDriveProvider) List(ctx context.Context, relPath string) ([]CloudEntry, error) {
+	tok, err := o.token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, o.itemURL(relPath, "/children?$top=200"), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("OneDrive list failed (%d): %s", resp.StatusCode, string(er))
+	}
+	var res struct {
+		Value []struct {
+			Name                 string    `json:"name"`
+			Size                 int64     `json:"size"`
+			LastModifiedDateTime time.Time `json:"lastModifiedDateTime"`
+			Folder               *struct{} `json:"folder"`
+			File                 *struct {
+				MimeType string `json:"mimeType"`
+			} `json:"file"`
+		} `json:"value"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return nil, err
+	}
+	cleanDir := cleanRelPath(relPath)
+	out := make([]CloudEntry, 0, len(res.Value))
+	for _, it := range res.Value {
+		ep := it.Name
+		if cleanDir != "" {
+			ep = cleanDir + "/" + it.Name
+		}
+		m := ""
+		if it.File != nil {
+			m = it.File.MimeType
+		}
+		out = append(out, CloudEntry{
+			Name: it.Name, Path: ep, IsDir: it.Folder != nil, Size: it.Size, ModTime: it.LastModifiedDateTime, Mime: m,
+		})
+	}
+	sortCloudEntries(out)
+	return out, nil
+}
+
+func (o *oneDriveProvider) Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error) {
+	tok, err := o.token(ctx)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, o.itemURL(relPath, "/content"), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		return nil, "", 0, fmt.Errorf("OneDrive download failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
+}
+
+func (o *oneDriveProvider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
+	tok, err := o.token(ctx)
+	if err != nil {
+		return err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, o.itemURL(relPath, "/content"), body)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("OneDrive upload failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (o *oneDriveProvider) Mkdir(ctx context.Context, relPath string) error {
+	tok, err := o.token(ctx)
+	if err != nil {
+		return err
+	}
+	clean := cleanRelPath(relPath)
+	parentRel := path.Dir(clean)
+	if parentRel == "." {
+		parentRel = ""
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"name":                              path.Base(clean),
+		"folder":                            map[string]any{},
+		"@microsoft.graph.conflictBehavior": "fail",
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, o.itemURL(parentRel, "/children"), bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusConflict {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("OneDrive mkdir failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (o *oneDriveProvider) Delete(ctx context.Context, relPath string) error {
+	tok, err := o.token(ctx)
+	if err != nil {
+		return err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, o.itemURL(relPath, ""), nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("OneDrive delete failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (o *oneDriveProvider) Rename(ctx context.Context, oldRel, newRel string) error {
+	tok, err := o.token(ctx)
+	if err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]string{"name": path.Base(cleanRelPath(newRel))})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, o.itemURL(oldRel, ""), bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("OneDrive rename failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (o *oneDriveProvider) Quota(ctx context.Context) (CloudQuota, error) {
+	tok, err := o.token(ctx)
+	if err != nil {
+		return CloudQuota{}, err
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://graph.microsoft.com/v1.0/me/drive", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := o.client.Do(req)
+	if err != nil {
+		return CloudQuota{}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return CloudQuota{}, fmt.Errorf("OneDrive quota failed (%d): %s", resp.StatusCode, string(er))
+	}
+	var out struct {
+		Quota struct {
+			Used  uint64 `json:"used"`
+			Total uint64 `json:"total"`
+		} `json:"quota"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return CloudQuota{Used: out.Quota.Used, Total: out.Quota.Total}, nil
+}
+
+// ==================== 4. S3 / Cloudflare R2 / MinIO Provider (AWS SigV4) ====================
+
+type s3Provider struct {
+	cfg    CloudMountConfig
+	client *http.Client
+}
+
+func newS3Provider(cfg CloudMountConfig) (*s3Provider, error) {
+	if strings.TrimSpace(cfg.Endpoint) == "" || strings.TrimSpace(cfg.Bucket) == "" || cfg.AccessKey == "" || cfg.SecretKey == "" {
+		return nil, errors.New("S3/R2 存储需要填写 Endpoint、Bucket、Access Key 与 Secret Key")
+	}
+	ep := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+	if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
+		ep = "https://" + ep
+	}
+	if _, err := security.ValidateExternalURL(ep, AllowPrivateEndpointsForTest); err != nil {
+		return nil, fmt.Errorf("S3 Endpoint 地址不合法或指向受限内网地址: %w", err)
+	}
+	if strings.TrimSpace(cfg.Region) == "" {
+		cfg.Region = "auto"
+	}
+	return &s3Provider{cfg: cfg, client: security.NewSafeHTTPClient(45*time.Second, AllowPrivateEndpointsForTest)}, nil
+}
+
+func (s *s3Provider) objectKey(rel string) string {
+	root := cleanRelPath(s.cfg.RootPath)
+	c := cleanRelPath(rel)
+	if root == "" {
+		return c
+	}
+	if c == "" {
+		return root
+	}
+	return root + "/" + c
+}
+
+func hmacSHA256(key []byte, data string) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(data))
+	return h.Sum(nil)
+}
+
+func (s *s3Provider) signAndDo(ctx context.Context, method, objKey string, query url.Values, body []byte, extra map[string]string) (*http.Response, error) {
+	ep := strings.TrimRight(strings.TrimSpace(s.cfg.Endpoint), "/")
+	if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
+		ep = "https://" + ep
+	}
+	u, err := url.Parse(ep)
+	if err != nil {
+		return nil, err
+	}
+	canonPath := "/" + url.PathEscape(s.cfg.Bucket)
+	if objKey != "" {
+		canonPath += "/" + encodePathSegments(objKey)
+	}
+	if !s.cfg.PathStyle && !strings.Contains(u.Host, s.cfg.Bucket+".") {
+		// Path-style is universal for R2/MinIO/custom endpoints; keep path-style default when host has no bucket prefix
+	}
+	u.Path = canonPath
+	if len(query) > 0 {
+		u.RawQuery = query.Encode()
+	}
+
+	now := time.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	payloadSum := sha256.Sum256(body)
+	payloadHash := hex.EncodeToString(payloadSum[:])
+
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Host", u.Host)
+	req.Header.Set("X-Amz-Date", amzDate)
+	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+
+	canonHeaders := fmt.Sprintf("host:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n", u.Host, payloadHash, amzDate)
+	signedHeaders := "host;x-amz-content-sha256;x-amz-date"
+	canonReq := strings.Join([]string{method, u.EscapedPath(), u.RawQuery, canonHeaders, signedHeaders, payloadHash}, "\n")
+	crSum := sha256.Sum256([]byte(canonReq))
+	scope := fmt.Sprintf("%s/%s/s3/aws4_request", dateStamp, s.cfg.Region)
+	strToSign := strings.Join([]string{"AWS4-HMAC-SHA256", amzDate, scope, hex.EncodeToString(crSum[:])}, "\n")
+
+	kDate := hmacSHA256([]byte("AWS4"+s.cfg.SecretKey), dateStamp)
+	kRegion := hmacSHA256(kDate, s.cfg.Region)
+	kService := hmacSHA256(kRegion, "s3")
+	kSigning := hmacSHA256(kService, "aws4_request")
+	sig := hex.EncodeToString(hmacSHA256(kSigning, strToSign))
+
+	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s", s.cfg.AccessKey, scope, signedHeaders, sig))
+	return s.client.Do(req)
+}
+
+func (s *s3Provider) List(ctx context.Context, relPath string) ([]CloudEntry, error) {
+	prefix := s.objectKey(relPath)
+	if prefix != "" && !strings.HasSuffix(prefix, "/") {
+		prefix += "/"
+	}
+	q := url.Values{"list-type": {"2"}, "delimiter": {"/"}, "max-keys": {"500"}}
+	if prefix != "" {
+		q.Set("prefix", prefix)
+	}
+	resp, err := s.signAndDo(ctx, http.MethodGet, "", q, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("S3 list failed (%d): %s", resp.StatusCode, string(er))
+	}
+	var res struct {
+		CommonPrefixes []struct {
+			Prefix string `xml:"Prefix"`
+		} `xml:"CommonPrefixes"`
+		Contents []struct {
+			Key          string    `xml:"Key"`
+			Size         int64     `xml:"Size"`
+			LastModified time.Time `xml:"LastModified"`
+		} `xml:"Contents"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return nil, err
+	}
+	cleanDir := cleanRelPath(relPath)
+	out := make([]CloudEntry, 0, len(res.CommonPrefixes)+len(res.Contents))
+	for _, cp := range res.CommonPrefixes {
+		sub := strings.TrimSuffix(strings.TrimPrefix(cp.Prefix, prefix), "/")
+		if sub == "" {
+			continue
+		}
+		ep := sub
+		if cleanDir != "" {
+			ep = cleanDir + "/" + sub
+		}
+		out = append(out, CloudEntry{Name: sub, Path: ep, IsDir: true})
+	}
+	for _, obj := range res.Contents {
+		sub := strings.TrimPrefix(obj.Key, prefix)
+		if sub == "" || strings.HasSuffix(sub, "/") {
+			continue
+		}
+		ep := sub
+		if cleanDir != "" {
+			ep = cleanDir + "/" + sub
+		}
+		out = append(out, CloudEntry{Name: sub, Path: ep, IsDir: false, Size: obj.Size, ModTime: obj.LastModified})
+	}
+	sortCloudEntries(out)
+	return out, nil
+}
+
+func (s *s3Provider) Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error) {
+	resp, err := s.signAndDo(ctx, http.MethodGet, s.objectKey(relPath), nil, nil, nil)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		return nil, "", 0, fmt.Errorf("S3 get failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
+}
+
+func (s *s3Provider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
+	raw, err := io.ReadAll(io.LimitReader(body, 40<<20))
+	if err != nil {
+		return err
+	}
+	resp, err := s.signAndDo(ctx, http.MethodPut, s.objectKey(relPath), nil, raw, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("S3 put failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (s *s3Provider) Mkdir(ctx context.Context, relPath string) error {
+	key := strings.TrimSuffix(s.objectKey(relPath), "/") + "/"
+	resp, err := s.signAndDo(ctx, http.MethodPut, key, nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("S3 mkdir failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (s *s3Provider) Delete(ctx context.Context, relPath string) error {
+	resp, err := s.signAndDo(ctx, http.MethodDelete, s.objectKey(relPath), nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("S3 delete failed (%d): %s", resp.StatusCode, string(er))
+	}
+	return nil
+}
+
+func (s *s3Provider) Rename(ctx context.Context, oldRel, newRel string) error {
+	rc, _, sz, err := s.Download(ctx, oldRel)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	if err := s.Upload(ctx, newRel, rc, sz); err != nil {
+		return err
+	}
+	return s.Delete(ctx, oldRel)
+}
+
+func (s *s3Provider) Quota(ctx context.Context) (CloudQuota, error) {
+	_, err := s.List(ctx, "")
+	return CloudQuota{}, err
+}
+
+// ==================== 5. Unified Cloud WebDAV Gateway (/webdav/<mount_name>/) ====================
+
+// ServeCloudWebDAV exposes any CloudProvider (Google Drive, OneDrive, S3, External WebDAV)
+// over standard RFC 4918 WebDAV under /webdav/<mount_name>/.
+func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p CloudProvider) {
+	prefix = strings.TrimRight(prefix, "/")
+	encPrefix := "/" + encodePathSegments(strings.TrimPrefix(prefix, "/"))
+	rel := strings.TrimPrefix(r.URL.Path, prefix)
+	rel = cleanRelPath(rel)
+
+	switch r.Method {
+	case http.MethodOptions:
+		w.Header().Set("DAV", "1")
+		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, PROPFIND")
+		w.Header().Set("MS-Author-Via", "DAV")
+		w.WriteHeader(http.StatusOK)
+		return
+
+	case "PROPFIND":
+		depth := strings.TrimSpace(r.Header.Get("Depth"))
+		if depth == "" {
+			depth = "1"
+		}
+		var entries []CloudEntry
+		isDir := true
+		if rel == "" {
+			if depth != "0" {
+				var err error
+				entries, err = p.List(r.Context(), "")
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadGateway)
+					return
+				}
+			}
+		} else {
+			list, err := p.List(r.Context(), rel)
+			if err == nil {
+				if depth != "0" {
+					entries = list
+				}
+			} else {
+				// Could be a single file; inspect parent
+				parent := path.Dir(rel)
+				if parent == "." {
+					parent = ""
+				}
+				base := path.Base(rel)
+				pList, pErr := p.List(r.Context(), parent)
+				if pErr != nil {
+					http.Error(w, pErr.Error(), http.StatusNotFound)
+					return
+				}
+				found := false
+				for _, it := range pList {
+					if it.Name == base {
+						isDir = it.IsDir
+						entries = []CloudEntry{it}
+						found = true
+						break
+					}
+				}
+				if !found {
+					http.NotFound(w, r)
+					return
+				}
+			}
+		}
+
+		var buf bytes.Buffer
+		buf.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">`)
+		writeResp := func(href string, dir bool, size int64, mod time.Time, ct string) {
+			if mod.IsZero() {
+				mod = time.Now().UTC()
+			}
+			buf.WriteString(`<D:response><D:href>`)
+			_ = xml.EscapeText(&buf, []byte(href))
+			buf.WriteString(`</D:href><D:propstat><D:prop>`)
+			if dir {
+				buf.WriteString(`<D:resourcetype><D:collection/></D:resourcetype>`)
+			} else {
+				buf.WriteString(`<D:resourcetype/>`)
+				fmt.Fprintf(&buf, `<D:getcontentlength>%d</D:getcontentlength>`, size)
+				if ct == "" {
+					ct = mime.TypeByExtension(path.Ext(href))
+				}
+				if ct != "" {
+					buf.WriteString(`<D:getcontenttype>`)
+					_ = xml.EscapeText(&buf, []byte(ct))
+					buf.WriteString(`</D:getcontenttype>`)
+				}
+			}
+			fmt.Fprintf(&buf, `<D:getlastmodified>%s</D:getlastmodified>`, mod.UTC().Format(http.TimeFormat))
+			buf.WriteString(`</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
+		}
+
+		baseHref := encPrefix + "/"
+		if rel != "" {
+			baseHref = encPrefix + "/" + encodePathSegments(rel)
+			if isDir {
+				baseHref += "/"
+			}
+		}
+		if isDir {
+			writeResp(baseHref, true, 0, time.Now().UTC(), "")
+			for _, it := range entries {
+				eh := encPrefix + "/" + encodePathSegments(it.Path)
+				if it.IsDir {
+					eh += "/"
+				}
+				writeResp(eh, it.IsDir, it.Size, it.ModTime, it.Mime)
+			}
+		} else if len(entries) == 1 {
+			writeResp(baseHref, false, entries[0].Size, entries[0].ModTime, entries[0].Mime)
+		}
+		buf.WriteString(`</D:multistatus>`)
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = w.Write(buf.Bytes())
+		return
+
+	case http.MethodGet, http.MethodHead:
+		if rel == "" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		rc, ct, sz, err := p.Download(r.Context(), rel)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		defer func() { _ = rc.Close() }()
+		if ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		if sz >= 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
+		}
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = io.Copy(w, rc)
+		}
+		return
+
+	case http.MethodPut:
+		if rel == "" {
+			http.Error(w, "invalid target path", http.StatusBadRequest)
+			return
+		}
+		if err := p.Upload(r.Context(), rel, r.Body, r.ContentLength); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		return
+
+	case "MKCOL":
+		if rel == "" {
+			http.Error(w, "invalid dir path", http.StatusBadRequest)
+			return
+		}
+		if err := p.Mkdir(r.Context(), rel); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		return
+
+	case http.MethodDelete:
+		if rel == "" {
+			http.Error(w, "cannot delete drive root", http.StatusForbidden)
+			return
+		}
+		if err := p.Delete(r.Context(), rel); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+
+	case "MOVE":
+		destRaw := strings.TrimSpace(r.Header.Get("Destination"))
+		if destRaw == "" {
+			http.Error(w, "missing Destination", http.StatusBadRequest)
+			return
+		}
+		destPath := destRaw
+		if u, uErr := url.Parse(destRaw); uErr == nil {
+			destPath = u.Path
+		}
+		if dec, uErr := url.PathUnescape(destPath); uErr == nil {
+			destPath = dec
+		}
+		newRel := cleanRelPath(strings.TrimPrefix(destPath, prefix))
+		if err := p.Rename(r.Context(), rel, newRel); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		return
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Go Vet, Race Tests, Frontend ESM & Cross-Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go test (race)
+        run: go test -race -count=1 ./...
+
+      - name: Frontend strict JS / ESM syntax check
+        run: |
+          set -e
+          for f in internal/master/web/js/*.js internal/master/web/js/views/*.js; do
+            case "$f" in
+              *preboot.js|*embed-drive-bridge.js|*embed-shellpilot-bridge.js)
+                node --check "$f"
+                ;;
+              *)
+                node --input-type=module --check < "$f"
+                ;;
+            esac
+          done
+
+      - name: Verify Linux amd64 & arm64 static builds
+        run: |
+          make build-all
+          ls -lh dist/
+          cat dist/checksums.sha256

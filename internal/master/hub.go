@@ -1,0 +1,870 @@
+package master
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/HANLINGVABCN/omnipulse/internal/config"
+	"github.com/HANLINGVABCN/omnipulse/internal/diffalert"
+	"github.com/HANLINGVABCN/omnipulse/internal/firewall"
+	"github.com/HANLINGVABCN/omnipulse/internal/notifier"
+	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"github.com/HANLINGVABCN/omnipulse/internal/security"
+	"github.com/HANLINGVABCN/omnipulse/internal/sshmgmt"
+	"github.com/HANLINGVABCN/omnipulse/internal/storage"
+)
+
+type agentConn struct {
+	nodeID   string
+	conn     *websocket.Conn
+	clientIP string
+	writeMu  sync.Mutex
+	lastSeen time.Time
+}
+
+func (a *agentConn) writeJSON(raw []byte) error {
+	a.writeMu.Lock()
+	defer a.writeMu.Unlock()
+	_ = a.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	return a.conn.WriteMessage(websocket.TextMessage, raw)
+}
+
+type nodeLiveActivity struct {
+	hbNodeTasks    []string
+	hbProfileTasks map[string][]string
+	hbSawTask      map[string]bool
+	pendingUntil   map[string]time.Time
+	updatingTarget string
+	updatingUntil  time.Time
+}
+
+// Hub manages outbound WebSocket sessions from Edge Agents, per-node secret auth,
+// instant config_sync hot-push, real-time heartbeat liveness, diff alerts, and command dispatch.
+type Hub struct {
+	cfg        *config.MasterConfig
+	store      *storage.Store
+	diffEng    *diffalert.Engine
+	dispatcher *notifier.Dispatcher
+	nonceGuard *security.NonceGuard
+	logger     *slog.Logger
+	upgrader   websocket.Upgrader
+
+	mu          sync.RWMutex
+	conns       map[string]*agentConn
+	offlineNot  map[string]bool
+	liveTasks   map[string]*nodeLiveActivity
+	rpcWaiters  map[string]chan protocol.RPCResponsePayload
+	nodeRuntime map[string]*nodeRuntimeSnapshot
+	localRunner *LocalRunner
+	correlator  *firewall.Correlator
+	sshKeyPair       *sshmgmt.KeyPair
+	reportLocFn      func() *time.Location
+	protectedCIDRsFn func() []string
+	onClusterBanFn    func(entry protocol.BlacklistEntry)
+	extractClientIPFn func(r *http.Request) string
+
+	spSyncMu      sync.Mutex
+	spSyncLocks   map[string]*sync.Mutex
+	spEmbedMu     sync.RWMutex
+	spEmbedSock   string
+	spEmbedSecret string
+
+	tunnelMu    sync.Mutex
+	tunnels     map[string]*agentTunnelConn
+	nodeTunnels map[string]map[string]*agentTunnelConn
+	sshBridges  map[string]*sshTunnelBridge
+}
+
+type nodeRuntimeSnapshot struct {
+	Mesh         *protocol.MeshRuntimeStatus
+	Firewall     *protocol.FirewallRuntimeStatus
+	Drive        *protocol.DriveRuntimeStatus
+	Proxy        *protocol.ProxyRuntimeStatus
+	Sites        *protocol.SiteRuntimeStatus
+	Docker       *protocol.DockerRuntimeStatus
+	AgentVersion    string
+	BinarySHA256    string
+	Arch            string
+	TunnelSupported bool
+}
+
+func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier.Dispatcher, logger *slog.Logger) *Hub {
+	h := &Hub{
+		cfg:        cfg,
+		store:      store,
+		diffEng:    diffalert.NewEngine(cfg.TenantID, cfg.AlertRules),
+		dispatcher: dispatcher,
+		nonceGuard: security.NewNonceGuard(time.Duration(cfg.Auth.MaxClockSkewSec) * time.Second),
+		logger:     logger,
+		upgrader: websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool { return true },
+		},
+		conns:       make(map[string]*agentConn),
+		offlineNot:  make(map[string]bool),
+		liveTasks:   make(map[string]*nodeLiveActivity),
+		rpcWaiters:  make(map[string]chan protocol.RPCResponsePayload),
+		nodeRuntime: make(map[string]*nodeRuntimeSnapshot),
+		spSyncLocks: make(map[string]*sync.Mutex),
+		tunnels:     make(map[string]*agentTunnelConn),
+		nodeTunnels: make(map[string]map[string]*agentTunnelConn),
+		sshBridges:  make(map[string]*sshTunnelBridge),
+		correlator:  firewall.NewCorrelator(store, cfg.Firewall),
+	}
+	h.LoadBanPolicy()
+	return h
+}
+
+func (h *Hub) liveLocked(nodeID string) *nodeLiveActivity {
+	la, ok := h.liveTasks[nodeID]
+	if !ok {
+		la = &nodeLiveActivity{
+			hbProfileTasks: make(map[string][]string),
+			hbSawTask:      make(map[string]bool),
+			pendingUntil:   make(map[string]time.Time),
+		}
+		h.liveTasks[nodeID] = la
+	}
+	return la
+}
+
+func (h *Hub) markCommandStarted(nodeID string, cmd protocol.CommandPayload) {
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	la := h.liveLocked(nodeID)
+	switch cmd.Action {
+	case protocol.CmdTriggerProbe:
+		la.pendingUntil["probe"] = now.Add(45 * time.Second)
+		la.hbSawTask["probe"] = false
+	case protocol.CmdTriggerMaintenance:
+		la.pendingUntil["google_remediate"] = now.Add(10 * time.Minute)
+		la.hbSawTask["google_remediate"] = false
+	case protocol.CmdTriggerIPMaintenance:
+		la.pendingUntil["ip_maintenance"] = now.Add(4 * time.Minute)
+		la.hbSawTask["ip_maintenance"] = false
+	case protocol.CmdSelfUpdate:
+		la.updatingTarget = strings.TrimSpace(cmd.Params["target_version"])
+		la.updatingUntil = now.Add(4 * time.Minute)
+	}
+}
+
+func (h *Hub) isUpdating(nodeID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	la, ok := h.liveTasks[nodeID]
+	if !ok {
+		return false
+	}
+	return la.updatingTarget != "" && time.Now().Before(la.updatingUntil)
+}
+
+func (h *Hub) updateLiveFromHeartbeat(hb protocol.HeartbeatPayload) {
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	la := h.liveLocked(hb.NodeID)
+
+	la.hbNodeTasks = append([]string(nil), hb.ActiveTasks...)
+	activeSet := make(map[string]bool, len(hb.ActiveTasks))
+	for _, tk := range hb.ActiveTasks {
+		activeSet[tk] = true
+		la.hbSawTask[tk] = true
+	}
+	// If heartbeat previously reported a task active and now stopped reporting it, clear any optimistic pending window
+	for tk := range la.pendingUntil {
+		if la.hbSawTask[tk] && !activeSet[tk] {
+			delete(la.pendingUntil, tk)
+			delete(la.hbSawTask, tk)
+		}
+	}
+
+	la.hbProfileTasks = make(map[string][]string, len(hb.Profiles))
+	for _, p := range hb.Profiles {
+		if len(p.ActiveTasks) > 0 {
+			la.hbProfileTasks[p.ProfileID] = append([]string(nil), p.ActiveTasks...)
+		}
+	}
+
+	// Clear OTA updating flag only once the agent has restarted and reported the target version!
+	if la.updatingTarget != "" {
+		if (hb.AgentVersion == la.updatingTarget && !activeSet["updating"]) || now.After(la.updatingUntil) {
+			la.updatingTarget = ""
+			la.updatingUntil = time.Time{}
+		}
+	}
+}
+
+func (h *Hub) clearPendingTask(nodeID, kind string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if la, ok := h.liveTasks[nodeID]; ok {
+		delete(la.pendingUntil, kind)
+		delete(la.hbSawTask, kind)
+	}
+}
+
+// EnrichNodesWithLiveTasks overlays live in-memory running tasks (manual, auto, and OTA updating) onto NodeRecords.
+func (h *Hub) EnrichNodesWithLiveTasks(nodes []storage.NodeRecord) {
+	now := time.Now()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for i := range nodes {
+		la, ok := h.liveTasks[nodes[i].ID]
+		if !ok {
+			continue
+		}
+		taskSet := make(map[string]bool)
+		for _, tk := range la.hbNodeTasks {
+			taskSet[tk] = true
+		}
+		for tk, until := range la.pendingUntil {
+			if now.Before(until) {
+				taskSet[tk] = true
+			}
+		}
+		if la.updatingTarget != "" && now.Before(la.updatingUntil) {
+			taskSet["updating"] = true
+		}
+		if len(taskSet) > 0 {
+			list := make([]string, 0, len(taskSet))
+			for tk := range taskSet {
+				list = append(list, tk)
+			}
+			sort.Strings(list)
+			nodes[i].ActiveTasks = list
+		}
+		for j := range nodes[i].Profiles {
+			if pt := la.hbProfileTasks[nodes[i].Profiles[j].ID]; len(pt) > 0 {
+				nodes[i].Profiles[j].ActiveTasks = append([]string(nil), pt...)
+			}
+		}
+	}
+}
+
+func (h *Hub) SetLocalRunner(lr *LocalRunner) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.localRunner = lr
+}
+
+func (h *Hub) SetReportLocationFunc(fn func() *time.Location) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.reportLocFn = fn
+}
+
+func (h *Hub) SetProtectedCIDRsFunc(fn func() []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.protectedCIDRsFn = fn
+}
+
+func (h *Hub) protectedCIDRs() []string {
+	h.mu.RLock()
+	fn := h.protectedCIDRsFn
+	h.mu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return h.cfg.Firewall.ProtectedCIDRs
+}
+
+func (h *Hub) refreshTodayDailyReport(nodeID, profileID string, ts time.Time) {
+	if nodeID == "" || profileID == "" {
+		return
+	}
+	h.mu.RLock()
+	fn := h.reportLocFn
+	h.mu.RUnlock()
+	loc := time.FixedZone("CST", 8*3600)
+	if fn != nil {
+		loc = fn()
+	}
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	day := ts.In(loc).Format("2006-01-02")
+	_ = h.store.BuildAndSaveDailyReportForProfile(h.cfg.TenantID, nodeID, profileID, day, loc)
+}
+
+func (h *Hub) IngestHeartbeat(hb protocol.HeartbeatPayload) {
+	h.updateLiveFromHeartbeat(hb)
+	prevNode, _ := h.store.GetNodeByID(h.cfg.TenantID, hb.NodeID)
+	if err := h.store.UpsertHeartbeat(h.cfg.TenantID, hb, time.Now().UTC()); err != nil && h.logger != nil {
+		h.logger.Error("upsert heartbeat failed", "node_id", hb.NodeID, "error", err)
+	}
+	h.ingestHubHeartbeat(prevNode, hb)
+}
+
+func (h *Hub) IngestProbeResult(pr protocol.ProbeResultPayload) {
+	h.clearPendingTask(pr.NodeID, "probe")
+	prev, _ := h.store.GetLatestSnapshot(h.cfg.TenantID, pr.NodeID, pr.ProfileID)
+	if err := h.store.SaveProbeResult(h.cfg.TenantID, pr); err != nil {
+		if h.logger != nil {
+			h.logger.Error("save probe result failed", "node_id", pr.NodeID, "error", err)
+		}
+		return
+	}
+	nodeAlias, targetRegion := h.lookupProfileMeta(pr.NodeID, pr.ProfileID)
+	alerts := h.diffEng.EvaluateProbeDiff(nodeAlias, prev, pr, targetRegion)
+	if len(alerts) > 0 {
+		for _, a := range alerts {
+			_ = h.store.SaveAlert(a)
+		}
+		h.dispatchAlerts(alerts)
+	}
+	h.refreshTodayDailyReport(pr.NodeID, pr.ProfileID, pr.CheckedAt)
+}
+
+func (h *Hub) IngestMaintenanceEvent(ev protocol.MaintenanceEventPayload) {
+	if strings.HasPrefix(ev.PersonaSummary, "ip_maintenance") || strings.HasPrefix(ev.PersonaSummary, "regional_trust") {
+		h.clearPendingTask(ev.NodeID, "ip_maintenance")
+	} else {
+		h.clearPendingTask(ev.NodeID, "google_remediate")
+	}
+	if err := h.store.SaveMaintenanceEvent(h.cfg.TenantID, ev); err != nil && h.logger != nil {
+		h.logger.Error("save maintenance event failed", "node_id", ev.NodeID, "error", err)
+		return
+	}
+	h.refreshTodayDailyReport(ev.NodeID, ev.ProfileID, ev.OccurredAt)
+}
+
+func (h *Hub) IngestIPChanged(ev protocol.IPChangedPayload) {
+	nodeAlias, _ := h.lookupProfileMeta(ev.NodeID, ev.ProfileID)
+	al := h.diffEng.EvaluateIPChange(nodeAlias, ev)
+	_ = h.store.SaveAlert(al)
+	h.dispatchAlerts([]diffalert.Alert{al})
+	h.refreshTodayDailyReport(ev.NodeID, ev.ProfileID, ev.ChangedAt)
+}
+
+func (h *Hub) SetDispatcher(d *notifier.Dispatcher) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.dispatcher = d
+}
+
+func (h *Hub) dispatchAlerts(alerts []diffalert.Alert) {
+	h.mu.RLock()
+	d := h.dispatcher
+	h.mu.RUnlock()
+	if d != nil {
+		go d.Dispatch(context.Background(), alerts)
+	}
+}
+
+func (h *Hub) resolveNodeSecret(nodeID string) string {
+	// 1. Prefer unique per-node 256-bit secret provisioned in SQLite
+	if dbSecret, exists, err := h.store.GetNodeAuth(h.cfg.TenantID, nodeID); err == nil && exists && dbSecret != "" {
+		return dbSecret
+	}
+	// 2. Fallback to static config node_secrets or global agent_secret
+	return h.cfg.StaticSecretForNode(nodeID)
+}
+
+func headerWithFallback(r *http.Request, primary, fallback string) string {
+	if v := r.Header.Get(primary); v != "" {
+		return v
+	}
+	return r.Header.Get(fallback)
+}
+
+// HandleAgentWS authenticates an outbound-initiated Agent WSS connection via per-node HMAC-SHA256 + Nonce,
+// and immediately pushes the node's centrally-managed config via MsgConfigSync.
+func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
+	nodeID := headerWithFallback(r, protocol.HeaderNodeID, protocol.LegacyHeaderNodeID)
+	tsStr := headerWithFallback(r, protocol.HeaderTimestamp, protocol.LegacyHeaderTimestamp)
+	nonce := headerWithFallback(r, protocol.HeaderNonce, protocol.LegacyHeaderNonce)
+	sig := headerWithFallback(r, protocol.HeaderSignature, protocol.LegacyHeaderSignature)
+
+	secret := h.resolveNodeSecret(nodeID)
+	if err := h.nonceGuard.Verify(secret, nodeID, tsStr, nonce, sig); err != nil {
+		h.logger.Warn("agent ws handshake rejected", "node_id", nodeID, "remote", r.RemoteAddr, "error", err)
+		http.Error(w, "401 Unauthorized: "+err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	ws, err := h.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	ws.SetReadLimit(64 << 20)
+
+	connIP := h.extractAgentConnIP(r)
+	ac := &agentConn{nodeID: nodeID, conn: ws, clientIP: connIP, lastSeen: time.Now().UTC()}
+	h.mu.Lock()
+	if old, exists := h.conns[nodeID]; exists {
+		_ = old.conn.Close()
+	}
+	h.conns[nodeID] = ac
+	wasOffline := h.offlineNot[nodeID]
+	h.offlineNot[nodeID] = false
+	h.mu.Unlock()
+
+	h.logger.Info("agent connected via outbound WSS", "node_id", nodeID, "remote", r.RemoteAddr, "client_ip", connIP)
+	_ = h.store.SetNodeStatus(h.cfg.TenantID, nodeID, "online")
+	// Auto-burn any pending enrollment install token the instant this agent connects securely!
+	_ = h.store.RevokeInstallToken(h.cfg.TenantID, nodeID)
+	if wasOffline {
+		al := h.diffEng.EvaluateNodeOffline(nodeID, nodeID, false)
+		_ = h.store.SaveAlert(al)
+		h.dispatchAlerts([]diffalert.Alert{al})
+	}
+
+	// Immediately push centrally-managed profiles to the zero-config Agent!
+	if err := h.PushConfigSync(nodeID); err != nil {
+		h.logger.Debug("no pre-provisioned config to sync on connect", "node_id", nodeID, "reason", err)
+	}
+	if h.isPendingFirstTakeover(nodeID) {
+		go h.activateFirstFirewallTakeover(nodeID)
+	}
+
+	defer func() {
+		removed := false
+		h.mu.Lock()
+		if cur, ok := h.conns[nodeID]; ok && cur == ac {
+			delete(h.conns, nodeID)
+			removed = true
+		}
+		h.mu.Unlock()
+		if removed {
+			h.closeNodeTunnels(nodeID)
+		}
+		_ = ws.Close()
+		h.logger.Info("agent disconnected", "node_id", nodeID)
+		if removed {
+			// Flip UI status to offline after a 5s reconnect grace window (20s if OTA updating in-place),
+			// while keeping the 90s offline_timeout_sec debounce for Telegram offline alerts!
+			go func(id string) {
+				wait := 5 * time.Second
+				if h.isUpdating(id) {
+					wait = 20 * time.Second
+				}
+				time.Sleep(wait)
+				h.mu.RLock()
+				_, reconnected := h.conns[id]
+				h.mu.RUnlock()
+				if !reconnected {
+					_ = h.store.SetNodeStatus(h.cfg.TenantID, id, "offline")
+				}
+			}(nodeID)
+		}
+	}()
+
+	for {
+		_, data, err := ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		ac.lastSeen = time.Now().UTC()
+		h.handleMessage(nodeID, data)
+	}
+}
+
+// PushConfigSync sends the node's desired profiles, metadata & hub subsystem configs from SQLite to the connected Agent.
+func (h *Hub) PushConfigSync(nodeID string) error {
+	nodeType, err := h.store.GetNodeType(h.cfg.TenantID, nodeID)
+	if err != nil {
+		return err
+	}
+	alias, tags, rev, profiles, err := h.store.GetNodeConfig(h.cfg.TenantID, nodeID)
+	if err != nil {
+		return err
+	}
+	payload := protocol.ConfigSyncPayload{
+		Revision:  rev,
+		NodeAlias: alias,
+		Tags:      tags,
+		Profiles:  profiles,
+	}
+	if nodeType == "proxy" {
+		h.mu.RLock()
+		lr := h.localRunner
+		h.mu.RUnlock()
+		if lr != nil {
+			return lr.SyncNode(nodeID, payload)
+		}
+		return nil
+	}
+	h.enrichConfigSync(nodeID, &payload)
+	h.mu.RLock()
+	ac, ok := h.conns[nodeID]
+	h.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("node %s is offline (config saved, will sync on reconnect)", nodeID)
+	}
+	syncID, _ := security.GenerateSecretHex(8)
+	raw, err := protocol.Wrap(protocol.MsgConfigSync, syncID, payload)
+	if err != nil {
+		return err
+	}
+	return ac.writeJSON(raw)
+}
+
+func (h *Hub) handleMessage(nodeID string, data []byte) {
+	var env protocol.Envelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		h.logger.Warn("invalid envelope from agent", "node_id", nodeID, "error", err)
+		return
+	}
+
+	switch env.Type {
+	case protocol.MsgHeartbeat:
+		var hb protocol.HeartbeatPayload
+		if err := json.Unmarshal(env.Payload, &hb); err != nil {
+			return
+		}
+		hb.NodeID = nodeID
+		sanitizeHeartbeatPublicIPs(&hb)
+		fillHeartbeatConnIP(&hb, h.connectedAgentIP(nodeID))
+		if hb.DetectedSSHPort < 0 || hb.DetectedSSHPort > 65535 {
+			hb.DetectedSSHPort = 0
+		}
+		if hb.DetectedSSHUser != "" && !isSafeUnixUsername(hb.DetectedSSHUser) {
+			hb.DetectedSSHUser = ""
+		}
+		h.IngestHeartbeat(hb)
+
+	case protocol.MsgProbeResult:
+		var pr protocol.ProbeResultPayload
+		if err := json.Unmarshal(env.Payload, &pr); err != nil {
+			return
+		}
+		pr.NodeID = nodeID
+		h.IngestProbeResult(pr)
+
+	case protocol.MsgMaintenanceEvent:
+		var ev protocol.MaintenanceEventPayload
+		if err := json.Unmarshal(env.Payload, &ev); err != nil {
+			return
+		}
+		ev.NodeID = nodeID
+		h.IngestMaintenanceEvent(ev)
+
+	case protocol.MsgIPChanged:
+		var ev protocol.IPChangedPayload
+		if err := json.Unmarshal(env.Payload, &ev); err != nil {
+			return
+		}
+		ev.NodeID = nodeID
+		h.IngestIPChanged(ev)
+
+	case protocol.MsgCommandAck:
+		var ack protocol.CommandAckPayload
+		if err := json.Unmarshal(env.Payload, &ack); err == nil {
+			h.logger.Info("command ack received", "node_id", nodeID, "cmd_id", ack.CommandID, "ok", ack.OK, "msg", ack.Message)
+			if !ack.OK {
+				low := strings.ToLower(ack.Message)
+				if strings.Contains(low, "ota") || strings.Contains(low, "sha256") || strings.Contains(low, "download") || strings.Contains(low, "executable") {
+					h.mu.Lock()
+					if la, ok := h.liveTasks[nodeID]; ok {
+						la.updatingTarget = ""
+						la.updatingUntil = time.Time{}
+					}
+					h.mu.Unlock()
+				}
+			}
+		}
+
+	case protocol.MsgThreatEvent:
+		var ev protocol.ThreatEventPayload
+		if err := json.Unmarshal(env.Payload, &ev); err == nil {
+			ev.NodeID = nodeID
+			h.handleThreatEvent(ev)
+		}
+
+	case protocol.MsgRPCResponse:
+		var resp protocol.RPCResponsePayload
+		if err := json.Unmarshal(env.Payload, &resp); err == nil {
+			h.resolveRPCWaiter(nodeID, resp)
+		}
+
+	case protocol.MsgTunnelFrame:
+		var frame protocol.TunnelFramePayload
+		if err := json.Unmarshal(env.Payload, &frame); err == nil {
+			h.HandleTunnelFrame(nodeID, frame)
+		}
+	}
+}
+
+func isSafeUnixUsername(u string) bool {
+	u = strings.TrimSpace(u)
+	if u == "" || len(u) > 32 || u == "." || u == ".." {
+		return false
+	}
+	for _, r := range u {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.') {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Hub) lookupProfileMeta(nodeID, profileID string) (string, string) {
+	nodes, err := h.store.ListNodes(h.cfg.TenantID, "")
+	if err != nil {
+		return nodeID, ""
+	}
+	for _, n := range nodes {
+		if n.ID == nodeID {
+			for _, p := range n.Profiles {
+				if p.ID == profileID {
+					return n.Alias, p.RegionCode
+				}
+			}
+			return n.Alias, ""
+		}
+	}
+	return nodeID, ""
+}
+
+func (h *Hub) SendCommand(nodeID string, cmd protocol.CommandPayload) error {
+	if nodeType, err := h.store.GetNodeType(h.cfg.TenantID, nodeID); err == nil && nodeType == "proxy" {
+		h.mu.RLock()
+		lr := h.localRunner
+		h.mu.RUnlock()
+		if lr == nil {
+			return fmt.Errorf("proxy runner not active")
+		}
+		if err := lr.HandleCommand(nodeID, cmd); err != nil {
+			return err
+		}
+		h.markCommandStarted(nodeID, cmd)
+		return nil
+	}
+	h.mu.RLock()
+	ac, ok := h.conns[nodeID]
+	h.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("node %s is offline", nodeID)
+	}
+	cmdID, _ := security.GenerateSecretHex(8)
+	raw, err := protocol.Wrap(protocol.MsgCommand, cmdID, cmd)
+	if err != nil {
+		return err
+	}
+	if err := ac.writeJSON(raw); err != nil {
+		return err
+	}
+	h.markCommandStarted(nodeID, cmd)
+	return nil
+}
+
+func (h *Hub) BatchCommand(tag string, cmd protocol.CommandPayload) (sent int, failed []string, err error) {
+	nodes, err := h.store.ListNodes(h.cfg.TenantID, tag)
+	if err != nil {
+		return 0, nil, err
+	}
+	for _, n := range nodes {
+		if sendErr := h.SendCommand(n.ID, cmd); sendErr != nil {
+			failed = append(failed, n.ID)
+		} else {
+			sent++
+		}
+	}
+	return sent, failed, nil
+}
+
+func (h *Hub) RunLivenessLoop(ctx context.Context) {
+	interval := time.Duration(h.cfg.Heartbeat.CheckIntervalSec) * time.Second
+	timeout := time.Duration(h.cfg.Heartbeat.OfflineTimeoutSec) * time.Second
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			h.checkOfflineNodes(timeout)
+		}
+	}
+}
+
+func (h *Hub) checkOfflineNodes(timeout time.Duration) {
+	nodes, err := h.store.ListNodes(h.cfg.TenantID, "")
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	for _, n := range nodes {
+		if n.NodeType == "proxy" || n.Status == "pending" || n.Status == "unconfigured" {
+			continue
+		}
+		h.mu.RLock()
+		_, connected := h.conns[n.ID]
+		h.mu.RUnlock()
+		if connected {
+			continue
+		}
+		if now.Sub(n.LastHeartbeatAt) > timeout {
+			if n.Status != "offline" {
+				_ = h.store.SetNodeStatus(h.cfg.TenantID, n.ID, "offline")
+			}
+			h.mu.Lock()
+			already := h.offlineNot[n.ID]
+			h.offlineNot[n.ID] = true
+			h.mu.Unlock()
+			if !already {
+				al := h.diffEng.EvaluateNodeOffline(n.ID, n.Alias, true)
+				_ = h.store.SaveAlert(al)
+				h.dispatchAlerts([]diffalert.Alert{al})
+			}
+		}
+	}
+}
+
+func (h *Hub) OnlineCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.conns)
+}
+
+func (h *Hub) CloseAll() error {
+	h.CloseAllSSHTunnelBridges()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var errs []error
+	for id, ac := range h.conns {
+		if err := ac.conn.Close(); err != nil {
+			errs = append(errs, err)
+		}
+		delete(h.conns, id)
+	}
+	return errors.Join(errs...)
+}
+
+// AgentBuildInfo returns the latest reported version, binary SHA256, arch, and OTA updating flag for nodeID.
+func (h *Hub) AgentBuildInfo(nodeID string) (version, binarySHA, arch string, updating bool) {
+	now := time.Now()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if snap, ok := h.nodeRuntime[nodeID]; ok && snap != nil {
+		version = snap.AgentVersion
+		binarySHA = snap.BinarySHA256
+		arch = snap.Arch
+	}
+	if la, ok := h.liveTasks[nodeID]; ok && la != nil {
+		if la.updatingTarget != "" && now.Before(la.updatingUntil) {
+			updating = true
+		}
+		for _, tk := range la.hbNodeTasks {
+			if tk == "updating" {
+				updating = true
+				break
+			}
+		}
+	}
+	return version, binarySHA, arch, updating
+}
+
+// sanitizeHeartbeatPublicIPs validates agent-reported public IPs and falls back to public NIC IPv4s
+// reported in SysMetrics when no IP-care profile has populated PublicIPv4 yet.
+func sanitizeHeartbeatPublicIPs(hb *protocol.HeartbeatPayload) {
+	if hb == nil {
+		return
+	}
+	if hb.PublicIPv4 != "" {
+		if pub, err := security.ValidatePublicIP(hb.PublicIPv4); err == nil && pub.Is4() {
+			hb.PublicIPv4 = pub.String()
+		} else {
+			hb.PublicIPv4 = ""
+		}
+	}
+	if hb.PublicIPv4 == "" && hb.SysMetrics != nil {
+		for _, cand := range hb.SysMetrics.LocalIPv4s {
+			if pub, err := security.ValidatePublicIP(cand); err == nil && pub.Is4() {
+				hb.PublicIPv4 = pub.String()
+				break
+			}
+		}
+	}
+	if hb.PublicIPv6 != "" {
+		if pub, err := security.ValidatePublicIP(hb.PublicIPv6); err == nil && pub.Is6() {
+			hb.PublicIPv6 = pub.String()
+		} else {
+			hb.PublicIPv6 = ""
+		}
+	}
+}
+
+func (h *Hub) SetExtractClientIPFunc(fn func(r *http.Request) string) {
+	h.mu.Lock()
+	h.extractClientIPFn = fn
+	h.mu.Unlock()
+}
+
+func (h *Hub) extractAgentConnIP(r *http.Request) string {
+	h.mu.RLock()
+	fn := h.extractClientIPFn
+	h.mu.RUnlock()
+	raw := ""
+	if fn != nil && r != nil {
+		raw = strings.TrimSpace(fn(r))
+	}
+	if raw == "" && r != nil {
+		host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+		if err == nil {
+			raw = host
+		} else {
+			raw = strings.TrimSpace(r.RemoteAddr)
+		}
+	}
+	if a, err := netip.ParseAddr(strings.Trim(raw, "[]")); err == nil {
+		return a.Unmap().String()
+	}
+	return ""
+}
+
+func (h *Hub) connectedAgentIP(nodeID string) string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if ac, ok := h.conns[nodeID]; ok && ac != nil {
+		return ac.clientIP
+	}
+	return ""
+}
+
+// IsConnectedAgentIP reports whether ip matches the authenticated transport IP of any online Agent.
+func (h *Hub) IsConnectedAgentIP(ip string) bool {
+	target := strings.TrimSpace(ip)
+	if target == "" {
+		return false
+	}
+	if a, err := netip.ParseAddr(strings.Trim(target, "[]")); err == nil {
+		target = a.Unmap().String()
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, ac := range h.conns {
+		if ac != nil && ac.clientIP != "" && ac.clientIP == target {
+			return true
+		}
+	}
+	return false
+}
+
+func fillHeartbeatConnIP(hb *protocol.HeartbeatPayload, connIP string) {
+	if hb == nil || connIP == "" {
+		return
+	}
+	pub, err := security.ValidatePublicIP(connIP)
+	if err != nil {
+		return
+	}
+	if pub.Is6() && hb.PublicIPv6 == "" {
+		hb.PublicIPv6 = pub.String()
+	} else if pub.Is4() && hb.PublicIPv4 == "" {
+		hb.PublicIPv4 = pub.String()
+	}
+}

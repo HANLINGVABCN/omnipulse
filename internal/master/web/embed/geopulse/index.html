@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>GeoPulse — 分布式 IP 态势与防风控中枢</title>
+  <link rel="stylesheet" href="/embed/geopulse/style.css?v=19">
+  <link rel="stylesheet" href="/embed/geopulse/bridge.css">
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+  <div id="toastBox" class="toast-box" aria-live="polite"></div>
+
+  <!-- 登录层 -->
+  <div id="loginOverlay" class="modal login-backdrop hidden">
+    <div class="modal-card login-card">
+      <div class="login-brand">
+        <div class="logo-mark lg">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M8 12h2l1.5-3 2 6 1.5-3H17"/>
+          </svg>
+        </div>
+        <div>
+          <h1>GeoPulse</h1>
+          <p class="muted">分布式 IP 态势感知与防风控中枢</p>
+        </div>
+      </div>
+      <div class="form-stack">
+        <label>管理员账号
+          <input id="loginUser" type="text" value="admin" autocomplete="username" placeholder="输入管理员账号" />
+        </label>
+        <label>管理员密码
+          <input id="loginPass" type="password" placeholder="输入管理员密码" autocomplete="current-password" />
+        </label>
+      </div>
+      <div id="loginErr" class="form-err"></div>
+      <button id="btnLogin" class="btn primary lg full-w">登录控制台</button>
+    </div>
+  </div>
+
+  <!-- 顶部导航栏 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="logo-mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="M8 12h2l1.5-3 2 6 1.5-3H17"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title-row">
+            <strong>GeoPulse</strong>
+            <span id="masterVerBadge" class="ver-chip">v1.0</span>
+          </div>
+          <div class="brand-sub">
+            <span class="pulse-dot"></span>
+            <span id="lastSyncText">实时在线</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="nav-actions">
+        <button id="btnAddNode" class="btn primary">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span class="label-full">添加节点</span><span class="label-short">添加</span>
+        </button>
+        <button id="btnDailyReports" class="btn">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <span class="label-full">历史战报</span><span class="label-short">战报</span>
+        </button>
+        <button id="btnBatchProbe" class="btn hide-xs">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span>全局体检</span>
+        </button>
+        <button id="btnIPCareSettings" class="btn">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span class="label-full">养护设置</span><span class="label-short">设置</span>
+        </button>
+
+        <div class="dropdown" id="topMoreDropdown">
+          <button id="btnTopMore" class="btn icon-btn" aria-haspopup="true" aria-expanded="false" title="更多操作">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+          </button>
+          <div class="dropdown-menu right hidden" id="topMoreMenu">
+            <button type="button" class="dd-item show-xs-flex" id="btnBatchProbeMobile">🔍 全局一键体检</button>
+            <button type="button" class="dd-item" id="btnSettings">⚙️ IP 养护设置（Bot 与巡检日报）</button>
+            <div class="dd-sep"></div>
+            <button type="button" class="dd-item" id="btnExportCSV">📥 导出节点列表 CSV</button>
+            <button type="button" class="dd-item" id="btnExportJSON">📥 导出节点列表 JSON</button>
+            <button type="button" class="dd-item" id="btnToggleTheme">☀️ 切换亮色 / 暗色主题</button>
+            <div class="dd-sep"></div>
+            <button type="button" class="dd-item danger" id="btnLogout">退出登录</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 紧凑 KPI 概览条 -->
+    <section class="kpis" id="kpiGrid">
+      <div class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">在线节点</span>
+          <span class="kpi-dot ok"></span>
+        </div>
+        <div class="kpi-val" id="kpiOnline">-</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-head">
+          <span class="kpi-label">监控 IP</span>
+          <span class="kpi-dot accent"></span>
+        </div>
+        <div class="kpi-val" id="kpiProfiles">-</div>
+      </div>
+      <div class="kpi-card" id="kpiCNCard">
+        <div class="kpi-head">
+          <span class="kpi-label">送中告警</span>
+          <span class="kpi-dot danger"></span>
+        </div>
+        <div class="kpi-val" id="kpiCN">-</div>
+      </div>
+      <div class="kpi-card" id="kpiRiskCard">
+        <div class="kpi-head">
+          <span class="kpi-label">高危风控</span>
+          <span class="kpi-dot warn"></span>
+        </div>
+        <div class="kpi-val" id="kpiHighRisk">-</div>
+      </div>
+      <div class="kpi-card clickable" id="kpiAlertsCard" title="点击跳转到最近告警">
+        <div class="kpi-head">
+          <span class="kpi-label">累计告警</span>
+          <span class="kpi-dot muted"></span>
+        </div>
+        <div class="kpi-val" id="kpiAlerts">-</div>
+      </div>
+    </section>
+
+    <!-- 节点监控主体 -->
+    <section class="panel fleet-panel">
+      <div class="panel-toolbar">
+        <div class="toolbar-left">
+          <div class="seg-tabs" id="typeTabs">
+            <button type="button" class="seg-tab active" data-type="">全部 <span class="tab-cnt" id="cntAll">0</span></button>
+            <button type="button" class="seg-tab" data-type="agent"><span class="dot-sm agent"></span>机器 <span class="tab-cnt" id="cntAgent">0</span></button>
+            <button type="button" class="seg-tab" data-type="proxy"><span class="dot-sm proxy"></span>代理 <span class="tab-cnt" id="cntProxy">0</span></button>
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <div class="search-wrap">
+            <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="tagFilter" type="search" placeholder="搜索名称 / IP / 标签..." />
+          </div>
+          <button type="button" id="btnAutoRefresh" class="btn sm ghost active" title="每 30 秒自动刷新状态">
+            <span class="pulse-dot sm"></span>自动
+          </button>
+          <button type="button" id="btnRefresh" class="btn sm icon-btn" title="立即刷新">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="fleet-table">
+          <thead>
+            <tr>
+              <th style="width:22%;">节点</th>
+              <th style="width:36%;">出口 IP 与实时态势 <span class="th-hint">点击 IP 看报告与战绩</span></th>
+              <th style="width:24%;">功能模块</th>
+              <th style="width:18%;text-align:right;">操作</th>
+            </tr>
+          </thead>
+          <tbody id="fleetBody">
+            <tr><td colspan="4" class="empty-cell">正在加载节点数据...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 紧凑告警动态流 -->
+    <section class="panel alerts-panel" id="alertsSection">
+      <div class="panel-head">
+        <div class="panel-title-group">
+          <h2>最近差异告警</h2>
+          <span class="pill muted" id="alertCountBadge">0</span>
+        </div>
+        <button type="button" id="btnToggleAlerts" class="btn sm ghost">收起</button>
+      </div>
+      <ul id="alertList" class="alert-list"></ul>
+    </section>
+  </main>
+
+  <!-- 添加节点弹窗 -->
+  <div id="modalAddNode" class="modal hidden">
+    <div class="modal-card compact-modal">
+      <div class="modal-head">
+        <div class="modal-title-wrap"><h2>添加节点</h2></div>
+        <button class="modal-close" data-close="modalAddNode" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="form-stack">
+        <div class="row-2-uneven">
+          <label>节点名称
+            <input id="newAlias" type="text" placeholder="如：洛杉矶主机 / 台湾家宽（留空自动生成）" />
+          </label>
+          <label>标签 (可选)
+            <input id="newTags" type="text" placeholder="us,core" />
+          </label>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">节点类型</span>
+          <div class="seg-switch" id="nodeTypePicker">
+            <button type="button" class="seg-btn seg-agent active" data-type="agent"><span class="dot-sm agent"></span> 机器节点</button>
+            <button type="button" class="seg-btn seg-proxy" data-type="proxy"><span class="dot-sm proxy"></span> 代理节点</button>
+          </div>
+        </div>
+
+        <div id="addProxyWrap" class="field-group hidden">
+          <span class="field-label">代理地址（可留空，稍后再填）</span>
+          <div class="inline-input-btn">
+            <input id="newProxyUrl" type="text" placeholder="socks5h://user:pass@1.2.3.4:1080 或 http://..." />
+            <button type="button" id="btnTestProxy" class="btn">检测</button>
+          </div>
+          <div id="proxyTestResult" class="test-result muted"></div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">目标区域（国家 / 州 / 城市）</span>
+          <div class="region-cascade">
+            <select id="regCountry"></select>
+            <select id="regState" class="hidden"></select>
+            <select id="regCity" class="hidden"></select>
+          </div>
+          <div id="regGeoHint" class="geo-hint muted"></div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">启用模块（可随时在列表一键开关）</span>
+          <div class="feat-chips" id="addFeatureChips">
+            <button type="button" class="feat-chip active" data-feat="google_remediation">🛡️ 谷歌纠偏</button>
+            <button type="button" class="feat-chip active" data-feat="ip_maintenance">🌱 IP 养护</button>
+            <button type="button" class="feat-chip active" data-feat="scheduled_probe">🔍 定时体检</button>
+            <button type="button" class="feat-chip active" data-feat="dns_check">🌐 DNS 检测</button>
+            <button type="button" class="feat-chip active" data-feat="watch_ip_change">📡 IP 监控</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span id="addNodeTip" class="muted tip-text"></span>
+        <button id="btnSubmitAddNode" class="btn btn-agent">创建机器节点</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 一键安装命令弹窗 -->
+  <div id="modalInstallCmd" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-title-wrap"><h2 id="installCmdTitle">机器节点一键安装命令</h2></div>
+        <button class="modal-close" data-close="modalInstallCmd" aria-label="关闭">✕</button>
+      </div>
+      <p class="muted" style="margin:0 0 10px;">在目标机器终端直接粘贴回车即可上线（免 root、零入站端口、自动接入当前永久域名）：</p>
+      <pre id="installCmdBox" class="cmd-box"></pre>
+      <div class="modal-footer">
+        <span id="installCopyTip" class="muted tip-text"></span>
+        <button id="btnCopyInstall" class="btn success">复制命令</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 节点配置弹窗 -->
+  <div id="modalConfig" class="modal hidden">
+    <div class="modal-card compact-modal">
+      <div class="modal-head">
+        <div class="modal-title-wrap"><h2 id="cfgModalTitle">配置节点</h2></div>
+        <button class="modal-close" data-close="modalConfig" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="form-stack">
+        <div class="row-2-uneven">
+          <label>节点名称<input id="cfgAlias" type="text" /></label>
+          <label>标签 (可选)<input id="cfgTags" type="text" placeholder="us,core" /></label>
+        </div>
+
+        <div id="cfgAgentIPWrap" class="field-group hidden">
+          <span class="field-label">监控与养护 IP（上线后自动列出，支持多选）</span>
+          <div id="cfgIPChips" class="feat-chips"></div>
+          <div id="cfgIPHint" class="geo-hint muted"></div>
+        </div>
+
+        <div id="cfgProxyWrap" class="field-group hidden">
+          <span class="field-label">代理地址</span>
+          <div class="inline-input-btn">
+            <input id="cfgProxyUrl" type="text" placeholder="socks5h://user:pass@1.2.3.4:1080 或 http://..." />
+            <button type="button" id="btnCfgTestProxy" class="btn">检测</button>
+          </div>
+          <div id="cfgProxyTestResult" class="test-result muted"></div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">目标区域（国家 / 州 / 城市）</span>
+          <div class="region-cascade">
+            <select id="cfgRegCountry"></select>
+            <select id="cfgRegState" class="hidden"></select>
+            <select id="cfgRegCity" class="hidden"></select>
+          </div>
+          <div id="cfgRegGeoHint" class="geo-hint muted"></div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">启用模块</span>
+          <div class="feat-chips" id="cfgFeatureChips">
+            <button type="button" class="feat-chip" data-feat="google_remediation">🛡️ 谷歌纠偏</button>
+            <button type="button" class="feat-chip" data-feat="ip_maintenance">🌱 IP 养护</button>
+            <button type="button" class="feat-chip" data-feat="scheduled_probe">🔍 定时体检</button>
+            <button type="button" class="feat-chip" data-feat="dns_check">🌐 DNS 检测</button>
+            <button type="button" class="feat-chip" data-feat="watch_ip_change">📡 IP 监控</button>
+          </div>
+        </div>
+
+        <details class="freq-box">
+          <summary>⚙️ 高级频率与作息设置（默认已调优，按需展开微调）</summary>
+          <div class="freq-grid">
+            <label>定时体检间隔 (分钟)
+              <input id="cfgProbeMin" type="number" min="5" value="360" />
+            </label>
+            <label>送中/漂移纠偏间隔 (分钟)
+              <input id="cfgDriftedMin" type="number" min="5" value="20" />
+            </label>
+            <label>健康态保活间隔 (分钟)
+              <input id="cfgHealthyMin" type="number" min="15" value="90" />
+            </label>
+            <label>IP 信用养护间隔 (分钟)
+              <input id="cfgIPMaintMin" type="number" min="15" value="90" />
+            </label>
+            <label>目标地凌晨休眠 (01:00–06:59 跳过)
+              <select id="cfgCircadian">
+                <option value="true">开启（模拟当地真人作息）</option>
+                <option value="false">关闭（24 小时持续执行）</option>
+              </select>
+            </label>
+          </div>
+        </details>
+      </div>
+
+      <div class="modal-footer">
+        <span id="cfgSaveTip" class="muted tip-text"></span>
+        <button id="btnSaveConfig" class="btn primary">保存并生效</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 单节点体检报告与每日战绩弹窗 -->
+  <div id="modalReport" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <div class="modal-title-wrap"><h2 id="repModalTitle">体检报告与战绩</h2></div>
+        <button class="modal-close" data-close="modalReport" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="report-subbar">
+        <div id="repIpTabs" class="ip-tab-strip"></div>
+        <div class="report-subbar-right">
+          <div class="seg-tabs compact" id="repViewSwitch">
+            <button type="button" class="seg-tab active" data-rep-view="live">实时体检</button>
+            <button type="button" class="seg-tab" data-rep-view="daily">每日战绩</button>
+          </div>
+          <div class="rep-quick-ops">
+            <button id="btnRepTriggerProbe" class="btn sm">体检</button>
+            <button id="btnRepTriggerMaint" class="btn sm">纠偏</button>
+            <button id="btnRepTriggerIPMaint" class="btn sm">养护</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="repLivePane">
+        <div id="repSummaryGrid" class="report-grid"></div>
+        <div class="sub-section-head">
+          <strong>风险趋势与执行日志</strong>
+        </div>
+        <div id="repChartBox" class="chart-box muted">暂无数据</div>
+        <ul id="repTimelineList" class="timeline"></ul>
+      </div>
+
+      <div id="repDailyPane" class="hidden">
+        <div id="repNodeDailyList" class="daily-card-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全局永久历史战报弹窗 -->
+  <div id="modalDailyReports" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          <h2>永久历史战报</h2>
+          <p class="muted sub-caption">单 IP 每日一卡 · 手动与自动全统计 · 删节点不丢失</p>
+        </div>
+        <button class="modal-close" data-close="modalDailyReports" aria-label="关闭">✕</button>
+      </div>
+      <div class="daily-toolbar">
+        <select id="drDateSelect"></select>
+        <select id="drNodeSelect"></select>
+        <select id="drProfileSelect"><option value="">全部 IP</option></select>
+        <div class="daily-toolbar-btns">
+          <button type="button" id="btnDrShowDeleted" class="btn sm dr-toggle-del" aria-pressed="false" title="默认隐藏已删除节点的战报，点击切换显示">含已删</button>
+          <button id="btnDrRefresh" class="btn sm">刷新今日</button>
+          <button id="btnDrExportCSV" class="btn sm">CSV</button>
+          <button id="btnDrExportJSON" class="btn sm">JSON</button>
+        </div>
+      </div>
+      <div id="drCardList" class="daily-card-list"></div>
+    </div>
+  </div>
+
+  <!-- IP 养护设置弹窗 -->
+  <div id="modalSettings" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          <h2>IP 养护设置</h2>
+          <p class="muted sub-caption">Telegram Bot 告警通知与每日定时巡检日报（修改后即时热生效）</p>
+        </div>
+        <button class="modal-close" data-close="modalSettings" aria-label="关闭">✕</button>
+      </div>
+      <div class="form-grid">
+        <label>Telegram Bot 端开关
+          <select id="setTgEnabled">
+            <option value="false">已关闭</option>
+            <option value="true">已开启 (热启动，无需重启)</option>
+          </select>
+        </label>
+        <label>Telegram Bot Token (留空不改)<input id="setTgToken" type="password" placeholder="123456:AAH..." /></label>
+        <label>Admin Chat IDs (逗号分隔)<input id="setTgAdmins" type="text" placeholder="8748544183" /></label>
+        <label>每日定时电报简报
+          <select id="setDrEnabled">
+            <option value="true">已开启（每日自动封存并推送）</option>
+            <option value="false">仅静默归档，不发消息</option>
+          </select>
+        </label>
+        <label>每日推送时间（北京时间 0-23 点）
+          <input id="setDrHour" type="number" min="0" max="23" value="0" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <span id="setSaveTip" class="muted tip-text"></span>
+        <button id="btnSaveSettings" class="btn primary">保存并实时生效</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/embed/geopulse/bridge.js?v=23"></script>
+  <script src="/embed/geopulse/app.js?v=23"></script>
+</body>
+</html>

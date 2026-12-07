@@ -1,0 +1,723 @@
+package protocol
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/HANLINGVABCN/omnipulse/internal/config"
+)
+
+const (
+	HeaderNodeID    = "X-OmniPulse-Node-ID"
+	HeaderTimestamp = "X-OmniPulse-Timestamp"
+	HeaderNonce     = "X-OmniPulse-Nonce"
+	HeaderSignature = "X-OmniPulse-Signature"
+
+	// Legacy GeoPulse header fallbacks for smooth interoperability.
+	LegacyHeaderNodeID    = "X-GeoPulse-Node-ID"
+	LegacyHeaderTimestamp = "X-GeoPulse-Timestamp"
+	LegacyHeaderNonce     = "X-GeoPulse-Nonce"
+	LegacyHeaderSignature = "X-GeoPulse-Signature"
+)
+
+type MessageType string
+
+const (
+	MsgHeartbeat        MessageType = "heartbeat"
+	MsgProbeResult      MessageType = "probe_result"
+	MsgMaintenanceEvent MessageType = "maintenance_event"
+	MsgIPChanged        MessageType = "ip_changed"
+	MsgCommand          MessageType = "command"
+	MsgCommandAck       MessageType = "command_ack"
+	MsgConfigSync       MessageType = "config_sync"
+
+	// OmniPulse unified platform messages
+	MsgThreatEvent   MessageType = "threat_event"
+	MsgBlacklistDiff MessageType = "blacklist_diff"
+	MsgRPCRequest    MessageType = "rpc_request"
+	MsgRPCResponse   MessageType = "rpc_response"
+	MsgTunnelFrame   MessageType = "tunnel_frame"
+)
+
+type Envelope struct {
+	Type      MessageType     `json:"type"`
+	ID        string          `json:"id,omitempty"`
+	Timestamp time.Time       `json:"timestamp"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+func Wrap(msgType MessageType, id string, payload any) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	env := Envelope{
+		Type:      msgType,
+		ID:        id,
+		Timestamp: time.Now().UTC(),
+		Payload:   raw,
+	}
+	return json.Marshal(env)
+}
+
+type NodeCapabilities struct {
+	Mesh        bool `json:"mesh"`
+	Firewall    bool `json:"firewall"`
+	Drive       bool `json:"drive"`
+	IPCare      bool `json:"ip_care"`
+	ProxyDeploy bool `json:"proxy_deploy"`
+	ShellPilot  bool `json:"shellpilot"`
+}
+
+type SysMetrics struct {
+	Hostname      string   `json:"hostname"`
+	OS            string   `json:"os"`
+	Arch          string   `json:"arch"`
+	CPUCores      int      `json:"cpu_cores,omitempty"`
+	CPUPercent    float64  `json:"cpu_percent"`
+	Load1         float64  `json:"load1"`
+	Load5         float64  `json:"load5"`
+	Load15        float64  `json:"load15"`
+	MemUsed       uint64   `json:"mem_used"`
+	MemTotal      uint64   `json:"mem_total"`
+	DiskUsed      uint64   `json:"disk_used"`
+	DiskTotal     uint64   `json:"disk_total"`
+	NetRxBytes    uint64   `json:"net_rx_bytes"`
+	NetTxBytes    uint64   `json:"net_tx_bytes"`
+	NetRxRate     uint64   `json:"net_rx_rate"`
+	NetTxRate     uint64   `json:"net_tx_rate"`
+	IsNAT         bool     `json:"is_nat,omitempty"`
+	HasPublicIPv6 bool     `json:"has_public_ipv6,omitempty"`
+	LowMemory     bool     `json:"low_memory,omitempty"`
+	LocalIPv4s    []string `json:"local_ipv4s,omitempty"`
+	HasNft        bool     `json:"has_nft,omitempty"`
+	HasPython3    bool     `json:"has_python3,omitempty"`
+	HasEasyTier   bool     `json:"has_easytier,omitempty"`
+	HasSingBox    bool     `json:"has_singbox,omitempty"`
+	IsRoot          bool     `json:"is_root,omitempty"`
+	TunnelSupported bool     `json:"tunnel_supported,omitempty"`
+}
+
+type MeshPeerInfo struct {
+	Hostname    string  `json:"hostname"`
+	MeshIP      string  `json:"mesh_ip"`
+	ConnType    string  `json:"conn_type"`               // local | p2p | relay
+	Cost        string  `json:"cost,omitempty"`          // e.g. Local | p2p | relay(1)
+	TunnelProto string  `json:"tunnel_proto,omitempty"`  // e.g. tcp | udp | wg | quic
+	LatencyMs   float64 `json:"latency_ms"`
+	LossRate    float64 `json:"loss_rate"`
+	RxBytes     string  `json:"rx_bytes,omitempty"`
+	TxBytes     string  `json:"tx_bytes,omitempty"`
+	NATType     string  `json:"nat_type,omitempty"`
+	Version     string  `json:"version,omitempty"`
+	PeerID      string  `json:"peer_id,omitempty"`
+}
+
+type MeshPortForwardRule struct {
+	ID         string `json:"id"`
+	ListenPort int    `json:"listen_port"`         // listens strictly on node's mesh_ip:ListenPort
+	Proto      string `json:"proto"`               // tcp | udp | both
+	TargetAddr string `json:"target_addr"`         // e.g. 127.0.0.1:3000, 172.18.0.5:80
+	Enabled    bool   `json:"enabled"`
+	Remark     string `json:"remark,omitempty"`
+}
+
+type MeshPortForwardStatus struct {
+	ID         string `json:"id"`
+	ListenAddr string `json:"listen_addr"`
+	Proto      string `json:"proto"`
+	TargetAddr string `json:"target_addr"`
+	Active     bool   `json:"active"`
+	LastErr    string `json:"last_err,omitempty"`
+}
+
+type MeshRuntimeStatus struct {
+	Enabled  bool                    `json:"enabled"`
+	Running  bool                    `json:"running"`
+	MeshIP   string                  `json:"mesh_ip"`
+	Role     string                  `json:"role"` // peer | relay
+	LastErr  string                  `json:"last_err,omitempty"`
+	Self     *MeshPeerInfo           `json:"self,omitempty"`
+	Peers    []MeshPeerInfo          `json:"peers,omitempty"`
+	Forwards []MeshPortForwardStatus `json:"forwards,omitempty"`
+}
+
+type FirewallRuntimeStatus struct {
+	TakeoverEnabled bool   `json:"takeover_enabled"`
+	StrictWhitelist bool   `json:"strict_whitelist"`
+	State           string `json:"state"` // inactive | pending_confirm | active | rolled_back
+	AppliedRevision int64  `json:"applied_revision"`
+	BlacklistCount  int    `json:"blacklist_count"`
+	BlacklistVer    int64  `json:"blacklist_version"`
+	BlockedPackets  uint64     `json:"blocked_packets"`
+	ConfirmDeadline *time.Time `json:"confirm_deadline,omitempty"`
+	PendingRevision int64      `json:"pending_revision,omitempty"`
+	LastErr         string     `json:"last_err,omitempty"`
+}
+
+type DriveRuntimeStatus struct {
+	Enabled   bool   `json:"enabled"`
+	RootDir   string `json:"root_dir"`
+	DiskUsed  uint64 `json:"disk_used"`
+	DiskTotal uint64 `json:"disk_total"`
+	FileCount int    `json:"file_count"`
+	WebDAVOn          bool   `json:"webdav_on"`
+	WebDAVAddr        string `json:"webdav_addr,omitempty"`
+	WebDAVWaitingMesh bool   `json:"webdav_waiting_mesh,omitempty"`
+	FallbackUsed      bool   `json:"fallback_used,omitempty"`
+	LastErr           string `json:"last_err,omitempty"`
+}
+
+type ProxyRuntimeStatus struct {
+	Running     bool     `json:"running"`
+	ActiveCount int      `json:"active_count"`
+	Protocols   []string `json:"protocols,omitempty"`
+	LastErr     string   `json:"last_err,omitempty"`
+}
+
+type ProfileStatus struct {
+	ProfileID          string     `json:"profile_id"`
+	Name               string     `json:"name"`
+	Tags               []string   `json:"tags"`
+	EgressMode         string     `json:"egress_mode"`
+	CurrentIP          string     `json:"current_ip"`
+	RegionCode         string     `json:"region_code"`
+	Timezone           string     `json:"timezone"`
+	State              string     `json:"state"` // HEALTHY | DRIFTED | CN_LOCKED | BACKOFF | MONITOR_ONLY
+	BackoffUntil       *time.Time `json:"backoff_until,omitempty"`
+	MaintenanceEnabled bool       `json:"maintenance_enabled"`
+	MaintenanceMode    string     `json:"maintenance_mode"`
+	ActiveTasks        []string   `json:"active_tasks,omitempty"`
+}
+
+type HeartbeatPayload struct {
+	NodeID         string                 `json:"node_id"`
+	NodeAlias      string                 `json:"node_alias"`
+	Tags           []string               `json:"tags"`
+	AgentVersion   string                 `json:"agent_version"`
+	BinarySHA256   string                 `json:"binary_sha256,omitempty"`
+	Arch           string                 `json:"arch,omitempty"`
+	UptimeSec      int64                  `json:"uptime_sec"`
+	ConfigRevision int64                  `json:"config_revision"`
+	PublicIPv4     string                 `json:"public_ipv4,omitempty"`
+	PublicIPv6     string                 `json:"public_ipv6,omitempty"`
+	DetectedIPs    []string               `json:"detected_ips,omitempty"`
+	DetectedSSHPort int                   `json:"detected_ssh_port,omitempty"`
+	DetectedSSHUser string                `json:"detected_ssh_user,omitempty"`
+	ActiveTasks    []string               `json:"active_tasks,omitempty"`
+	SysMetrics     *SysMetrics            `json:"sys_metrics,omitempty"`
+	Mesh           *MeshRuntimeStatus     `json:"mesh,omitempty"`
+	Firewall       *FirewallRuntimeStatus `json:"firewall,omitempty"`
+	Drive          *DriveRuntimeStatus    `json:"drive,omitempty"`
+	Proxy          *ProxyRuntimeStatus    `json:"proxy,omitempty"`
+	Sites          *SiteRuntimeStatus     `json:"sites,omitempty"`
+	Docker         *DockerRuntimeStatus   `json:"docker,omitempty"`
+	Profiles       []ProfileStatus        `json:"profiles"`
+}
+
+type MeshAgentConfig struct {
+	Enabled       bool                  `json:"enabled"`
+	NetworkName   string                `json:"network_name"`
+	NetworkSecret string                `json:"network_secret"`
+	IPMode        string                `json:"ip_mode,omitempty"` // ipam | dhcp | manual
+	MeshIP        string                `json:"mesh_ip"`
+	SubnetMask    int                   `json:"subnet_mask"`
+	Role          string                `json:"role"`
+	ListenPort    int                   `json:"listen_port"`
+	RelayPeers    []string              `json:"relay_peers,omitempty"`
+	PortForwards  []MeshPortForwardRule `json:"port_forwards,omitempty"`
+}
+
+type FirewallPortRule struct {
+	Proto    string `json:"proto"`               // tcp | udp | both
+	Port     int    `json:"port"`                // single port or start port
+	PortEnd  int    `json:"port_end,omitempty"`  // optional end port (> Port) for port range
+	Action   string `json:"action,omitempty"`    // accept (default) | drop
+	AllowIPs string `json:"allow_ips,omitempty"` // optional comma-separated source IP/CIDR
+	Source   string `json:"source"`              // manual | proxy
+	Remark   string `json:"remark,omitempty"`
+}
+
+type FirewallSensorsConfig struct {
+	SSH      bool   `json:"ssh"`
+	PortScan bool   `json:"port_scan"`
+	WebProbe bool   `json:"web_probe"`
+	WebLog   string `json:"web_log,omitempty"`
+}
+
+type BlacklistEntry struct {
+	CIDR      string     `json:"cidr"`
+	TTLSec    int64      `json:"ttl_sec,omitempty"` // 0 = permanent
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Reason    string     `json:"reason,omitempty"`
+}
+
+// CustomLogJail defines a fail2ban-style custom log watcher rule editable via UI or YAML/JSON config.
+// Source supports:
+//   - Absolute file path: "/var/log/nginx/access.log"
+//   - Docker container:   "docker:<container_name>"
+//   - Systemd unit:       "journal:<unit_name>"
+type CustomLogJail struct {
+	Name        string   `json:"name" yaml:"name"`
+	Enabled     bool     `json:"enabled" yaml:"enabled"`
+	Nodes       []string `json:"nodes,omitempty" yaml:"nodes,omitempty"`
+	Source      string   `json:"source" yaml:"source"`
+	Pattern     string   `json:"pattern" yaml:"pattern"`
+	IgnoreRegex string   `json:"ignore_regex,omitempty" yaml:"ignore_regex,omitempty"`
+	WindowSec   int      `json:"window_sec" yaml:"window_sec"`
+	Threshold   int      `json:"threshold" yaml:"threshold"`
+	BanHours    int      `json:"ban_hours" yaml:"ban_hours"` // -1 = use policy base_ban_hours; 0 = permanent; >0 = exact hours
+	Remark      string   `json:"remark,omitempty" yaml:"remark,omitempty"`
+}
+
+func (j CustomLogJail) MatchesNode(nodeID, alias string) bool {
+	if len(j.Nodes) == 0 {
+		return true
+	}
+	for _, n := range j.Nodes {
+		s := strings.TrimSpace(n)
+		if s == "" || s == "*" || s == nodeID || (alias != "" && strings.EqualFold(s, alias)) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	jailNameRe      = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$`)
+	dockerNameRe    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
+	journalUnitRe   = regexp.MustCompile(`^[a-zA-Z0-9_.@-]{1,128}$`)
+)
+
+func ValidateCustomJail(j CustomLogJail) error {
+	name := strings.TrimSpace(j.Name)
+	if !jailNameRe.MatchString(name) {
+		return fmt.Errorf("自定义规则名称 %q 不合法（仅允许字母/数字/下划线/短横线，最长48字符）", j.Name)
+	}
+	src := strings.TrimSpace(j.Source)
+	if src == "" || strings.ContainsAny(src, "\r\n\x00") {
+		return fmt.Errorf("规则 [%s] 的日志来源 source 不能为空或包含非法字符", name)
+	}
+	switch {
+	case strings.HasPrefix(src, "docker:"):
+		cname := strings.TrimSpace(strings.TrimPrefix(src, "docker:"))
+		if !dockerNameRe.MatchString(cname) {
+			return fmt.Errorf("规则 [%s] 的 Docker 容器名 %q 不合法", name, cname)
+		}
+	case strings.HasPrefix(src, "journal:"):
+		unit := strings.TrimSpace(strings.TrimPrefix(src, "journal:"))
+		if !journalUnitRe.MatchString(unit) {
+			return fmt.Errorf("规则 [%s] 的 systemd 单元名 %q 不合法", name, unit)
+		}
+	default:
+		if !strings.HasPrefix(src, "/") || strings.Contains(src, "..") {
+			return fmt.Errorf("规则 [%s] 的日志文件路径 %q 必须是绝对路径且不能包含 '..'", name, src)
+		}
+	}
+	pat := strings.TrimSpace(j.Pattern)
+	if pat == "" {
+		return fmt.Errorf("规则 [%s] 的匹配正则 pattern 不能为空", name)
+	}
+	re, err := regexp.Compile(pat)
+	if err != nil {
+		return fmt.Errorf("规则 [%s] 的匹配正则语法错误: %v", name, err)
+	}
+	if re.NumSubexp() < 1 {
+		return fmt.Errorf("规则 [%s] 的匹配正则必须包含至少 1 个用于提取攻击者 IP 的捕获组 (...)，例如 (?P<ip>[0-9a-fA-F:.]+)", name)
+	}
+	if ig := strings.TrimSpace(j.IgnoreRegex); ig != "" {
+		if _, err := regexp.Compile(ig); err != nil {
+			return fmt.Errorf("规则 [%s] 的忽略正则 ignore_regex 语法错误: %v", name, err)
+		}
+	}
+	if j.WindowSec < 0 || j.WindowSec > 86400 {
+		return fmt.Errorf("规则 [%s] 的统计窗口 window_sec 必须在 10~86400 秒之间", name)
+	}
+	if j.Threshold < 0 || j.Threshold > 10000 {
+		return fmt.Errorf("规则 [%s] 的触发阈值 threshold 必须在 1~10000 次之间", name)
+	}
+	if j.BanHours < -1 || j.BanHours > 8760 {
+		return fmt.Errorf("规则 [%s] 的封禁时长 ban_hours 必须在 -1~8760 之间（-1=沿用全局, 0=永久）", name)
+	}
+	return nil
+}
+
+type FirewallBanPolicy struct {
+	Enabled                bool            `json:"enabled" yaml:"enabled"`
+	PortScanEnabled        bool            `json:"port_scan_enabled" yaml:"port_scan_enabled"`
+	PortScanWindowSec      int             `json:"port_scan_window_sec" yaml:"port_scan_window_sec"`
+	PortScanDistinctPorts  int             `json:"port_scan_distinct_ports" yaml:"port_scan_distinct_ports"`
+	PortScanSinglePortHits int             `json:"port_scan_single_port_hits" yaml:"port_scan_single_port_hits"`
+	HoneypotEnabled        bool            `json:"honeypot_enabled" yaml:"honeypot_enabled"`
+	HoneypotPorts          []int           `json:"honeypot_ports" yaml:"honeypot_ports"`
+	HoneypotHits           int             `json:"honeypot_hits" yaml:"honeypot_hits"`
+	SSHBruteEnabled        bool            `json:"ssh_brute_enabled" yaml:"ssh_brute_enabled"`
+	SSHBruteWindowSec      int             `json:"ssh_brute_window_sec" yaml:"ssh_brute_window_sec"`
+	SSHBruteThreshold      int             `json:"ssh_brute_threshold" yaml:"ssh_brute_threshold"`
+	WebProbeEnabled        bool            `json:"web_probe_enabled" yaml:"web_probe_enabled"`
+	WebProbeThreshold      int             `json:"web_probe_threshold" yaml:"web_probe_threshold"`
+	StrictDropBanEnabled   bool            `json:"strict_drop_ban_enabled" yaml:"strict_drop_ban_enabled"`
+	StrictDropThreshold    int             `json:"strict_drop_threshold" yaml:"strict_drop_threshold"`
+	CBlockEnabled          bool            `json:"cblock_enabled" yaml:"cblock_enabled"`
+	CBlockWindowMin        int             `json:"cblock_window_min" yaml:"cblock_window_min"`
+	CBlockUniqueIPs        int             `json:"cblock_unique_ips" yaml:"cblock_unique_ips"`
+	CBlockBanHours         int             `json:"cblock_ban_hours" yaml:"cblock_ban_hours"`
+	CrossNodeEnabled       bool            `json:"cross_node_enabled" yaml:"cross_node_enabled"`
+	CrossNodeWindowMin     int             `json:"cross_node_window_min" yaml:"cross_node_window_min"`
+	CrossNodeMinNodes      int             `json:"cross_node_min_nodes" yaml:"cross_node_min_nodes"`
+	CrossNodeBanHours      int             `json:"cross_node_ban_hours" yaml:"cross_node_ban_hours"`
+	BaseBanHours           int             `json:"base_ban_hours" yaml:"base_ban_hours"`
+	RepeatBanEnabled       bool            `json:"repeat_ban_enabled" yaml:"repeat_ban_enabled"`
+	RepeatSecondHours      int             `json:"repeat_second_hours" yaml:"repeat_second_hours"`
+	RepeatPermAt           int             `json:"repeat_perm_at" yaml:"repeat_perm_at"`
+	CustomJails            []CustomLogJail `json:"custom_jails,omitempty" yaml:"custom_jails,omitempty"`
+}
+
+func DefaultFirewallBanPolicy() FirewallBanPolicy {
+	return FirewallBanPolicy{
+		Enabled:                true,
+		PortScanEnabled:        true,
+		PortScanWindowSec:      300,
+		PortScanDistinctPorts:  4,
+		PortScanSinglePortHits: 12,
+		HoneypotEnabled:        true,
+		HoneypotPorts:          []int{23, 445, 1433, 3389, 5900, 6379, 27017},
+		HoneypotHits:           1,
+		SSHBruteEnabled:        true,
+		SSHBruteWindowSec:      300,
+		SSHBruteThreshold:      5,
+		WebProbeEnabled:        true,
+		WebProbeThreshold:      3,
+		StrictDropBanEnabled:   true,
+		StrictDropThreshold:    6,
+		CBlockEnabled:          true,
+		CBlockWindowMin:        30,
+		CBlockUniqueIPs:        3,
+		CBlockBanHours:         72,
+		CrossNodeEnabled:       true,
+		CrossNodeWindowMin:     30,
+		CrossNodeMinNodes:      2,
+		CrossNodeBanHours:      168,
+		BaseBanHours:           24,
+		RepeatBanEnabled:       true,
+		RepeatSecondHours:      168,
+		RepeatPermAt:           3,
+	}
+}
+
+func (p FirewallBanPolicy) Normalized() FirewallBanPolicy {
+	clamp := func(v, lo, hi, def int) int {
+		if v <= 0 {
+			return def
+		}
+		if v < lo {
+			return lo
+		}
+		if v > hi {
+			return hi
+		}
+		return v
+	}
+	p.PortScanWindowSec = clamp(p.PortScanWindowSec, 30, 3600, 300)
+	p.PortScanDistinctPorts = clamp(p.PortScanDistinctPorts, 2, 100, 4)
+	p.PortScanSinglePortHits = clamp(p.PortScanSinglePortHits, 3, 500, 12)
+	p.HoneypotHits = clamp(p.HoneypotHits, 1, 20, 1)
+	p.SSHBruteWindowSec = clamp(p.SSHBruteWindowSec, 30, 3600, 300)
+	p.SSHBruteThreshold = clamp(p.SSHBruteThreshold, 2, 100, 5)
+	p.WebProbeThreshold = clamp(p.WebProbeThreshold, 1, 50, 3)
+	p.StrictDropThreshold = clamp(p.StrictDropThreshold, 2, 200, 6)
+	p.CBlockWindowMin = clamp(p.CBlockWindowMin, 5, 1440, 30)
+	p.CBlockUniqueIPs = clamp(p.CBlockUniqueIPs, 2, 50, 3)
+	if p.CBlockBanHours < 0 {
+		p.CBlockBanHours = 72
+	}
+	if p.CBlockBanHours > 8760 {
+		p.CBlockBanHours = 8760
+	}
+	p.CrossNodeWindowMin = clamp(p.CrossNodeWindowMin, 5, 1440, 30)
+	p.CrossNodeMinNodes = clamp(p.CrossNodeMinNodes, 2, 20, 2)
+	if p.CrossNodeBanHours < 0 {
+		p.CrossNodeBanHours = 168
+	}
+	if p.CrossNodeBanHours > 8760 {
+		p.CrossNodeBanHours = 8760
+	}
+	if p.BaseBanHours < 0 {
+		p.BaseBanHours = 24
+	}
+	if p.BaseBanHours > 8760 {
+		p.BaseBanHours = 8760
+	}
+	if p.RepeatSecondHours < 0 {
+		p.RepeatSecondHours = 168
+	}
+	if p.RepeatSecondHours > 8760 {
+		p.RepeatSecondHours = 8760
+	}
+	if p.RepeatPermAt < 0 {
+		p.RepeatPermAt = 0
+	}
+	if p.RepeatPermAt > 20 {
+		p.RepeatPermAt = 20
+	}
+	seen := make(map[int]bool)
+	cleaned := make([]int, 0, len(p.HoneypotPorts))
+	for _, pt := range p.HoneypotPorts {
+		if pt > 0 && pt <= 65535 && !seen[pt] {
+			seen[pt] = true
+			cleaned = append(cleaned, pt)
+		}
+	}
+	p.HoneypotPorts = cleaned
+	if len(p.CustomJails) > 0 {
+		seenJails := make(map[string]bool, len(p.CustomJails))
+		cleanJails := make([]CustomLogJail, 0, len(p.CustomJails))
+		for _, j := range p.CustomJails {
+			j.Name = strings.TrimSpace(j.Name)
+			j.Source = strings.TrimSpace(j.Source)
+			j.Pattern = strings.TrimSpace(j.Pattern)
+			j.IgnoreRegex = strings.TrimSpace(j.IgnoreRegex)
+			j.Remark = strings.TrimSpace(j.Remark)
+			if j.Name == "" || seenJails[j.Name] {
+				continue
+			}
+			seenJails[j.Name] = true
+			if j.WindowSec <= 0 {
+				j.WindowSec = 120
+			} else if j.WindowSec < 10 {
+				j.WindowSec = 10
+			} else if j.WindowSec > 86400 {
+				j.WindowSec = 86400
+			}
+			if j.Threshold <= 0 {
+				j.Threshold = 5
+			} else if j.Threshold > 10000 {
+				j.Threshold = 10000
+			}
+			if j.BanHours < -1 {
+				j.BanHours = -1
+			} else if j.BanHours > 8760 {
+				j.BanHours = 8760
+			}
+			var nodes []string
+			for _, n := range j.Nodes {
+				if ns := strings.TrimSpace(n); ns != "" {
+					nodes = append(nodes, ns)
+				}
+			}
+			j.Nodes = nodes
+			cleanJails = append(cleanJails, j)
+			if len(cleanJails) >= 64 {
+				break
+			}
+		}
+		p.CustomJails = cleanJails
+	}
+	return p
+}
+
+func (p FirewallBanPolicy) Validate() error {
+	if len(p.CustomJails) > 64 {
+		return fmt.Errorf("自定义日志规则最多支持 64 条（当前 %d 条）", len(p.CustomJails))
+	}
+	seen := make(map[string]bool, len(p.CustomJails))
+	for _, j := range p.CustomJails {
+		if err := ValidateCustomJail(j); err != nil {
+			return err
+		}
+		name := strings.TrimSpace(j.Name)
+		if seen[name] {
+			return fmt.Errorf("自定义规则名称 [%s] 重复", name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+type FirewallAgentConfig struct {
+	TakeoverEnabled   bool                  `json:"takeover_enabled"`
+	StrictWhitelist   bool                  `json:"strict_whitelist"`
+	RequireConfirm    bool                  `json:"require_confirm"`
+	ConfirmTimeoutSec int                   `json:"confirm_timeout_sec"`
+	Revision          int64                 `json:"revision"`
+	MeshInterface     string                `json:"mesh_interface"`
+	MeshNodeIPs       []string              `json:"mesh_node_ips,omitempty"`
+	UserWhitelist     []string              `json:"user_whitelist,omitempty"`
+	PublicPorts       []FirewallPortRule    `json:"public_ports,omitempty"`
+	StrictExemptPorts []FirewallPortRule    `json:"strict_exempt_ports,omitempty"`
+	BlacklistVersion  int64                 `json:"blacklist_version"`
+	Blacklist         []BlacklistEntry      `json:"blacklist,omitempty"`
+	Sensors           FirewallSensorsConfig `json:"sensors"`
+	BanPolicy         *FirewallBanPolicy    `json:"ban_policy,omitempty"`
+}
+
+type DriveAgentConfig struct {
+	Enabled       bool   `json:"enabled"`
+	RootDir       string `json:"root_dir"`
+	WebDAVEnabled bool   `json:"webdav_enabled"`
+	WebDAVBindIP  string `json:"webdav_bind_ip,omitempty"`
+	WebDAVPort    int    `json:"webdav_port,omitempty"`
+}
+
+type ProxyAgentInbound struct {
+	ID         string          `json:"id"`
+	Protocol   string          `json:"protocol"`
+	Tag        string          `json:"tag"`
+	ListenPort int             `json:"listen_port"`
+	Enabled    bool            `json:"enabled"`
+	ConfigJSON json.RawMessage `json:"config_json"`
+}
+
+type ProxyAgentConfig struct {
+	Inbounds []ProxyAgentInbound `json:"inbounds,omitempty"`
+}
+
+// ConfigSyncPayload is pushed from Master -> Agent over WSS whenever a node connects
+// or whenever its profiles/capabilities/module settings are modified on Master.
+type ConfigSyncPayload struct {
+	Revision       int64                  `json:"revision"`
+	NodeAlias      string                 `json:"node_alias"`
+	Tags           []string               `json:"tags"`
+	ProtectedLock  bool                   `json:"protected_lock"`
+	Capabilities   NodeCapabilities       `json:"capabilities"`
+	SSHPublicKeys  []string               `json:"ssh_public_keys,omitempty"`
+	SSHUser        string                 `json:"ssh_user,omitempty"`
+	Profiles       []config.ProfileConfig `json:"profiles"`
+	MeshConfig     *MeshAgentConfig       `json:"mesh_config,omitempty"`
+	FirewallConfig *FirewallAgentConfig   `json:"firewall_config,omitempty"`
+	DriveConfig    *DriveAgentConfig      `json:"drive_config,omitempty"`
+	ProxyConfig    *ProxyAgentConfig      `json:"proxy_config,omitempty"`
+	SiteConfig     *SiteAgentConfig       `json:"site_config,omitempty"`
+}
+
+type ProbeResultPayload struct {
+	NodeID        string            `json:"node_id"`
+	ProfileID     string            `json:"profile_id"`
+	CheckedAt     time.Time         `json:"checked_at"`
+	DurationMs    int64             `json:"duration_ms"`
+	PublicIP      string            `json:"public_ip"`
+	ASN           string            `json:"asn"`
+	Org           string            `json:"org"`
+	IPType        string            `json:"ip_type"`
+	Country       string            `json:"country"`
+	City          string            `json:"city"`
+	RiskScore     int               `json:"risk_score"`
+	GoogleRegion  string            `json:"google_region"`
+	YTPremium     string            `json:"yt_premium"`
+	YTMusic       string            `json:"yt_music"`
+	GoogleCaptcha bool              `json:"google_captcha"`
+	DNSAligned    bool              `json:"dns_aligned"`
+	DNSExitInfo   string            `json:"dns_exit_info"`
+	AIServices    map[string]string `json:"ai_services"`
+	MediaServices map[string]string `json:"media_services"`
+	DNSBLHits     []string          `json:"dnsbl_hits"`
+	Trigger       string            `json:"trigger"`
+}
+
+type MaintenanceEventPayload struct {
+	NodeID         string     `json:"node_id"`
+	ProfileID      string     `json:"profile_id"`
+	OccurredAt     time.Time  `json:"occurred_at"`
+	StateBefore    string     `json:"state_before"`
+	StateAfter     string     `json:"state_after"`
+	ActionsOK      int        `json:"actions_ok"`
+	ActionsBlocked int        `json:"actions_blocked"`
+	PersonaSummary string     `json:"persona_summary"`
+	TriggerReason  string     `json:"trigger_reason"`
+	BackoffUntil   *time.Time `json:"backoff_until,omitempty"`
+}
+
+type IPChangedPayload struct {
+	NodeID    string    `json:"node_id"`
+	ProfileID string    `json:"profile_id"`
+	OldIP     string    `json:"old_ip"`
+	NewIP     string    `json:"new_ip"`
+	ChangedAt time.Time `json:"changed_at"`
+}
+
+type ThreatEventPayload struct {
+	NodeID     string    `json:"node_id"`
+	SourceIP   string    `json:"source_ip"`
+	Category   string    `json:"category"` // ssh_brute | port_scan | web_probe | custom_jail
+	JailName   string    `json:"jail_name,omitempty"`
+	BanHours   *int      `json:"ban_hours,omitempty"` // nil or <0 = use policy default; 0 = permanent; >0 = hours
+	Detail     string    `json:"detail"`
+	Count      int       `json:"count"`
+	Hits       int       `json:"hits,omitempty"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
+type BlacklistDiffPayload struct {
+	Version  int64            `json:"version"`
+	FullSync bool             `json:"full_sync"`
+	Add      []BlacklistEntry `json:"add,omitempty"`
+	Remove   []string         `json:"remove,omitempty"`
+}
+
+type RPCRequestPayload struct {
+	RequestID  string            `json:"request_id"`
+	Service    string            `json:"service"` // drive
+	Method     string            `json:"method"`
+	Params     map[string]string `json:"params,omitempty"`
+	BodyBase64 string            `json:"body_base64,omitempty"`
+}
+
+type RPCResponsePayload struct {
+	RequestID  string            `json:"request_id"`
+	OK         bool              `json:"ok"`
+	Error      string            `json:"error,omitempty"`
+	Meta       map[string]string `json:"meta,omitempty"`
+	BodyBase64 string            `json:"body_base64,omitempty"`
+}
+
+type CommandAction string
+
+const (
+	CmdTriggerProbe         CommandAction = "trigger_probe"
+	CmdTriggerMaintenance   CommandAction = "trigger_maintenance"
+	CmdTriggerIPMaintenance CommandAction = "trigger_ip_maintenance"
+	CmdSelfUpdate           CommandAction = "self_update"
+	CmdSelfUninstall        CommandAction = "self_uninstall"
+	CmdToggleMaintenance    CommandAction = "toggle_maintenance"
+	CmdSetMaintenanceMode   CommandAction = "set_maintenance_mode"
+	CmdRenameAlias          CommandAction = "rename_alias"
+
+	// OmniPulse control commands
+	CmdMeshApply       CommandAction = "mesh_apply"
+	CmdFirewallApply   CommandAction = "firewall_apply"
+	CmdFirewallCommit   CommandAction = "firewall_commit"
+	CmdFirewallRollback CommandAction = "firewall_rollback"
+	CmdFirewallDisable  CommandAction = "firewall_disable"
+	CmdDriveApply      CommandAction = "drive_apply"
+	CmdProxyApply      CommandAction = "proxy_apply"
+	CmdSitesApply      CommandAction = "sites_apply"
+	CmdSSHInjectKey    CommandAction = "ssh_inject_key"
+	CmdSyncBlacklist   CommandAction = "sync_blacklist"
+)
+
+type CommandPayload struct {
+	Action    CommandAction     `json:"action"`
+	ProfileID string            `json:"profile_id,omitempty"`
+	Params    map[string]string `json:"params,omitempty"`
+}
+
+type CommandAckPayload struct {
+	CommandID string `json:"command_id"`
+	NodeID    string `json:"node_id"`
+	OK        bool   `json:"ok"`
+	Message   string `json:"message"`
+}
+
+// TunnelFramePayload multiplexes full-duplex loopback TCP streams (e.g. SSH to 127.0.0.1:<port>)
+// over the existing outbound Agent <-> Master WSS connection so all control-plane features
+// (monitoring, firewall, drive, WebDAV, Web SSH & ShellPilot) share one unified encrypted tunnel.
+type TunnelFramePayload struct {
+	StreamID   string `json:"stream_id"`
+	Kind       string `json:"kind"` // "open" | "open_ok" | "data" | "close"
+	TargetPort int    `json:"target_port,omitempty"`
+	DataBase64 string `json:"data_base64,omitempty"`
+	Error      string `json:"error,omitempty"`
+}

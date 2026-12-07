@@ -1,0 +1,31 @@
+# Compiled binaries and build artifacts
+/dist/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Local runtime data, databases, logs, and secrets
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.pid
+.env
+.env.*
+configs/*.yaml
+configs/*.yml
+configs/*.json
+!configs/*.example.yaml
+
+# IDE and OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*.bak

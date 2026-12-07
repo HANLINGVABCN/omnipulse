@@ -1,0 +1,643 @@
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=60';
+
+let selectedNodeDetailID = '';
+let nodeDetailTab = 'overview'; // 'overview' | 'config'
+
+export function isNodeDetailOpen() {
+  return !!selectedNodeDetailID;
+}
+
+export function openNodeDetail(nodeID, tab = 'overview') {
+  selectedNodeDetailID = nodeID || '';
+  nodeDetailTab = tab === 'config' ? 'config' : 'overview';
+}
+
+export async function renderNodesView(container, ctx = {}) {
+  if (selectedNodeDetailID) {
+    syncHashRoute(`nodes/${encodeURIComponent(selectedNodeDetailID)}/${nodeDetailTab}`);
+    try {
+      await renderNodeDetailPage(container, selectedNodeDetailID, ctx);
+      return;
+    } catch (err) {
+      if (err && err.status === 404) {
+        selectedNodeDetailID = '';
+        toast('该节点已不存在，已返回机器列表', 'info');
+      } else {
+        throw err;
+      }
+    }
+  }
+  syncHashRoute('nodes');
+  await renderNodeListPage(container, ctx);
+}
+
+function envBadgesHTML(sm) {
+  if (!sm) return '';
+  const list = [];
+  if (sm.is_nat) list.push(`<span class="badge warn">NAT 小鸡</span>`);
+  else list.push(`<span class="badge ok">独立公网</span>`);
+  if (sm.has_public_ipv6) list.push(`<span class="badge accent">IPv6</span>`);
+  if (sm.low_memory) list.push(`<span class="badge danger">低内存</span>`);
+  if (sm.is_root === false) list.push(`<span class="badge warn" title="非 root 节点：探针、IP 养护、网盘与代理(>1024)可用；组网 TUN 与防火墙 nft 需 root">非 root</span>`);
+  return list.join('');
+}
+
+async function renderNodeListPage(container, ctx) {
+  const [nodesRaw, meshData, fwData, sshMap, otaData] = await Promise.all([
+    api('/api/nodes'),
+    api('/api/mesh/overview').catch(() => ({ nodes: [] })),
+    api('/api/firewall/overview').catch(() => ({ nodes: [] })),
+    api('/api/ssh/summary').catch(() => ({})),
+    api('/api/ota/status').catch(() => ({ nodes: {}, outdated_count: 0 })),
+  ]);
+  const otaByID = (otaData && otaData.nodes) || {};
+  const nodes = Array.isArray(nodesRaw) ? nodesRaw : [];
+
+  const meshByID = Object.fromEntries((meshData.nodes || []).map(m => [m.node_id, m]));
+  const fwByID = Object.fromEntries((fwData.nodes || []).map(f => [f.node_id, f]));
+
+  const onlineCount = nodes.filter(n => n.status === 'online').length;
+  const meshCount = (meshData.nodes || []).filter(m => m.enabled).length;
+  const fwCount = (fwData.nodes || []).filter(f => f.takeover_enabled).length;
+  const lockCount = nodes.filter(n => n.protected_lock).length;
+
+  container.innerHTML = `
+    <div class="page-head">
+      <div>
+        <div class="page-title">节点</div>
+        <div class="page-desc">统一管理全部机器探针、SSH 自动托管与一键 OTA 更新；点击任意机器进入详情</div>
+      </div>
+      <div class="btn-row">
+        <button id="btnCheckOTAAll" class="btn sm">🔍 检测更新</button>
+        ${otaData.outdated_count > 0 ? `<button id="btnBatchOTAAll" class="btn sm primary">⬆️ 批量更新 (${otaData.outdated_count})</button>` : ''}
+        <button id="btnAddMachine" class="btn primary">+ 添加机器</button>
+      </div>
+    </div>
+
+    <div class="kpi-strip">
+      <div class="kpi-cell"><span class="kpi-k">总机器 / 在线</span><span class="kpi-v">${nodes.length} / <span style="color:var(--ui-ok)">${onlineCount}</span></span></div>
+      <div class="kpi-cell"><span class="kpi-k">已入私有网</span><span class="kpi-v">${meshCount}</span></div>
+      <div class="kpi-cell"><span class="kpi-k">防火墙接管</span><span class="kpi-v">${fwCount}</span></div>
+      <div class="kpi-cell"><span class="kpi-k">待更新子机</span><span class="kpi-v" style="color:${otaData.outdated_count > 0 ? 'var(--ui-warn)' : 'var(--ui-ok)'}">${otaData.outdated_count || 0}</span></div>
+      <div class="kpi-cell"><span class="kpi-k">高敏保护锁</span><span class="kpi-v">${lockCount}</span></div>
+    </div>
+
+    <div class="grid-cards">
+      ${nodes.length === 0 ? `<div class="card muted">暂无节点，点击右上角「+ 添加机器」即可生成带功能开关的一键安装脚本。</div>` : nodes.map(n => {
+        const sm = n.sys_metrics || {};
+        const mn = meshByID[n.id] || {};
+        const fw = fwByID[n.id] || {};
+        const ssh = (sshMap && sshMap[n.id]) || {};
+        const ota = otaByID[n.id] || null;
+        const ipHealth = summarizeProfilesHealth(n.profiles);
+        const memPct = sm.mem_total ? Math.round((sm.mem_used / sm.mem_total) * 100) : 0;
+        const diskPct = sm.disk_total ? Math.round((sm.disk_used / sm.disk_total) * 100) : 0;
+        const cpuPct = Math.round(sm.cpu_percent || 0);
+        const stBadge = n.status === 'online' ? 'ok' : (n.status === 'pending' ? 'warn' : 'danger');
+        const stText = n.status === 'online' ? '在线' : (n.status === 'pending' ? '待安装' : '离线');
+
+        const sshViaTunnel = !!ssh.via_tunnel || ssh.synced_addr === 'agent-tunnel';
+        const sshAddr = sshViaTunnel ? '' : (ssh.synced_addr || (mn.enabled && mn.status === 'running' && mn.mesh_ip ? mn.mesh_ip : (n.public_ipv4 || n.public_ipv6 || '')));
+        const sshUser = ssh.ssh_user || n.ssh_user || '';
+        const sshPort = ssh.ssh_port || n.ssh_port || 0;
+        const linkKind = sshViaTunnel ? 'Agent 专线' : (ssh.via_mesh ? '私网' : '公网');
+        let sshStrip = '';
+        if (ssh.state === 'disabled' || (!n.capabilities?.shellpilot)) {
+          sshStrip = `<span class="muted">SSH 自动托管未开启</span>`;
+        } else if (ssh.auto_pending && !ssh.host_id) {
+          sshStrip = `<span>⏳ SSH 等待上线自动探测端口与用户</span>`;
+        } else if (ssh.state === 'online') {
+          sshStrip = sshViaTunnel
+            ? `<span>🟢 SSH <strong>Agent 加密专线</strong> <span class="mono muted">(${esc(sshUser || 'root')} :${sshPort})</span> · 免密</span>`
+            : `<span>🟢 SSH <strong class="mono">${esc(sshUser)}@${esc(sshAddr)}:${sshPort}</strong> · ${linkKind} · 公钥免密</span>`;
+        } else if (ssh.state === 'connecting' || ssh.state === 'pending') {
+          sshStrip = sshViaTunnel
+            ? `<span>🟡 SSH <strong>Agent 加密专线</strong> · 正在探测...</span>`
+            : `<span>🟡 SSH ${sshAddr ? `<span class="mono">${esc(sshUser || 'auto')}@${esc(sshAddr)}:${sshPort || '?'}</span> · ` : ''}正在探测...</span>`;
+        } else {
+          sshStrip = `<span style="color:var(--ui-danger)">🔴 SSH 离线 · ${esc(ssh.error_zh || ssh.error || '连接失败')}</span><button class="btn sm" data-act="resync-ssh" data-id="${esc(n.id)}" style="margin-left:auto">重同步</button>`;
+        }
+
+        return `
+          <div class="card clickable-card node-open-card" data-node-card="${esc(n.id)}" style="${ipHealth?.cn_locked ? 'border-color:var(--ui-danger)' : ''}">
+            <div class="card-head">
+              <div>
+                <div class="card-title"><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a></div>
+                <div class="muted mono" style="font-size:11px">${esc(n.id)} · ${esc(n.privilege_tier || 'nonroot')}</div>
+              </div>
+              <div class="btn-row">
+                ${ota && ota.updating
+                  ? `<span class="badge accent">⏳ 更新中</span>`
+                  : (ota && ota.update_available && n.status === 'online'
+                    ? `<button class="btn sm primary" data-act="ota-node" data-id="${esc(n.id)}" title="发现新版本，点击立即热更新" style="padding:2px 8px;font-size:11.5px">⬆️ 更新</button>`
+                    : '')}
+                <span class="badge ${stBadge}">${stText}</span>
+                <a data-nav href="/nodes/${encodeURIComponent(n.id)}/overview" style="color:var(--ui-accent);font-size:12px;font-weight:600;text-decoration:none">详情 ›</a>
+              </div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:11.5px">
+              ${n.public_ipv4 ? `<span class="badge mono">公网 ${esc(n.public_ipv4)}</span>` : ''}
+              ${mn.enabled && mn.mesh_ip ? `<span class="badge accent mono">私网 ${esc(mn.mesh_ip)}</span>` : ''}
+              ${renderIPHealthBadges(ipHealth)}
+              ${envBadgesHTML(n.sys_metrics)}
+              ${fw.takeover_enabled ? `<span class="badge ${fw.state === 'pending_confirm' ? 'warn' : fw.strict_whitelist ? 'warn' : 'ok'}">${fw.state === 'pending_confirm' ? '⏳ 防火墙待确认' : fw.strict_whitelist ? '🛡️ 严格白名单' : '🛡️ 防火墙'}</span>` : ''}
+              ${fw.state === 'rolled_back' ? `<span class="badge danger">↩️ 防火墙已回滚</span>` : ''}
+            </div>
+
+            <div style="display:grid;gap:7px;font-size:12px;margin-bottom:12px">
+              <div>
+                <div style="display:flex;justify-content:space-between"><span>CPU (${sm.cpu_cores || '-'}核)</span><span class="mono">${cpuPct}% · Load ${(sm.load1 || 0).toFixed(2)}</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, cpuPct)}%"></div></div>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between"><span>内存</span><span class="mono">${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} (${memPct}%)</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, memPct)}%"></div></div>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between"><span>磁盘</span><span class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)} (${diskPct}%)</span></div>
+                <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, diskPct)}%"></div></div>
+              </div>
+              <div class="muted mono" style="font-size:11px;display:flex;justify-content:space-between">
+                <span>↓ ${fmtBytes(sm.net_rx_rate)}/s · ↑ ${fmtBytes(sm.net_tx_rate)}/s</span>
+                <span>${esc(sm.os || '')}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;padding:6px 8px;border-radius:6px;background:var(--ui-surface-2);border:1px solid var(--ui-border);font-size:11.5px;flex-wrap:wrap">
+                ${sshStrip}
+              </div>
+            </div>
+
+            <div class="btn-row node-card-actions">
+              <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">节点详情</a>
+              <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">打开 SSH</a>
+              <button class="btn sm" data-act="reissue" data-id="${esc(n.id)}">重签命令</button>
+              <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}">删除</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+
+  document.getElementById('btnAddMachine').onclick = () => openProvisionModal(container, ctx);
+  document.getElementById('btnCheckOTAAll').onclick = async () => {
+    try {
+      const st = await api('/api/ota/status');
+      toast(st.outdated_count > 0 ? `检测到 ${st.outdated_count} 台在线子机有新版本可更新（目标 v${st.master_version}）` : `全部在线子机均为最新版本（v${st.master_version}）`, st.outdated_count > 0 ? 'warn' : 'ok');
+      renderNodesView(container, ctx);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const btnBatchOTA = document.getElementById('btnBatchOTAAll');
+  if (btnBatchOTA) {
+    btnBatchOTA.onclick = async () => {
+      try {
+        const res = await api('/api/ota/update', { method: 'POST', json: {} });
+        toast(`已向 ${res.sent || 0} 台在线子机下发 OTA 热更新（v${res.target_version || ''}），完成后将自动刷新`, 'ok');
+        renderNodesView(container, ctx);
+        scheduleFollowUpRefresh('nodes-ota', async () => {
+          await renderNodesView(container, ctx);
+          const st = await api('/api/ota/status').catch(() => null);
+          return !!(st && (st.outdated_count || 0) === 0 && !Object.values(st.nodes || {}).some(x => x && x.updating));
+        }, [2000, 5000, 9000, 14000, 20000]);
+      } catch (e) { toast(e.message, 'err'); }
+    };
+  }
+
+  container.querySelectorAll('.node-card-actions').forEach(row => {
+    row.onclick = (e) => e.stopPropagation();
+  });
+
+  container.querySelectorAll('.node-open-card').forEach(card => {
+    card.onclick = (e) => {
+      if (e.target.closest('a, button, input, select, label')) return;
+      navigateTo(`nodes/${encodeURIComponent(card.dataset.nodeCard)}/overview`);
+    };
+  });
+
+  container.querySelectorAll('[data-act]').forEach(btn => {
+    btn.onclick = async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.id;
+      const act = btn.dataset.act;
+      if (act === 'detail') {
+        selectedNodeDetailID = id;
+        nodeDetailTab = 'overview';
+        renderNodesView(container, ctx);
+      } else if (act === 'reissue') {
+        const res = await api('/api/nodes/reissue-install', { method: 'POST', json: { node_id: id } });
+        showInstallScriptModal(res);
+      } else if (act === 'ssh' && ctx.switchView) {
+        ctx.switchView('terminal', {
+          openHostId: btn.dataset.hostId || '',
+          openHostName: btn.dataset.hostName || '',
+        });
+      } else if (act === 'ota-node') {
+        try {
+          const res = await api('/api/ota/update', { method: 'POST', json: { node_id: id } });
+          toast(`已向节点下发热更新（目标 v${res.target_version || ''}），约 3~10 秒后自动刷新状态`, 'ok');
+          renderNodesView(container, ctx);
+          scheduleFollowUpRefresh('nodes-ota-' + id, async () => {
+            await renderNodesView(container, ctx);
+            const st = await api('/api/ota/status').catch(() => null);
+            const info = st && st.nodes && st.nodes[id];
+            return !!(info && !info.updating && !info.update_available);
+          }, [2000, 5000, 9000, 14000, 20000]);
+        } catch (err) { toast(err.message, 'err'); }
+      } else if (act === 'resync-ssh') {
+        await api('/api/integrations/shellpilot/sync', { method: 'POST' });
+        toast('已重新下发公钥并同步至 SSH 终端', 'ok');
+        scheduleFollowUpRefresh('nodes-ssh', () => renderNodesView(container, ctx), [1500, 4500]);
+      } else if (act === 'del') {
+        if (!confirm(`确定删除节点 ${id}？（在线子机将自动触发远程卸载，并自动清理内置 SSH 托管主机）`)) return;
+        await api(`/api/nodes/${encodeURIComponent(id)}?uninstall=1`, { method: 'DELETE' });
+        toast('节点已删除', 'ok');
+        renderNodesView(container, ctx);
+      }
+    };
+  });
+}
+
+async function renderNodeDetailPage(container, nodeID, ctx) {
+  const [d, sshMap, otaData] = await Promise.all([
+    api(`/api/nodes/${encodeURIComponent(nodeID)}/detail`),
+    api('/api/ssh/summary').catch(() => ({})),
+    api('/api/ota/status').catch(() => ({ nodes: {} })),
+  ]);
+  const nodeOTA = (otaData && otaData.nodes && otaData.nodes[nodeID]) || null;
+  const n = d.node || {};
+  const sm = n.sys_metrics || null;
+  const mn = d.mesh || {};
+  const fp = d.firewall || {};
+  const di = d.drive || {};
+  const rt = d.runtime || {};
+  const iph = d.ip_health || summarizeProfilesHealth(n.profiles);
+  const inbs = Array.isArray(d.proxy_inbounds) ? d.proxy_inbounds : [];
+  const listening = Array.isArray(d.listening_ports) ? d.listening_ports : [];
+  const ssh = (sshMap && sshMap[nodeID]) || {};
+  const caps = n.capabilities || {};
+
+  const permLabel = !sm ? '待上报' : (sm.is_root === true ? 'root (完整托管)' : '普通用户 (非 root)');
+  const driveEffective = (rt.drive && rt.drive.root_dir) || di.root_dir || '/srv/omnipulse-drive';
+
+  container.innerHTML = `
+    <div class="breadcrumb-bar">
+      <div class="crumb-left">
+        <a class="btn sm" data-nav href="/nodes">← 返回机器列表</a>
+        <div class="crumb-trail"><a class="crumb-link" data-nav href="/nodes">节点</a><span class="muted">/</span><span>${esc(n.alias || nodeID)}</span></div>
+      </div>
+      <div class="btn-row" style="flex-wrap:wrap">
+        <button id="btnNodeCheckOTA" class="btn sm">🔍 检测更新</button>
+        ${n.node_type !== 'proxy' ? `<button id="btnNodeRunOTA" class="btn sm ${nodeOTA && nodeOTA.update_available ? 'primary' : ''}" ${n.status !== 'online' ? 'disabled' : ''}>${nodeOTA && nodeOTA.updating ? '⏳ 更新中...' : (nodeOTA && nodeOTA.update_available ? '⬆️ 立即更新' : '⬆️ 更新子机')}</button>` : ''}
+        <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || nodeID)}">💻 打开 SSH</a>
+        <a class="btn sm" data-nav href="/docker/${encodeURIComponent(nodeID)}">🐳 容器</a>
+        <a class="btn sm" data-nav href="/sites/${encodeURIComponent(nodeID)}">🌐 网站</a>
+        <a class="btn sm" data-nav href="/mesh/${encodeURIComponent(nodeID)}">🕸️ 组网</a>
+        <a class="btn sm" data-nav href="/firewall/${encodeURIComponent(nodeID)}/ports">🛡️ 防火墙</a>
+        <a class="btn sm" data-nav href="/proxy/${encodeURIComponent(nodeID)}">🚀 代理</a>
+        <a class="btn sm" data-nav href="/drive/${encodeURIComponent(nodeID)}">📁 网盘</a>
+        <a class="btn sm" data-nav href="/ipcare">🌍 IP 养护</a>
+      </div>
+    </div>
+
+    ${sm && sm.is_root === false ? `
+      <div class="callout-warn">
+        ℹ️ <strong>非 root 权限运行说明</strong>：当前节点以普通用户运行（<code>${esc(n.privilege_tier || 'nonroot')}</code>）。<br>
+        ✅ <strong>完整支持</strong>：系统探针、SSH 免密同步、IP 养护、多机网盘（自动回退可写目录）、代理协议（自动下载 sing-box，监听 >1024 端口）。<br>
+        ⚠️ <strong>受限模块</strong>：EasyTier 私有组网（创建 TUN 虚拟网卡）与 nftables 防火墙接管需 root 或 <code>CAP_NET_ADMIN</code> 权限。
+      </div>
+    ` : ''}
+
+    ${iph?.cn_locked ? `
+      <div class="callout-danger">
+        🚨 <strong>IP 养护告警</strong>：该节点出口 IP 当前为 <strong>Google 送中 (CN_LOCKED)</strong>（风险分 ${iph.risk_score || 0}），请前往「IP 养护」处理或使用纯净订阅自动过滤。
+      </div>
+    ` : ''}
+
+    <div class="sub-tabs">
+      <a class="tab-btn ${nodeDetailTab === 'overview' ? 'active' : ''}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/overview">环境诊断与监听端口</a>
+      <a class="tab-btn ${nodeDetailTab === 'config' ? 'active' : ''}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/config">能力开关、NAT与编辑</a>
+    </div>
+
+    ${nodeDetailTab === 'overview' ? `
+      <div class="kpi-strip">
+        <div class="kpi-cell"><span class="kpi-k">在线状态</span><span class="kpi-v" style="font-size:14px;color:${n.status === 'online' ? 'var(--ui-ok)' : 'var(--ui-danger)'}">${n.status === 'online' ? '在线' : esc(n.status)}</span></div>
+        <div class="kpi-cell"><span class="kpi-k">版本 / 校验</span><span class="kpi-v" style="font-size:13px">${nodeOTA ? (nodeOTA.updating ? '<span style="color:var(--ui-accent)">⏳ 更新中</span>' : (nodeOTA.update_available ? `<span style="color:var(--ui-warn)">v${esc(nodeOTA.agent_version || '?')} → 有更新</span>` : `<span style="color:var(--ui-ok)">✓ 最新 v${esc(nodeOTA.agent_version || '')}</span>`)) : esc(n.agent_version || '-')}</span></div>
+        <div class="kpi-cell"><span class="kpi-k">网络环境</span><span class="kpi-v" style="font-size:14px">${!sm ? '待上报' : (sm.is_nat ? 'NAT 小鸡' : '独立公网')}</span></div>
+        <div class="kpi-cell"><span class="kpi-k">内存规格</span><span class="kpi-v" style="font-size:14px">${sm ? fmtBytes(sm.mem_total) : '-'}</span></div>
+        <div class="kpi-cell"><span class="kpi-k">运行权限</span><span class="kpi-v" style="font-size:13px">${esc(permLabel)}</span></div>
+      </div>
+
+      <div class="form-grid">
+        <div class="card">
+          <div class="card-head"><div class="card-title">系统、组件与 IP 健康诊断</div></div>
+          <div style="display:grid;gap:8px;font-size:12.5px">
+            <div><span class="muted">系统版本：</span><strong>${esc(sm?.os || '-')} (${esc(sm?.arch || '-')})</strong></div>
+            <div><span class="muted">主机名 / 核数：</span><span class="mono">${esc(sm?.hostname || '-')} · ${sm?.cpu_cores || '-'} vCPU</span></div>
+            <div><span class="muted">公网 IPv4 / IPv6：</span><span class="mono">${esc(n.public_ipv4 || '-')} / ${esc(n.public_ipv6 || (sm?.has_public_ipv6 ? '有 IPv6' : '无'))}</span></div>
+            <div><span class="muted">本机网卡 IPv4：</span><span class="mono">${esc((sm?.local_ipv4s || []).join(', ') || '-')}</span></div>
+            <div><span class="muted">NAT 端口段：</span><span class="mono">${esc(d.nat_port_range || '未限制')}</span></div>
+            <div><span class="muted">IP 养护状态：</span>${renderIPHealthBadges(iph) || '<span class="muted">暂无巡检记录</span>'}</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span class="muted">运行组件：</span>
+              <span class="badge ${sm?.has_easytier ? 'ok' : ''}">EasyTier: ${sm?.has_easytier ? '已就绪' : '按需自动拉取'}</span>
+              <span class="badge ${sm?.has_singbox ? 'ok' : ''}">sing-box: ${sm?.has_singbox ? '已就绪' : '按需自动拉取'}</span>
+              <span class="badge ${sm?.has_nft ? 'ok' : 'warn'}">nftables: ${sm?.has_nft ? '已装' : '未装'}</span>
+              <span class="badge ${sm?.has_python3 ? 'ok' : 'warn'}">Python3(网盘): ${sm?.has_python3 ? '已装' : '未装'}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><div class="card-title">各模块实时挂载状态</div></div>
+          <div style="display:grid;gap:8px;font-size:12.5px">
+            <div><span class="muted">统一连接通道：</span><span class="badge ${n.status === 'online' ? 'ok' : 'warn'}">${n.status === 'online' ? '⚡ Agent 加密专线（在线）' : '离线'}</span> <span class="muted" style="font-size:11.5px">监控 · 防火墙 · 网盘 · WebDAV · SSH 均默认走专线（断联时自动切组网/公网兜底）</span></div>
+            <div><span class="muted">SSH 终端托管：</span>${(ssh.via_tunnel || ssh.synced_addr === 'agent-tunnel') ? `<strong>Agent 加密专线</strong> <span class="mono muted">(${esc(ssh.ssh_user || n.ssh_user || 'root')} · :${ssh.ssh_port || n.ssh_port || '?'})</span>` : `<strong class="mono">${esc(ssh.ssh_user || n.ssh_user || '自动')}@${esc(ssh.synced_addr || n.public_ipv4 || '-')}:${ssh.ssh_port || n.ssh_port || '?'}</strong>`} <span class="badge ${ssh.state === 'online' ? 'ok' : 'warn'}">${esc(ssh.state || 'pending')}</span></div>
+            <div><span class="muted">防火墙联防：</span><span>${fp.takeover_enabled ? `${fp.strict_whitelist ? '严格白名单' : '接管中'} (${(fp.public_ports || []).length} 端口 · ${esc(fp.state || 'active')})` : (fp.state === 'rolled_back' ? '已自动回滚' : '未接管')}</span>${rt.firewall?.last_err ? ` <span style="color:var(--ui-danger)">· ${esc(rt.firewall.last_err)}</span>` : ''}</div>
+            <div><span class="muted">代理协议：</span><span>${inbs.filter(x => x.enabled).length} 个已开启</span>${rt.proxy?.last_err ? ` <span style="color:var(--ui-danger)">· ${esc(rt.proxy.last_err)}</span>` : ''}</div>
+            <div><span class="muted">多机网盘：</span><span class="mono">${di.enabled ? esc(driveEffective) : '未开启'}</span>${di.enabled ? ` <span class="badge ok">网页与域名 WebDAV 走专线</span>` : ''}${rt.drive?.webdav_on ? ` <span class="badge mono" title="仅加入 EasyTier 局域网的机器可内网直连">内网直连 ${esc(rt.drive.webdav_addr || '')}</span>` : ''}</div>
+            <div><span class="muted">多机私有组网（可选）：</span><span class="mono">${mn.enabled ? `${esc(mn.mesh_ip || 'DHCP')} (${esc(mn.status || 'stopped')})` : '未启用'}</span> <span class="muted" style="font-size:11.5px">${mn.enabled ? '· 仅多机内网互访需要' : '· 不影响面板 / SSH / 网盘'}</span>${rt.mesh?.last_err ? ` <span style="color:var(--ui-danger)">· ${esc(rt.mesh.last_err)}</span>` : ''}</div>
+          </div>
+        </div>
+      </div>
+
+      ${renderListeningPortsPanel(listening, { publicPorts: fp.public_ports || [], strictExemptPorts: fp.strict_exempt_ports || [], sshPort: n.ssh_port || 22, takeover: !!fp.takeover_enabled, strictWhitelist: !!fp.strict_whitelist })}
+    ` : `
+      <div class="card">
+        <div class="card-head"><div class="card-title">基础信息、SSH 与 NAT 环境配置</div></div>
+        <div class="form-grid">
+          <div class="form-row"><label>机器备注名称（同步更新 SSH 终端主机名）</label><input id="ndAlias" class="input" value="${esc(n.alias || '')}"></div>
+          <div class="form-row"><label>NAT 可用端口段（NAT 鸡选填，如 20000-20050）</label><input id="ndNatRange" class="input mono" value="${esc(d.nat_port_range || '')}" placeholder="如 20000-20050"></div>
+          <div class="form-row"><label>SSH 用户名（留空自动识别）</label><input id="ndSSHUser" class="input mono" value="${esc(n.ssh_user || '')}"></div>
+          <div class="form-row"><label>SSH 端口（留空自动探测）</label><input id="ndSSHPort" class="input mono" type="number" value="${n.ssh_port || ''}"></div>
+          <div class="form-row"><label>网盘根目录</label><input id="ndDriveRoot" class="input mono" value="${esc(di.root_dir || '/srv/omnipulse-drive')}"></div>
+        </div>
+        <div class="btn-row" style="margin-top:12px">
+          <button id="btnNdSaveMeta" class="btn primary sm">保存信息并同步</button>
+          <button id="btnNdReissue" class="btn sm">重签安装命令</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><div class="card-title">能力开关与高敏保护锁</div></div>
+        <div class="check-grid">
+          <label class="check-item"><input type="checkbox" id="capMesh" ${caps.mesh ? 'checked' : ''}> 🕸️ EasyTier 私有组网</label>
+          <label class="check-item"><input type="checkbox" id="capFW" ${caps.firewall ? 'checked' : ''}> 🛡️ 防火墙接管与联防</label>
+          <label class="check-item"><input type="checkbox" id="capDrive" ${caps.drive ? 'checked' : ''}> 📁 多机网盘托管</label>
+          <label class="check-item"><input type="checkbox" id="capIPCare" ${caps.ip_care ? 'checked' : ''}> 🌍 IP 养护与送中纠偏</label>
+          <label class="check-item"><input type="checkbox" id="capProxy" ${caps.proxy_deploy ? 'checked' : ''}> 🚀 一键代理协议部署</label>
+          <label class="check-item"><input type="checkbox" id="capSSH" ${caps.shellpilot ? 'checked' : ''}> 💻 自动同步至内置 SSH 终端</label>
+        </div>
+        <label class="check-item" style="margin-top:10px;border-color:var(--ui-warn)">
+          <input type="checkbox" id="capLock" ${n.protected_lock ? 'checked' : ''}> 🔒 高敏保护锁（硬锁定禁止改写组网 / 防火墙 / 代理协议）
+        </label>
+        <div class="btn-row" style="margin-top:12px;justify-content:space-between">
+          <button id="btnNdSaveCaps" class="btn primary sm">保存能力开关</button>
+          <button id="btnNdDelete" class="btn danger sm">删除节点并远程卸载</button>
+        </div>
+      </div>
+    `}
+  `;
+
+  // Navigation links, breadcrumbs, and tabs use real <a data-nav href="/..."> elements.
+  const btnDetailCheckOTA = document.getElementById('btnNodeCheckOTA');
+  if (btnDetailCheckOTA) {
+    btnDetailCheckOTA.onclick = async () => {
+      btnDetailCheckOTA.disabled = true; btnDetailCheckOTA.textContent = '⏳ 检测中...';
+      try {
+        const st = await api('/api/ota/status');
+        const info = st && st.nodes && st.nodes[nodeID];
+        if (info && info.update_available) {
+          toast(`发现新版本（当前 ${info.binary_sha256 || info.agent_version || '?'} → 目标 ${info.target_sha256 || info.target_version}）`, 'warn');
+        } else {
+          toast(`该节点已是最新版本（v${(info && info.agent_version) || st.master_version || ''}）`, 'ok');
+        }
+        await renderNodesView(container, ctx);
+      } catch (err) {
+        btnDetailCheckOTA.disabled = false; btnDetailCheckOTA.textContent = '🔍 检测更新';
+        toast(err.message, 'err');
+      }
+    };
+  }
+  const btnDetailRunOTA = document.getElementById('btnNodeRunOTA');
+  if (btnDetailRunOTA) {
+    btnDetailRunOTA.onclick = async () => {
+      const orig = btnDetailRunOTA.textContent;
+      btnDetailRunOTA.disabled = true; btnDetailRunOTA.textContent = '⏳ 下发中...';
+      try {
+        const res = await api('/api/ota/update', { method: 'POST', json: { node_id: nodeID } });
+        toast(`已向「${n.alias || nodeID}」下发热更新（v${res.target_version || ''}），完成后自动刷新`, 'ok');
+        await renderNodesView(container, ctx);
+        scheduleFollowUpRefresh('node-detail-ota-' + nodeID, async () => {
+          await renderNodesView(container, ctx);
+          const st = await api('/api/ota/status').catch(() => null);
+          const info = st && st.nodes && st.nodes[nodeID];
+          if (info && !info.updating && !info.update_available) {
+            toast(`✓ 节点「${n.alias || nodeID}」已更新至最新版本`, 'ok');
+            return true;
+          }
+          return false;
+        }, [2500, 5500, 9500, 14500, 20000]);
+      } catch (err) {
+        btnDetailRunOTA.disabled = false; btnDetailRunOTA.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
+
+  const btnSaveMeta = document.getElementById('btnNdSaveMeta');
+  if (btnSaveMeta) {
+    btnSaveMeta.onclick = async () => {
+      try {
+        await api(`/api/nodes/${encodeURIComponent(nodeID)}/meta`, {
+          method: 'PUT',
+          json: {
+            alias: document.getElementById('ndAlias').value.trim(),
+            ssh_user: document.getElementById('ndSSHUser').value.trim(),
+            ssh_port: Number(document.getElementById('ndSSHPort').value) || 0,
+            drive_root_dir: document.getElementById('ndDriveRoot').value.trim(),
+          },
+        });
+        await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/env`, {
+          method: 'PUT',
+          json: { nat_port_range: document.getElementById('ndNatRange').value.trim() },
+        });
+        toast('节点信息已保存并热推送', 'ok');
+        renderNodesView(container, ctx);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    };
+  }
+
+  const btnReissue = document.getElementById('btnNdReissue');
+  if (btnReissue) {
+    btnReissue.onclick = async () => {
+      const res = await api('/api/nodes/reissue-install', { method: 'POST', json: { node_id: nodeID } });
+      showInstallScriptModal(res);
+    };
+  }
+
+  const btnSaveCaps = document.getElementById('btnNdSaveCaps');
+  if (btnSaveCaps) {
+    btnSaveCaps.onclick = async () => {
+      await api(`/api/nodes/${encodeURIComponent(nodeID)}/capabilities`, {
+        method: 'PUT',
+        json: {
+          protected_lock: document.getElementById('capLock').checked,
+          ssh_port: n.ssh_port || 0,
+          ssh_user: n.ssh_user || '',
+          capabilities: {
+            mesh: document.getElementById('capMesh').checked,
+            firewall: document.getElementById('capFW').checked,
+            drive: document.getElementById('capDrive').checked,
+            ip_care: document.getElementById('capIPCare').checked,
+            proxy_deploy: document.getElementById('capProxy').checked,
+            shellpilot: document.getElementById('capSSH').checked,
+          },
+        },
+      });
+      toast('能力开关已更新', 'ok');
+      renderNodesView(container, ctx);
+    };
+  }
+
+  const btnDel = document.getElementById('btnNdDelete');
+  if (btnDel) {
+    btnDel.onclick = async () => {
+      if (!confirm(`确定删除节点 ${nodeID}？（在线子机将自动触发远程卸载，并清理内置 SSH 托管主机）`)) return;
+      await api(`/api/nodes/${encodeURIComponent(nodeID)}?uninstall=1`, { method: 'DELETE' });
+      selectedNodeDetailID = '';
+      toast('节点已删除', 'ok');
+      renderNodesView(container, ctx);
+    };
+  }
+}
+
+function buildRegionOptionsHTML(data) {
+  if (!data || !Array.isArray(data.continents)) {
+    return '<option value="US-CA-Los_Angeles">美国 · 洛杉矶</option><option value="JP-Tokyo">日本 · 东京</option><option value="TW-Taipei">台湾 · 台北</option><option value="HK-Hong_Kong">中国香港</option>';
+  }
+  const groups = [];
+  for (const cont of data.continents) {
+    for (const c of (cont.countries || [])) {
+      const opts = [];
+      for (const st of (c.states || [])) {
+        for (const city of (st.cities || [])) {
+          opts.push(`<option value="${esc(city.id)}">${esc(city.label || city.name || city.id)}</option>`);
+        }
+      }
+      if (opts.length) {
+        groups.push(`<optgroup label="${esc(cont.name)} · ${esc(c.name)}">${opts.join('')}</optgroup>`);
+      }
+    }
+  }
+  return groups.join('') || '<option value="US-CA-Los_Angeles">美国 · 洛杉矶</option>';
+}
+
+async function openProvisionModal(container, ctx) {
+  let regionOptionsHTML = '';
+  try {
+    const data = await api('/api/regions');
+    regionOptionsHTML = buildRegionOptionsHTML(data);
+  } catch {
+    regionOptionsHTML = buildRegionOptionsHTML(null);
+  }
+
+  const card = showModal(`
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3>添加机器（带功能开关生成命令）</h3>
+      <button class="btn sm" id="mClose">✕</button>
+    </div>
+    <div class="form-grid">
+      <div class="form-row"><label>机器备注名称</label><input id="pAlias" class="input" placeholder="例如：日本ARM跳板"></div>
+      <div class="form-row"><label>节点 ID（留空自动生成）</label><input id="pNodeID" class="input mono" placeholder="如 jp-arm-01"></div>
+    </div>
+    <div class="form-row"><label>目标地区（完整全球目录，上线后可在 IP 养护配多出口）</label>
+      <select id="pRegion">${regionOptionsHTML}</select>
+    </div>
+
+    <details style="background:var(--ui-surface-2);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:8px 10px">
+      <summary style="cursor:pointer;font-size:12px;color:var(--ui-text-2)">⚙️ 高级选项（SSH 端口/用户默认上线自动探测，无需手填）</summary>
+      <div class="form-grid" style="margin-top:8px">
+        <div class="form-row"><label>SSH 用户名（留空自动识别）</label><input id="pSSHUser" class="input mono" value="" placeholder="上线自动识别"></div>
+        <div class="form-row"><label>SSH 端口（留空自动探测）</label><input id="pSSHPort" class="input mono" type="number" value="" placeholder="上线自动探测"></div>
+      </div>
+      <div class="form-row" style="margin-top:8px"><label>网盘根目录</label><input id="pDriveRoot" class="input mono" value="/srv/omnipulse-drive"></div>
+    </details>
+
+    <div class="form-row">
+      <label>安装后自动启用的能力开关</label>
+      <div class="check-grid">
+        <label class="check-item"><input type="checkbox" id="cMesh"> 🕸️ 多机私有组网 EasyTier（可选 · 仅机器间内网直连需要）</label>
+        <label class="check-item"><input type="checkbox" id="cFW"> 🛡️ 接管防火墙 + 全局联防（上线自动扫描放行已有公网端口）</label>
+        <label class="check-item"><input type="checkbox" id="cDrive" checked> 📁 自动扫描创建多机网盘</label>
+        <label class="check-item"><input type="checkbox" id="cIPCare" checked> 🌍 开启 IP 质量与送中养护</label>
+        <label class="check-item"><input type="checkbox" id="cSSH" checked> 💻 注入 SSH 公钥（自动同步至 SSH 终端）</label>
+      </div>
+    </div>
+    <label class="check-item" style="border-color:var(--ui-warn)">
+      <input type="checkbox" id="cLock"> ⚠️ 设为【高敏保护机】（仅做监控，硬锁定禁止改写组网/防火墙/梯子）
+    </label>
+
+    <div class="btn-row" style="justify-content:flex-end">
+      <button class="btn" id="mCancel">取消</button>
+      <button class="btn primary" id="mSubmit">生成一键安装命令</button>
+    </div>
+  `);
+
+  card.querySelector('#mClose').onclick = closeModal;
+  card.querySelector('#mCancel').onclick = closeModal;
+  card.querySelector('#cLock').onchange = (e) => {
+    const dis = e.target.checked;
+    ['#cMesh', '#cFW'].forEach(sel => {
+      const el = card.querySelector(sel);
+      if (!el) return;
+      if (dis) el.checked = false;
+      el.disabled = dis;
+    });
+  };
+  card.querySelector('#mSubmit').onclick = async () => {
+    const res = await api('/api/nodes/provision', {
+      method: 'POST',
+      json: {
+        node_id: card.querySelector('#pNodeID').value.trim(),
+        node_type: 'agent',
+        alias: card.querySelector('#pAlias').value.trim(),
+        region_id: card.querySelector('#pRegion').value,
+        drive_root_dir: card.querySelector('#pDriveRoot').value.trim(),
+        ssh_user: card.querySelector('#pSSHUser').value.trim(),
+        ssh_port: Number(card.querySelector('#pSSHPort').value) || 0,
+        protected_lock: card.querySelector('#cLock').checked,
+        strict_whitelist: false,
+        capabilities: {
+          mesh: card.querySelector('#cMesh').checked,
+          firewall: card.querySelector('#cFW').checked,
+          drive: card.querySelector('#cDrive').checked,
+          ip_care: card.querySelector('#cIPCare').checked,
+          proxy_deploy: !card.querySelector('#cLock').checked,
+          shellpilot: card.querySelector('#cSSH').checked,
+        },
+      },
+    });
+    closeModal();
+    showInstallScriptModal(res);
+    renderNodesView(container, ctx);
+  };
+}
+
+function showInstallScriptModal(res) {
+  const card = showModal(`
+    <h3>一键部署命令已生成</h3>
+    <div class="muted" style="font-size:12px">
+      节点 ID：<span class="mono">${esc(res.node_id)}</span>
+      ${res.mesh_ip ? ` · 已分配私网 IP：<span class="mono">${esc(res.mesh_ip)}</span>` : ''}
+      ${res.privilege_tier ? ` · 权限分级：<span class="mono">${esc(res.privilege_tier)}</span>` : ''}
+    </div>
+    <div class="code-box">${esc(res.install_command)}</div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button class="btn primary" id="mCopy">复制命令</button>
+      <button class="btn" id="mDone">关闭</button>
+    </div>
+  `);
+  card.querySelector('#mCopy').onclick = () => copyText(res.install_command);
+  card.querySelector('#mDone').onclick = closeModal;
+}
