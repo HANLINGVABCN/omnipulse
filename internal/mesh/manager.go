@@ -1,13 +1,19 @@
 package mesh
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +22,8 @@ import (
 	"github.com/HANLINGVABCN/omnipulse/internal/binfetch"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
+
+const easytierFallbackVersion = "2.6.4"
 
 // BuildEasyTierArgs builds deterministic CLI flags for easytier-core.
 // It ALWAYS passes --enable-exit-node=false and --dev-name et0 to guarantee zero default-route hijacking.
@@ -159,14 +167,29 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.MeshAgentConfig, mast
 	insecure := m.insecureTLS
 	m.mu.Unlock()
 
+	binDir := filepath.Join(m.dataDir, "bin")
 	binRes, err := binfetch.EnsureBinary(ctx, binfetch.Options{
 		MasterBaseURL:      masterBaseURL,
 		CertSHA256:         certPin,
 		InsecureSkipVerify: insecure,
-		BinDir:             filepath.Join(m.dataDir, "bin"),
+		BinDir:             binDir,
 		RemoteName:         binfetch.PlatformRemoteName("easytier"),
 		LocalName:          "easytier-core",
 	})
+	if err != nil && runtime.GOOS == "linux" {
+		if _, ok := easyTierLinuxArch(runtime.GOARCH); ok {
+			if corePath, dlErr := downloadOfficialEasyTier(ctx, binDir); dlErr == nil {
+				binRes = binfetch.Result{Path: corePath, Updated: true}
+				err = nil
+				if m.logger != nil {
+					m.logger.Info("downloaded easytier from official GitHub release fallback",
+						"version", easytierFallbackVersion, "path", corePath)
+				}
+			} else {
+				err = fmt.Errorf("未找到 easytier-core 且官方自动下载失败: %w（原错误: %v）", dlErr, err)
+			}
+		}
+	}
 	if err != nil {
 		m.mu.Lock()
 		m.lastErr = err.Error()
@@ -535,4 +558,107 @@ func parseLossRate(raw json.RawMessage) float64 {
 		return 0
 	}
 	return parseFlexFloat(raw)
+}
+
+func easyTierLinuxArch(goarch string) (string, bool) {
+	switch goarch {
+	case "amd64":
+		return "x86_64", true
+	case "arm64":
+		return "aarch64", true
+	default:
+		return "", false
+	}
+}
+
+func downloadOfficialEasyTier(ctx context.Context, binDir string) (string, error) {
+	arch, ok := easyTierLinuxArch(runtime.GOARCH)
+	if !ok {
+		return "", fmt.Errorf("unsupported arch for official EasyTier download: %s", runtime.GOARCH)
+	}
+	urlStr := fmt.Sprintf(
+		"https://github.com/EasyTier/EasyTier/releases/download/v%s/easytier-linux-%s-v%s.zip",
+		easytierFallbackVersion, arch, easytierFallbackVersion,
+	)
+	cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, urlStr, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "OmniPulse-Agent/1.0")
+	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GitHub HTTP %d", resp.StatusCode)
+	}
+	const maxZipBytes = 120 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxZipBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(raw)) > maxZipBytes {
+		return "", errors.New("easytier zip exceeds max allowed size")
+	}
+	corePath, _, err := extractEasyTierZip(raw, binDir)
+	return corePath, err
+}
+
+func extractEasyTierZip(data []byte, binDir string) (corePath string, cliPath string, err error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return "", "", fmt.Errorf("open easytier zip: %w", err)
+	}
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		return "", "", err
+	}
+	const maxBinBytes = 100 << 20
+	for _, zf := range zr.File {
+		if zf.FileInfo().IsDir() {
+			continue
+		}
+		base := filepath.Base(zf.Name)
+		if base != "easytier-core" && base != "easytier-cli" {
+			continue
+		}
+		rc, oErr := zf.Open()
+		if oErr != nil {
+			return "", "", oErr
+		}
+		dst := filepath.Join(binDir, base)
+		tmp := dst + ".dl.tmp"
+		f, cErr := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+		if cErr != nil {
+			_ = rc.Close()
+			return "", "", cErr
+		}
+		n, copyErr := io.Copy(f, io.LimitReader(rc, maxBinBytes+1))
+		_ = rc.Close()
+		_ = f.Close()
+		if copyErr != nil {
+			_ = os.Remove(tmp)
+			return "", "", copyErr
+		}
+		if n > maxBinBytes {
+			_ = os.Remove(tmp)
+			return "", "", fmt.Errorf("%s exceeds max allowed size", base)
+		}
+		_ = os.Chmod(tmp, 0755)
+		if rErr := os.Rename(tmp, dst); rErr != nil {
+			_ = os.Remove(tmp)
+			return "", "", rErr
+		}
+		if base == "easytier-core" {
+			corePath = dst
+		} else {
+			cliPath = dst
+		}
+	}
+	if corePath == "" {
+		return "", "", errors.New("easytier zip missing easytier-core binary")
+	}
+	return corePath, cliPath, nil
 }

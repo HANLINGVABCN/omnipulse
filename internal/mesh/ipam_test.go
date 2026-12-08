@@ -1,6 +1,9 @@
 package mesh
 
 import (
+	"archive/zip"
+	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -159,5 +162,53 @@ func TestParseEasyTierPeersJSONv264(t *testing.T) {
 	}
 	if peers[1].Hostname != "node-jp" || peers[1].MeshIP != "10.66.0.6" || peers[1].ConnType != "relay" || peers[1].Cost != "relay(1)" || peers[1].TunnelProto != "udp" || peers[1].PeerID != "999888" || peers[1].LatencyMs < 142.4 || peers[1].LossRate < 0.012 || peers[1].LossRate > 0.013 {
 		t.Fatalf("unexpected peer[1]: %+v", peers[1])
+	}
+}
+
+func TestExtractEasyTierZipInstallsCoreAndCLI(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	addFile := func(name, content string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	addFile("easytier-linux-x86_64/easytier-core", "fake-core-bin")
+	addFile("easytier-linux-x86_64/easytier-cli", "fake-cli-bin")
+	addFile("easytier-linux-x86_64/README.txt", "ignore-me")
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+
+	binDir := filepath.Join(t.TempDir(), "bin")
+	corePath, cliPath, err := extractEasyTierZip(buf.Bytes(), binDir)
+	if err != nil {
+		t.Fatalf("extractEasyTierZip: %v", err)
+	}
+	if corePath != filepath.Join(binDir, "easytier-core") || cliPath != filepath.Join(binDir, "easytier-cli") {
+		t.Fatalf("unexpected extracted paths: core=%q cli=%q", corePath, cliPath)
+	}
+	if got, _ := os.ReadFile(corePath); string(got) != "fake-core-bin" {
+		t.Fatalf("unexpected core content: %q", string(got))
+	}
+	if got, _ := os.ReadFile(cliPath); string(got) != "fake-cli-bin" {
+		t.Fatalf("unexpected cli content: %q", string(got))
+	}
+	if _, err := os.Stat(filepath.Join(binDir, "README.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected non-binary files not to be extracted")
+	}
+
+	// Missing easytier-core must return error
+	var emptyZip bytes.Buffer
+	zw2 := zip.NewWriter(&emptyZip)
+	w2, _ := zw2.Create("easytier-linux-x86_64/easytier-cli")
+	_, _ = w2.Write([]byte("cli-only"))
+	_ = zw2.Close()
+	if _, _, err := extractEasyTierZip(emptyZip.Bytes(), binDir); err == nil {
+		t.Fatalf("expected error when zip is missing easytier-core")
 	}
 }
