@@ -1,5 +1,5 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=68';
-import { broadcastThemeToEmbeds } from '../themes.js?v=68';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=69';
+import { broadcastThemeToEmbeds } from '../themes.js?v=69';
 
 let driveContainer = null;
 let driveMounts = [];

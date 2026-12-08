@@ -106,6 +106,15 @@ type Server struct {
 
 	cloudUpMu    sync.Mutex
 	cloudUploads map[string]*cloudUploadSession
+
+	cloudShareMu sync.Mutex
+
+	cloudTaskMu    sync.Mutex
+	cloudTasks     map[string]*cloudRemoteTask
+	cloudTaskTrash map[string]*cloudRemoteTask
+
+	cloudQuotaMu    sync.RWMutex
+	cloudQuotaCache map[string]cloudQuotaEntry
 }
 
 func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logger) *Server {

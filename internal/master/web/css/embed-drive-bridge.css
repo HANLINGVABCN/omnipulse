@@ -35,11 +35,7 @@
   color: var(--text-primary);
 }
 
-/* External cloud drives (Google Drive / OneDrive / S3 / WebDAV) hide VPS-local-only actions */
-html[data-op-drive-cloud="1"] #ctxShare,
-html[data-op-drive-cloud="1"] #ctxCompress,
-html[data-op-drive-cloud="1"] #ctxExtract,
-html[data-op-drive-cloud="1"] button[onclick="openFileTrashPage()"],
-html[data-op-drive-cloud="1"] button[onclick="openLinksPage()"] {
+/* External cloud drives hide only local VPS .trash folder button */
+html[data-op-drive-cloud="1"] button[onclick="openFileTrashPage()"] {
   display: none !important;
 }

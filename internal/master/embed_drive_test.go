@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/drive"
 	"github.com/HANLINGVABCN/omnipulse/internal/storage"
@@ -45,7 +46,7 @@ func TestIsSameOriginDriveRequest(t *testing.T) {
 }
 
 func TestEmbeddedCloudDriveFullFileManagerAPI(t *testing.T) {
-	_, ts, tok := newTestMaster(t)
+	srv, ts, tok := newTestMaster(t)
 
 	drive.AllowPrivateEndpointsForTest = true
 	defer func() { drive.AllowPrivateEndpointsForTest = false }()
@@ -181,6 +182,117 @@ func TestEmbeddedCloudDriveFullFileManagerAPI(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(string(raw), string(payload)) {
 		t.Fatalf("verify chunked upload failed (%d): %s", code, raw)
 	}
+
+	// 6. Public Share Link (/s/<token>/<name>) + stats + delete/restore/purge
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/share", map[string]any{
+		"path": "/docs/chunked.bin", "ttl": 3600,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create cloud share failed (%d): %s", code, raw)
+	}
+	var shCreate struct {
+		Token string `json:"token"`
+		URL   string `json:"url"`
+	}
+	_ = json.Unmarshal(raw, &shCreate)
+	if shCreate.Token == "" || !strings.Contains(shCreate.URL, "/s/"+shCreate.Token) {
+		t.Fatalf("unexpected share response: %s", raw)
+	}
+	pubResp, err := http.Get(ts.URL + "/s/" + shCreate.Token + "/chunked.bin")
+	if err != nil {
+		t.Fatalf("GET public cloud share failed: %v", err)
+	}
+	pubBytes, _ := io.ReadAll(pubResp.Body)
+	_ = pubResp.Body.Close()
+	if pubResp.StatusCode != http.StatusOK || string(pubBytes) != string(payload) {
+		t.Fatalf("public cloud share mismatch (%d): %q", pubResp.StatusCode, string(pubBytes))
+	}
+	code, raw = apiDo(t, ts, tok, http.MethodGet, base+"/api/share-detail?token="+shCreate.Token, nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), `"downloadCount":1`) {
+		t.Fatalf("share detail missing stats (%d): %s", code, raw)
+	}
+	code, _ = apiDo(t, ts, tok, http.MethodPost, base+"/api/share-delete", map[string]any{"token": shCreate.Token})
+	if code != http.StatusOK {
+		t.Fatalf("share delete failed (%d)", code)
+	}
+	pubResp2, _ := http.Get(ts.URL + "/s/" + shCreate.Token)
+	if pubResp2 != nil {
+		_ = pubResp2.Body.Close()
+		if pubResp2.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected 404 for trashed share, got %d", pubResp2.StatusCode)
+		}
+	}
+	code, _ = apiDo(t, ts, tok, http.MethodPost, base+"/api/share-restore", map[string]any{"token": shCreate.Token})
+	if code != http.StatusOK {
+		t.Fatalf("share restore failed (%d)", code)
+	}
+	code, _ = apiDo(t, ts, tok, http.MethodPost, base+"/api/share-delete", map[string]any{"token": shCreate.Token})
+	if code != http.StatusOK {
+		t.Fatalf("share delete 2 failed (%d)", code)
+	}
+	code, _ = apiDo(t, ts, tok, http.MethodPost, base+"/api/share-purge", map[string]any{"token": shCreate.Token})
+	if code != http.StatusOK {
+		t.Fatalf("share purge failed (%d)", code)
+	}
+
+	// 7. Online Compress (.zip) & Extract
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/archive", map[string]any{
+		"sources": []string{"/docs/chunked.bin"}, "dest": "/", "name": "pack.zip",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("cloud archive failed (%d): %s", code, raw)
+	}
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/mkdir", map[string]any{"path": "/", "name": "unzipped"})
+	if code != http.StatusOK {
+		t.Fatalf("mkdir unzipped failed (%d): %s", code, raw)
+	}
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/extract", map[string]any{
+		"path": "/pack.zip", "dest": "/unzipped",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("cloud extract failed (%d): %s", code, raw)
+	}
+	code, raw = apiDo(t, ts, tok, http.MethodGet, base+"/api/text?path=/unzipped/chunked.bin", nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), string(payload)) {
+		t.Fatalf("verify extracted file failed (%d): %s", code, raw)
+	}
+
+	// 8. Remote / Offline Download (URL -> /Downloads/<file>)
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("remote-offline-content"))
+	}))
+	defer remoteSrv.Close()
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/remote-download", map[string]any{
+		"url": remoteSrv.URL + "/sample.txt",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("remote-download start failed (%d): %s", code, raw)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	doneRemote := false
+	for time.Now().Before(deadline) {
+		_, tRaw := apiDo(t, ts, tok, http.MethodGet, base+"/api/tasks", nil)
+		if strings.Contains(string(tRaw), `"status":"done"`) {
+			doneRemote = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !doneRemote {
+		t.Fatalf("remote download did not complete in time")
+	}
+	code, raw = apiDo(t, ts, tok, http.MethodGet, base+"/api/text?path=/Downloads/sample.txt", nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), "remote-offline-content") {
+		t.Fatalf("verify remote downloaded file failed (%d): %s", code, raw)
+	}
+
+	// 9. Root directory cloud quota cache exposure
+	srv.storeCloudMountQuotaCache(created.Mount.ID, drive.CloudQuota{Used: 1048576, Total: 10485760})
+	code, raw = apiDo(t, ts, tok, http.MethodGet, "/api/drive/mounts", nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), `"disk_used":1048576`) || !strings.Contains(string(raw), `"disk_total":10485760`) {
+		t.Fatalf("expected cached cloud quota in /api/drive/mounts (%d): %s", code, raw)
+	}
+
 	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/delete", map[string]any{"paths": []string{"/docs/chunked.bin"}})
 	if code != http.StatusOK {
 		t.Fatalf("delete failed (%d): %s", code, raw)

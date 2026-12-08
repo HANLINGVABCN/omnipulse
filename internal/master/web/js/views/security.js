@@ -1,4 +1,4 @@
-import { api, closeModal, esc, showModal, syncRoutePath, toast } from '../api.js?v=68';
+import { api, closeModal, esc, showModal, syncRoutePath, toast } from '../api.js?v=69';
 
 let activeTab = 'policy';
 let secContainer = null;

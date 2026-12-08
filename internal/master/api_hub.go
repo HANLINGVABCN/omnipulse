@@ -2176,26 +2176,42 @@ func (s *Server) handleDriveShares(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePublicDriveShare(w http.ResponseWriter, r *http.Request) {
-	tok := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/s/"))
-	sh, err := s.store.GetDriveShare(tok)
-	if err != nil || sh.DeletedAt != nil {
-		if s.guard != nil {
-			c := s.guard.ExtractClient(r)
-			s.guard.RecordFailure(c, "api", r.Method, r.URL.Path, "外链分享短码探测失败")
-		}
+	rawTail := strings.TrimPrefix(r.URL.Path, "/s/")
+	tok := strings.TrimSpace(strings.SplitN(rawTail, "/", 2)[0])
+	if tok == "" {
 		http.Error(w, "404 Share not found", http.StatusNotFound)
 		return
 	}
-	if sh.ExpiresAt != nil && time.Now().UTC().After(*sh.ExpiresAt) {
-		http.Error(w, "410 Share expired", http.StatusGone)
+	sh, err := s.store.GetDriveShare(tok)
+	if err == nil && sh != nil {
+		if sh.DeletedAt != nil {
+			if s.guard != nil {
+				c := s.guard.ExtractClient(r)
+				s.guard.RecordFailure(c, "api", r.Method, r.URL.Path, "外链分享短码探测失败")
+			}
+			http.Error(w, "404 Share not found", http.StatusNotFound)
+			return
+		}
+		if sh.ExpiresAt != nil && time.Now().UTC().After(*sh.ExpiresAt) {
+			http.Error(w, "410 Share expired", http.StatusGone)
+			return
+		}
+		ip := r.RemoteAddr
+		if s.guard != nil {
+			ip = s.guard.ExtractClient(r).IP
+		}
+		_ = s.store.RecordDriveShareAccess(tok, ip, r.UserAgent())
+		s.streamDriveFile(w, r, sh.NodeID, sh.RelPath)
 		return
 	}
-	ip := r.RemoteAddr
-	if s.guard != nil {
-		ip = s.guard.ExtractClient(r).IP
+	if s.tryServePublicCloudShare(w, r, tok) {
+		return
 	}
-	_ = s.store.RecordDriveShareAccess(tok, ip, r.UserAgent())
-	s.streamDriveFile(w, r, sh.NodeID, sh.RelPath)
+	if s.guard != nil {
+		c := s.guard.ExtractClient(r)
+		s.guard.RecordFailure(c, "api", r.Method, r.URL.Path, "外链分享短码探测失败")
+	}
+	http.Error(w, "404 Share not found", http.StatusNotFound)
 }
 
 // --- SSH Terminal & ShellPilot Sync ---

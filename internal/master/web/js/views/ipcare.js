@@ -1,4 +1,4 @@
-import { api, closeModal, esc, showModal, toast } from '../api.js?v=68';
+import { api, closeModal, esc, showModal, toast } from '../api.js?v=69';
 
 export async function renderIPCareView(container) {
   const [ov, nodesRaw, alertsRaw] = await Promise.all([

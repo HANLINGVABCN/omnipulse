@@ -1,6 +1,7 @@
 package master
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/drive"
@@ -214,6 +216,35 @@ func (s *Server) buildDriveMountDTOs(r *http.Request) ([]driveMountDTO, error) {
 		}
 		out = append(out, dto)
 	}
+
+	// Populate external cloud drive quotas in parallel (with 5-minute memory cache and 2.5s cap)
+	// so Google Drive / OneDrive / WebDAV cards display real used/free/total capacity bars on Root.
+	var qwg sync.WaitGroup
+	qctx := context.Background()
+	if r != nil {
+		qctx = r.Context()
+	}
+	qctx, cancelQ := context.WithTimeout(qctx, 2500*time.Millisecond)
+	defer cancelQ()
+	mountByID := make(map[string]storage.DriveMountRecord, len(mounts))
+	for _, m := range mounts {
+		mountByID[m.ID] = m
+	}
+	for i := range out {
+		if out[i].Kind == "node" || !out[i].Enabled {
+			continue
+		}
+		mRec := mountByID[out[i].ID]
+		qwg.Add(1)
+		go func(idx int, rec storage.DriveMountRecord) {
+			defer qwg.Done()
+			if q, ok := s.getCloudMountQuotaCached(qctx, &rec, false); ok {
+				out[idx].DiskUsed = q.Used
+				out[idx].DiskTotal = q.Total
+			}
+		}(i, mRec)
+	}
+	qwg.Wait()
 	return out, nil
 }
 
@@ -458,6 +489,9 @@ func (s *Server) handleDriveMountTest(w http.ResponseWriter, r *http.Request, mo
 		return
 	}
 	q, qErr := prov.Quota(r.Context())
+	if qErr == nil {
+		s.storeCloudMountQuotaCache(mount.ID, q)
+	}
 	entries, lErr := prov.List(r.Context(), "")
 	if lErr != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": lErr.Error()})

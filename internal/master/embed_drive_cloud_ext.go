@@ -1,0 +1,1394 @@
+package master
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/HANLINGVABCN/omnipulse/internal/drive"
+	"github.com/HANLINGVABCN/omnipulse/internal/security"
+	"github.com/HANLINGVABCN/omnipulse/internal/storage"
+)
+
+const (
+	cloudQuotaCacheTTL     = 5 * time.Minute
+	cloudShareSessionGap   = 30 * 60.0 // 30 minutes
+	cloudArchiveMaxFiles   = 300
+	cloudArchiveMaxBytes   = 128 << 20 // 128 MiB
+	cloudExtractMaxBytes   = 256 << 20 // 256 MiB total uncompressed
+	cloudRemoteMaxBytes    = 256 << 20 // 256 MiB remote download cap
+	cloudRemoteDownloadDir = "Downloads"
+)
+
+// ==================== 1. Cloud Mount Quota Cache ====================
+
+type cloudQuotaEntry struct {
+	Quota     drive.CloudQuota
+	UpdatedAt time.Time
+}
+
+func (s *Server) storeCloudMountQuotaCache(mountID string, q drive.CloudQuota) {
+	s.cloudQuotaMu.Lock()
+	if s.cloudQuotaCache == nil {
+		s.cloudQuotaCache = make(map[string]cloudQuotaEntry)
+	}
+	s.cloudQuotaCache[mountID] = cloudQuotaEntry{Quota: q, UpdatedAt: time.Now()}
+	s.cloudQuotaMu.Unlock()
+}
+
+func (s *Server) invalidateCloudMountQuota(mountID string) {
+	s.cloudQuotaMu.Lock()
+	if s.cloudQuotaCache != nil {
+		delete(s.cloudQuotaCache, mountID)
+	}
+	s.cloudQuotaMu.Unlock()
+}
+
+func (s *Server) getCloudMountQuotaCached(ctx context.Context, mount *storage.DriveMountRecord, forceRefresh bool) (drive.CloudQuota, bool) {
+	if mount == nil || mount.Kind == "node" || !mount.Enabled {
+		return drive.CloudQuota{}, false
+	}
+	if !forceRefresh {
+		s.cloudQuotaMu.RLock()
+		ent, ok := s.cloudQuotaCache[mount.ID]
+		s.cloudQuotaMu.RUnlock()
+		if ok && time.Since(ent.UpdatedAt) < cloudQuotaCacheTTL {
+			return ent.Quota, true
+		}
+	}
+	prov, err := s.openCloudMountProvider(mount)
+	if err != nil {
+		return drive.CloudQuota{}, false
+	}
+	q, err := prov.Quota(ctx)
+	if err != nil {
+		// Fall back to stale cached value if available
+		s.cloudQuotaMu.RLock()
+		ent, ok := s.cloudQuotaCache[mount.ID]
+		s.cloudQuotaMu.RUnlock()
+		if ok {
+			return ent.Quota, true
+		}
+		return drive.CloudQuota{}, false
+	}
+	s.storeCloudMountQuotaCache(mount.ID, q)
+	return q, true
+}
+
+// ==================== 2. Cloud Public Share Links (/s/<token>[/<filename>]) ====================
+
+type cloudShareIPStat struct {
+	IP            string  `json:"ip"`
+	Count         int64   `json:"count"`
+	Bytes         int64   `json:"bytes"`
+	FirstAt       float64 `json:"firstAt"`
+	LastAt        float64 `json:"lastAt"`
+	LastCountedAt float64 `json:"lastCountedAt"`
+	SessionBytes  int64   `json:"sessionBytes"`
+	UserAgent     string  `json:"userAgent"`
+}
+
+type cloudShareRecord struct {
+	Token         string                       `json:"token"`
+	MountID       string                       `json:"mountId"`
+	Path          string                       `json:"path"`
+	Name          string                       `json:"name"`
+	Size          int64                        `json:"size"`
+	CreatedAt     float64                      `json:"createdAt"`
+	ExpiresAt     float64                      `json:"expiresAt"`
+	DeletedAt     float64                      `json:"deletedAt,omitempty"`
+	LastAccessAt  float64                      `json:"lastAccessAt,omitempty"`
+	DownloadCount int64                        `json:"downloadCount"`
+	DownloadBytes int64                        `json:"downloadBytes"`
+	Trashed       bool                         `json:"trashed"`
+	AccessStats   map[string]*cloudShareIPStat `json:"accessStats,omitempty"`
+}
+
+func cloudSharesKVKey(mountID string) string { return "cloud_drive_shares:" + mountID }
+func cloudShareIdxKey(token string) string   { return "cloud_share_idx:" + token }
+
+func (s *Server) loadCloudSharesLocked(mountID string) map[string]*cloudShareRecord {
+	out := make(map[string]*cloudShareRecord)
+	raw, ok, _ := s.store.GetKV(cloudSharesKVKey(mountID))
+	if !ok || strings.TrimSpace(raw) == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	if out == nil {
+		out = make(map[string]*cloudShareRecord)
+	}
+	return out
+}
+
+func (s *Server) saveCloudSharesLocked(mountID string, m map[string]*cloudShareRecord) {
+	b, _ := json.Marshal(m)
+	_ = s.store.SetKV(cloudSharesKVKey(mountID), string(b))
+}
+
+func clampCloudShareTTL(ttlSec float64) float64 {
+	if ttlSec <= 0 {
+		return 24 * 3600
+	}
+	if ttlSec < 60 {
+		return 60
+	}
+	if ttlSec > 365*24*3600 {
+		return 365 * 24 * 3600
+	}
+	return ttlSec
+}
+
+func (s *Server) cloudShareURL(r *http.Request, token, filename string) string {
+	base := strings.TrimRight(s.resolvePublicBaseURL(r), "/")
+	suffix := ""
+	if strings.TrimSpace(filename) != "" {
+		suffix = "/" + url.PathEscape(filename)
+	}
+	if base == "" {
+		return "/s/" + token + suffix
+	}
+	return base + "/s/" + token + suffix
+}
+
+func (s *Server) cloudShareItemPayload(r *http.Request, rec *cloudShareRecord) map[string]any {
+	now := float64(time.Now().Unix())
+	rem := int64(0)
+	if rec.ExpiresAt > now && !rec.Trashed {
+		rem = int64(rec.ExpiresAt - now)
+	}
+	return map[string]any{
+		"token":         rec.Token,
+		"path":          rec.Path,
+		"name":          rec.Name,
+		"size":          rec.Size,
+		"exists":        true,
+		"createdAt":     rec.CreatedAt,
+		"expiresAt":     rec.ExpiresAt,
+		"remaining":     rem,
+		"deletedAt":     rec.DeletedAt,
+		"lastAccessAt":  rec.LastAccessAt,
+		"downloadCount": rec.DownloadCount,
+		"downloadBytes": rec.DownloadBytes,
+		"uniqueIpCount": len(rec.AccessStats),
+		"url":           s.cloudShareURL(r, rec.Token, rec.Name),
+		"trashed":       rec.Trashed,
+	}
+}
+
+func (s *Server) cloudShareDetailPayload(r *http.Request, rec *cloudShareRecord) map[string]any {
+	item := s.cloudShareItemPayload(r, rec)
+	var totalCount, totalBytes int64
+	for _, st := range rec.AccessStats {
+		totalCount += st.Count
+		totalBytes += st.Bytes
+	}
+	ipStats := make([]map[string]any, 0, len(rec.AccessStats))
+	for _, st := range rec.AccessStats {
+		avg := int64(0)
+		if st.Count > 0 {
+			avg = st.Bytes / st.Count
+		}
+		cntPct := 0.0
+		if totalCount > 0 {
+			cntPct = float64(int64(float64(st.Count)/float64(totalCount)*1000+0.5)) / 10.0
+		}
+		bytePct := 0.0
+		if totalBytes > 0 {
+			bytePct = float64(int64(float64(st.Bytes)/float64(totalBytes)*1000+0.5)) / 10.0
+		}
+		ipStats = append(ipStats, map[string]any{
+			"ip":           st.IP,
+			"count":        st.Count,
+			"bytes":        st.Bytes,
+			"avgBytes":     avg,
+			"countPercent": cntPct,
+			"bytePercent":  bytePct,
+			"firstAt":      st.FirstAt,
+			"lastAt":       st.LastAt,
+			"userAgent":    st.UserAgent,
+		})
+	}
+	sort.Slice(ipStats, func(i, j int) bool {
+		a, _ := ipStats[i]["lastAt"].(float64)
+		b, _ := ipStats[j]["lastAt"].(float64)
+		return a > b
+	})
+	item["ipStats"] = ipStats
+	return item
+}
+
+func (s *Server) handleCloudFMShares(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	now := float64(time.Now().Unix())
+	s.cloudShareMu.Lock()
+	shares := s.loadCloudSharesLocked(mount.ID)
+	changed := false
+	items := make([]map[string]any, 0)
+	trash := make([]map[string]any, 0)
+	for tok, rec := range shares {
+		if !rec.Trashed && rec.ExpiresAt > 0 && rec.ExpiresAt <= now {
+			delete(shares, tok)
+			_ = s.store.SetKV(cloudShareIdxKey(tok), "")
+			changed = true
+			continue
+		}
+		if rec.Trashed {
+			trash = append(trash, s.cloudShareItemPayload(r, rec))
+		} else {
+			items = append(items, s.cloudShareItemPayload(r, rec))
+		}
+	}
+	if changed {
+		s.saveCloudSharesLocked(mount.ID, shares)
+	}
+	s.cloudShareMu.Unlock()
+
+	sort.Slice(items, func(i, j int) bool {
+		a, _ := items[i]["expiresAt"].(float64)
+		b, _ := items[j]["expiresAt"].(float64)
+		return a < b
+	})
+	sort.Slice(trash, func(i, j int) bool {
+		a, _ := trash[i]["deletedAt"].(float64)
+		b, _ := trash[j]["deletedAt"].(float64)
+		return a > b
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": items, "trash": trash})
+}
+
+func (s *Server) handleCloudFMShareDetail(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	if tok == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少链接 token"})
+		return
+	}
+	s.cloudShareMu.Lock()
+	shares := s.loadCloudSharesLocked(mount.ID)
+	rec := shares[tok]
+	var detail map[string]any
+	if rec != nil {
+		detail = s.cloudShareDetailPayload(r, rec)
+	}
+	s.cloudShareMu.Unlock()
+	if detail == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "链接不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "item": detail})
+}
+
+func (s *Server) handleCloudFMShareCreate(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) {
+	var req struct {
+		Path string  `json:"path"`
+		TTL  float64 `json:"ttl"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的请求参数"})
+		return
+	}
+	rel, ok := cleanCloudFMPath(req.Path)
+	if !ok || rel == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择要分享的文件"})
+		return
+	}
+	entry, found, err := lookupCloudEntry(r.Context(), prov, rel)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "文件不存在"})
+		return
+	}
+	if entry.IsDir {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "暂只支持为单个文件生成下载链接"})
+		return
+	}
+	tok, err := security.GenerateSecretHex(16)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成短码失败"})
+		return
+	}
+	ttl := clampCloudShareTTL(req.TTL)
+	now := float64(time.Now().Unix())
+	exp := now + ttl
+	rec := &cloudShareRecord{
+		Token:       tok,
+		MountID:     mount.ID,
+		Path:        "/" + rel,
+		Name:        entry.Name,
+		Size:        entry.Size,
+		CreatedAt:   now,
+		ExpiresAt:   exp,
+		AccessStats: make(map[string]*cloudShareIPStat),
+	}
+
+	s.cloudShareMu.Lock()
+	shares := s.loadCloudSharesLocked(mount.ID)
+	shares[tok] = rec
+	s.saveCloudSharesLocked(mount.ID, shares)
+	_ = s.store.SetKV(cloudShareIdxKey(tok), mount.ID)
+	s.cloudShareMu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"url":       s.cloudShareURL(r, tok, entry.Name),
+		"token":     tok,
+		"path":      rec.Path,
+		"name":      rec.Name,
+		"size":      rec.Size,
+		"expiresAt": rec.ExpiresAt,
+		"remaining": int64(ttl),
+	})
+}
+
+func (s *Server) handleCloudFMShareDelete(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
+	tok := strings.TrimSpace(req.Token)
+	if tok == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少链接 token"})
+		return
+	}
+	s.cloudShareMu.Lock()
+	shares := s.loadCloudSharesLocked(mount.ID)
+	rec := shares[tok]
+	if rec == nil || rec.Trashed {
+		s.cloudShareMu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "链接不存在或已过期"})
+		return
+	}
+	rec.Trashed = true
+	rec.DeletedAt = float64(time.Now().Unix())
+	s.saveCloudSharesLocked(mount.ID, shares)
+	s.cloudShareMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "链接已移动到回收站"})
+}
+
+func (s *Server) handleCloudFMShareRestore(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
+	tok := strings.TrimSpace(req.Token)
+	if tok == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少链接 token"})
+		return
+	}
+	s.cloudShareMu.Lock()
+	shares := s.loadCloudSharesLocked(mount.ID)
+	rec := shares[tok]
+	if rec == nil || !rec.Trashed {
+		s.cloudShareMu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "回收站里没有这个链接"})
+		return
+	}
+	rec.Trashed = false
+	rec.DeletedAt = 0
+	s.saveCloudSharesLocked(mount.ID, shares)
+	s.cloudShareMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "链接已还原"})
+}
+
+func (s *Server) handleCloudFMSharePurge(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
+	tok := strings.TrimSpace(req.Token)
+	if tok == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少链接 token"})
+		return
+	}
+	s.cloudShareMu.Lock()
+	shares := s.loadCloudSharesLocked(mount.ID)
+	if _, ok := shares[tok]; !ok {
+		s.cloudShareMu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "回收站里没有这个链接"})
+		return
+	}
+	delete(shares, tok)
+	s.saveCloudSharesLocked(mount.ID, shares)
+	_ = s.store.SetKV(cloudShareIdxKey(tok), "")
+	s.cloudShareMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "链接已彻底删除"})
+}
+
+func (s *Server) handleCloudFMShareTrashClear(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	s.cloudShareMu.Lock()
+	shares := s.loadCloudSharesLocked(mount.ID)
+	for tok, rec := range shares {
+		if rec.Trashed {
+			delete(shares, tok)
+			_ = s.store.SetKV(cloudShareIdxKey(tok), "")
+		}
+	}
+	s.saveCloudSharesLocked(mount.ID, shares)
+	s.cloudShareMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "回收站已清空"})
+}
+
+// tryServePublicCloudShare resolves /s/<token>[/<filename>] for external cloud drives
+// and streams directly from the cloud provider without touching Master disk or exposing credentials.
+func (s *Server) tryServePublicCloudShare(w http.ResponseWriter, r *http.Request, tok string) bool {
+	mountID, ok, _ := s.store.GetKV(cloudShareIdxKey(tok))
+	mountID = strings.TrimSpace(mountID)
+	if !ok || mountID == "" {
+		return false
+	}
+
+	now := float64(time.Now().Unix())
+	s.cloudShareMu.Lock()
+	shares := s.loadCloudSharesLocked(mountID)
+	rec := shares[tok]
+	if rec == nil || rec.Trashed {
+		s.cloudShareMu.Unlock()
+		return false
+	}
+	if rec.ExpiresAt > 0 && rec.ExpiresAt <= now {
+		delete(shares, tok)
+		s.saveCloudSharesLocked(mountID, shares)
+		_ = s.store.SetKV(cloudShareIdxKey(tok), "")
+		s.cloudShareMu.Unlock()
+		http.Error(w, "410 Share expired", http.StatusGone)
+		return true
+	}
+	rel, _ := cleanCloudFMPath(rec.Path)
+	fileName := rec.Name
+	s.cloudShareMu.Unlock()
+
+	mount, err := s.store.GetDriveMountByID(mountID)
+	if err != nil || mount == nil || !mount.Enabled {
+		http.Error(w, "503 Drive unavailable", http.StatusServiceUnavailable)
+		return true
+	}
+	prov, err := s.openCloudMountProvider(mount)
+	if err != nil {
+		http.Error(w, "502 Cloud provider error: "+err.Error(), http.StatusBadGateway)
+		return true
+	}
+	rc, ct, sz, err := prov.Download(r.Context(), rel)
+	if err != nil {
+		http.Error(w, "404 File not found: "+err.Error(), http.StatusNotFound)
+		return true
+	}
+	defer func() { _ = rc.Close() }()
+
+	if fileName == "" {
+		fileName = path.Base(rel)
+	}
+	if ct == "" || strings.HasPrefix(strings.ToLower(ct), "application/octet-stream") {
+		if guessed := mime.TypeByExtension(strings.ToLower(path.Ext(fileName))); guessed != "" {
+			ct = guessed
+		} else if ct == "" {
+			ct = "application/octet-stream"
+		}
+	}
+	safeFN := strings.NewReplacer(`"`, "", "\r", "", "\n", "", "\\", "").Replace(fileName)
+	if safeFN == "" || safeFN == "." || safeFN == "/" {
+		safeFN = "download.bin"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safeFN, url.PathEscape(safeFN)))
+	if sz >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
+	}
+	w.WriteHeader(http.StatusOK)
+
+	var written int64
+	if r.Method != http.MethodHead {
+		written, _ = io.Copy(w, rc)
+		// Update access statistics
+		ip := r.RemoteAddr
+		if s.guard != nil {
+			ip = s.guard.ExtractClient(r).IP
+		}
+		ua := r.UserAgent()
+		if len(ua) > 240 {
+			ua = ua[:240]
+		}
+		s.cloudShareMu.Lock()
+		shares2 := s.loadCloudSharesLocked(mountID)
+		if cur := shares2[tok]; cur != nil {
+			if cur.AccessStats == nil {
+				cur.AccessStats = make(map[string]*cloudShareIPStat)
+			}
+			st := cur.AccessStats[ip]
+			if st == nil {
+				st = &cloudShareIPStat{IP: ip, FirstAt: now}
+				cur.AccessStats[ip] = st
+			}
+			newSess := (now - st.LastCountedAt) > cloudShareSessionGap
+			if newSess {
+				st.Count++
+				st.SessionBytes = written
+				cur.DownloadCount++
+			} else {
+				st.SessionBytes += written
+			}
+			st.Bytes += written
+			st.LastAt = now
+			st.LastCountedAt = now
+			st.UserAgent = ua
+			cur.DownloadBytes += written
+			cur.LastAccessAt = now
+			if sz > 0 && cur.Size == 0 {
+				cur.Size = sz
+			}
+			s.saveCloudSharesLocked(mountID, shares2)
+		}
+		s.cloudShareMu.Unlock()
+	}
+	return true
+}
+
+// ==================== 3. Remote / Offline Download (URL -> Cloud Drive) ====================
+
+type cloudRemoteTask struct {
+	mu         sync.Mutex
+	ID         string
+	MountID    string
+	URL        string
+	Name       string
+	Status     string // queued | downloading | paused | done | error | canceled
+	Size       int64
+	Loaded     int64
+	CreatedAt  float64
+	StartedAt  float64
+	FinishedAt float64
+	DeletedAt  float64
+	Path       string
+	Error      string
+	LastBps    float64
+	MaxBps     float64
+	Samples    []float64
+	cancelFn   context.CancelFunc
+	pauseReq   bool
+}
+
+func (t *cloudRemoteTask) snapshot() map[string]any {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	samples := make([]float64, len(t.Samples))
+	copy(samples, t.Samples)
+	return map[string]any{
+		"id":         t.ID,
+		"kind":       "remote",
+		"url":        t.URL,
+		"name":       t.Name,
+		"status":     t.Status,
+		"size":       t.Size,
+		"loaded":     t.Loaded,
+		"createdAt":  t.CreatedAt,
+		"startedAt":  t.StartedAt,
+		"finishedAt": t.FinishedAt,
+		"deletedAt":  t.DeletedAt,
+		"path":       t.Path,
+		"error":      t.Error,
+		"lastBps":    t.LastBps,
+		"maxBps":     t.MaxBps,
+		"samples":    samples,
+	}
+}
+
+func deriveRemoteFilename(rawURL string, contentDisp string) string {
+	if contentDisp != "" {
+		if _, params, err := mime.ParseMediaType(contentDisp); err == nil {
+			if fn := strings.TrimSpace(params["filename"]); validCloudLeafName(fn) {
+				return fn
+			}
+		}
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		base := path.Base(strings.TrimRight(u.Path, "/"))
+		if unesc, uErr := url.PathUnescape(base); uErr == nil && unesc != "" {
+			base = unesc
+		}
+		if validCloudLeafName(base) {
+			return base
+		}
+	}
+	return fmt.Sprintf("download_%d.bin", time.Now().Unix())
+}
+
+func (s *Server) listCloudTasksForMount(mountID string, trash bool) []map[string]any {
+	s.cloudTaskMu.Lock()
+	src := s.cloudTasks
+	if trash {
+		src = s.cloudTaskTrash
+	}
+	list := make([]*cloudRemoteTask, 0)
+	for _, t := range src {
+		if t.MountID == mountID {
+			list = append(list, t)
+		}
+	}
+	s.cloudTaskMu.Unlock()
+
+	items := make([]map[string]any, 0, len(list))
+	for _, t := range list {
+		items = append(items, t.snapshot())
+	}
+	sort.Slice(items, func(i, j int) bool {
+		key := "createdAt"
+		if trash {
+			key = "deletedAt"
+		}
+		a, _ := items[i][key].(float64)
+		b, _ := items[j][key].(float64)
+		return a > b
+	})
+	return items
+}
+
+func (s *Server) startCloudRemoteWorker(task *cloudRemoteTask) {
+	ctx, cancel := context.WithCancel(context.Background())
+	task.mu.Lock()
+	task.cancelFn = cancel
+	task.pauseReq = false
+	task.Status = "downloading"
+	if task.StartedAt == 0 {
+		task.StartedAt = float64(time.Now().Unix())
+	}
+	task.Error = ""
+	rawURL := task.URL
+	mountID := task.MountID
+	task.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		setFail := func(msg string) {
+			task.mu.Lock()
+			if task.Status != "canceled" && task.Status != "paused" {
+				task.Status = "error"
+				task.Error = msg
+				task.FinishedAt = float64(time.Now().Unix())
+			}
+			task.LastBps = 0
+			task.mu.Unlock()
+		}
+
+		client := &http.Client{
+			Transport: &http.Transport{
+				DialContext: security.SafeDialContext(15*time.Second, drive.AllowPrivateEndpointsForTest),
+			},
+			Timeout: 30 * time.Minute,
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			setFail(err.Error())
+			return
+		}
+		req.Header.Set("User-Agent", "OmniPulse-CloudDrive/1.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			setFail("下载请求失败: " + err.Error())
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			setFail(fmt.Sprintf("远端返回 HTTP %d", resp.StatusCode))
+			return
+		}
+		if resp.ContentLength > cloudRemoteMaxBytes {
+			setFail(fmt.Sprintf("文件超过单次离线下载上限 (%s)", formatCloudSize(cloudRemoteMaxBytes)))
+			return
+		}
+
+		fn := deriveRemoteFilename(rawURL, resp.Header.Get("Content-Disposition"))
+		task.mu.Lock()
+		task.Name = fn
+		if resp.ContentLength > 0 {
+			task.Size = resp.ContentLength
+		}
+		task.Path = "/" + cloudRemoteDownloadDir + "/" + fn
+		task.mu.Unlock()
+
+		tmp, err := os.CreateTemp("", "op-cloud-rdl-*")
+		if err != nil {
+			setFail("创建临时文件失败: " + err.Error())
+			return
+		}
+		tmpPath := tmp.Name()
+		defer func() {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}()
+
+		buf := make([]byte, 64*1024)
+		var total int64
+		lastTick := time.Now()
+		var lastBytes int64
+		for {
+			n, rErr := resp.Body.Read(buf)
+			if n > 0 {
+				if total+int64(n) > cloudRemoteMaxBytes {
+					setFail(fmt.Sprintf("文件超过单次离线下载上限 (%s)", formatCloudSize(cloudRemoteMaxBytes)))
+					return
+				}
+				if _, wErr := tmp.Write(buf[:n]); wErr != nil {
+					setFail("写入临时文件失败: " + wErr.Error())
+					return
+				}
+				total += int64(n)
+				now := time.Now()
+				dt := now.Sub(lastTick).Seconds()
+				if dt >= 0.4 {
+					bps := float64(total-lastBytes) / dt
+					task.mu.Lock()
+					task.Loaded = total
+					task.LastBps = bps
+					if bps > task.MaxBps {
+						task.MaxBps = bps
+					}
+					task.Samples = append(task.Samples, bps)
+					if len(task.Samples) > 40 {
+						task.Samples = task.Samples[len(task.Samples)-40:]
+					}
+					task.mu.Unlock()
+					lastTick = now
+					lastBytes = total
+				}
+			}
+			if rErr == io.EOF {
+				break
+			}
+			if rErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				setFail("下载流中断: " + rErr.Error())
+				return
+			}
+		}
+
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			setFail("读取临时文件失败: " + err.Error())
+			return
+		}
+		mount, err := s.store.GetDriveMountByID(mountID)
+		if err != nil || mount == nil || !mount.Enabled {
+			setFail("目标云盘已停用或不存在")
+			return
+		}
+		prov, err := s.openCloudMountProvider(mount)
+		if err != nil {
+			setFail("连接云盘失败: " + err.Error())
+			return
+		}
+		fullRel := cloudRemoteDownloadDir + "/" + fn
+		ensureCloudParentDirs(ctx, prov, fullRel)
+		if err := prov.Upload(ctx, fullRel, tmp, total); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			setFail("上传到云盘失败: " + err.Error())
+			return
+		}
+		s.invalidateCloudMountQuota(mountID)
+
+		task.mu.Lock()
+		task.Status = "done"
+		task.Size = total
+		task.Loaded = total
+		task.LastBps = 0
+		task.FinishedAt = float64(time.Now().Unix())
+		task.Error = ""
+		task.mu.Unlock()
+	}()
+}
+
+func (s *Server) handleCloudFMRemoteDownloads(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": s.listCloudTasksForMount(mount.ID, false)})
+}
+
+func (s *Server) handleCloudFMTasks(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	items := s.listCloudTasksForMount(mount.ID, false)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": items, "tasks": items})
+}
+
+func (s *Server) handleCloudFMTasksTrash(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": s.listCloudTasksForMount(mount.ID, true)})
+}
+
+func (s *Server) handleCloudFMRemoteDownloadStart(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的请求"})
+		return
+	}
+	rawURL := strings.TrimSpace(req.URL)
+	if _, err := security.ValidateExternalURL(rawURL, drive.AllowPrivateEndpointsForTest); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "下载地址无效或被安全策略拦截: " + err.Error()})
+		return
+	}
+	tid := "crd_" + randomCloudTaskID()[4:]
+	now := float64(time.Now().Unix())
+	task := &cloudRemoteTask{
+		ID:        tid,
+		MountID:   mount.ID,
+		URL:       rawURL,
+		Name:      deriveRemoteFilename(rawURL, ""),
+		Status:    "queued",
+		CreatedAt: now,
+		Path:      "/" + cloudRemoteDownloadDir,
+		Samples:   []float64{},
+	}
+	s.cloudTaskMu.Lock()
+	if s.cloudTasks == nil {
+		s.cloudTasks = make(map[string]*cloudRemoteTask)
+	}
+	s.cloudTasks[tid] = task
+	s.cloudTaskMu.Unlock()
+
+	s.startCloudRemoteWorker(task)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "task": task.snapshot()})
+}
+
+func (s *Server) handleCloudFMRemoteDownloadCancel(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		ID     string `json:"id"`
+		Action string `json:"action"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
+	id := strings.TrimSpace(req.ID)
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		action = "pause"
+	}
+	s.cloudTaskMu.Lock()
+	task := s.cloudTasks[id]
+	s.cloudTaskMu.Unlock()
+	if task == nil || task.MountID != mount.ID {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	task.mu.Lock()
+	if task.Status == "done" || task.Status == "canceled" {
+		task.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "任务已结束"})
+		return
+	}
+	if action == "cancel" {
+		task.Status = "canceled"
+		task.FinishedAt = float64(time.Now().Unix())
+	} else {
+		task.Status = "paused"
+		task.pauseReq = true
+	}
+	cancel := task.cancelFn
+	task.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	msg := "任务已暂停"
+	if action == "cancel" {
+		msg = "任务已取消"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": msg})
+}
+
+func (s *Server) handleCloudFMRemoteDownloadResume(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
+	id := strings.TrimSpace(req.ID)
+	s.cloudTaskMu.Lock()
+	task := s.cloudTasks[id]
+	s.cloudTaskMu.Unlock()
+	if task == nil || task.MountID != mount.ID {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "任务不存在"})
+		return
+	}
+	task.mu.Lock()
+	st := task.Status
+	task.mu.Unlock()
+	if st == "done" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "任务已完成，无需继续"})
+		return
+	}
+	if st == "downloading" {
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "task": task.snapshot(), "message": "任务正在下载"})
+		return
+	}
+	s.startCloudRemoteWorker(task)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "task": task.snapshot()})
+}
+
+func (s *Server) deleteCloudTasks(mountID string, ids []string, permanent bool) {
+	now := float64(time.Now().Unix())
+	s.cloudTaskMu.Lock()
+	if s.cloudTaskTrash == nil {
+		s.cloudTaskTrash = make(map[string]*cloudRemoteTask)
+	}
+	for _, id := range ids {
+		if t := s.cloudTasks[id]; t != nil && t.MountID == mountID {
+			t.mu.Lock()
+			cancel := t.cancelFn
+			if t.Status == "downloading" || t.Status == "queued" {
+				t.Status = "canceled"
+				t.FinishedAt = now
+			}
+			t.DeletedAt = now
+			t.mu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			delete(s.cloudTasks, id)
+			if !permanent {
+				s.cloudTaskTrash[id] = t
+			}
+		} else if permanent {
+			if t := s.cloudTaskTrash[id]; t != nil && t.MountID == mountID {
+				delete(s.cloudTaskTrash, id)
+			}
+		}
+	}
+	s.cloudTaskMu.Unlock()
+}
+
+func (s *Server) handleCloudFMRemoteDownloadDelete(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req)
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少任务 id"})
+		return
+	}
+	s.deleteCloudTasks(mount.ID, []string{id}, false)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "已删除"})
+}
+
+func (s *Server) handleCloudFMTasksDelete(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		IDs       []string `json:"ids"`
+		Permanent bool     `json:"permanent"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
+	ids := append([]string(nil), req.IDs...)
+	for _, it := range req.Items {
+		if strings.TrimSpace(it.ID) != "" {
+			ids = append(ids, strings.TrimSpace(it.ID))
+		}
+	}
+	s.deleteCloudTasks(mount.ID, ids, req.Permanent)
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "已删除"})
+}
+
+func (s *Server) handleCloudFMTasksRestore(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	var req struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+		IDs []string `json:"ids"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
+	ids := append([]string(nil), req.IDs...)
+	for _, it := range req.Items {
+		if strings.TrimSpace(it.ID) != "" {
+			ids = append(ids, strings.TrimSpace(it.ID))
+		}
+	}
+	s.cloudTaskMu.Lock()
+	if s.cloudTasks == nil {
+		s.cloudTasks = make(map[string]*cloudRemoteTask)
+	}
+	for _, id := range ids {
+		if t := s.cloudTaskTrash[id]; t != nil && t.MountID == mount.ID {
+			t.mu.Lock()
+			t.DeletedAt = 0
+			t.mu.Unlock()
+			s.cloudTasks[id] = t
+			delete(s.cloudTaskTrash, id)
+		}
+	}
+	s.cloudTaskMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "已还原"})
+}
+
+// ==================== 4. Online Compress (.zip) & Extract (.zip/.tar/.tar.gz/.tgz) ====================
+
+func addCloudEntryToZip(ctx context.Context, prov drive.CloudProvider, zw *zip.Writer, srcRel, zipPrefix string, depth int, count *int, totalBytes *int64) error {
+	if depth > 10 {
+		return fmt.Errorf("目录层级过深")
+	}
+	if *count >= cloudArchiveMaxFiles {
+		return fmt.Errorf("单次云盘压缩文件数超过上限 (%d)", cloudArchiveMaxFiles)
+	}
+	entry, found, err := lookupCloudEntry(ctx, prov, srcRel)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("文件不存在: %s", srcRel)
+	}
+	if !entry.IsDir {
+		rc, _, sz, err := prov.Download(ctx, srcRel)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rc.Close() }()
+		if sz > 0 && *totalBytes+sz > cloudArchiveMaxBytes {
+			return fmt.Errorf("云盘压缩总大小超过上限 (%s)", formatCloudSize(cloudArchiveMaxBytes))
+		}
+		hdr := &zip.FileHeader{
+			Name:     zipPrefix,
+			Method:   zip.Deflate,
+			Modified: entry.ModTime,
+		}
+		if hdr.Modified.IsZero() {
+			hdr.Modified = time.Now()
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		remain := cloudArchiveMaxBytes - *totalBytes
+		n, err := io.Copy(w, io.LimitReader(rc, remain+1))
+		if err != nil {
+			return err
+		}
+		if n > remain {
+			return fmt.Errorf("云盘压缩总大小超过上限 (%s)", formatCloudSize(cloudArchiveMaxBytes))
+		}
+		*totalBytes += n
+		*count++
+		return nil
+	}
+	children, err := prov.List(ctx, srcRel)
+	if err != nil {
+		return err
+	}
+	if len(children) == 0 {
+		_, _ = zw.Create(strings.TrimRight(zipPrefix, "/") + "/")
+		return nil
+	}
+	for _, ch := range children {
+		childSrc := srcRel + "/" + ch.Name
+		childZip := strings.TrimRight(zipPrefix, "/") + "/" + ch.Name
+		if err := addCloudEntryToZip(ctx, prov, zw, childSrc, childZip, depth+1, count, totalBytes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) handleCloudFMArchive(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) {
+	var req struct {
+		Sources []string `json:"sources"`
+		Dest    string   `json:"dest"`
+		Name    string   `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的请求"})
+		return
+	}
+	if len(req.Sources) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择要压缩的文件"})
+		return
+	}
+	destRel, ok := cleanCloudFMPath(req.Dest)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "压缩位置非法"})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "archive.zip"
+	}
+	if !strings.HasSuffix(strings.ToLower(name), ".zip") {
+		name += ".zip"
+	}
+	if !validCloudLeafName(name) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "压缩包名称无效"})
+		return
+	}
+
+	tmp, err := os.CreateTemp("", "op-cloud-zip-*")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "创建临时压缩文件失败: " + err.Error()})
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	zw := zip.NewWriter(tmp)
+	count := 0
+	var totalBytes int64
+	for _, src := range req.Sources {
+		srcRel, srcOK := cleanCloudFMPath(src)
+		if !srcOK || srcRel == "" {
+			_ = zw.Close()
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "不能压缩根目录或非法路径"})
+			return
+		}
+		if err := addCloudEntryToZip(r.Context(), prov, zw, srcRel, path.Base(srcRel), 0, &count, &totalBytes); err != nil {
+			_ = zw.Close()
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "压缩失败: " + err.Error()})
+			return
+		}
+	}
+	if err := zw.Close(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成压缩包失败: " + err.Error()})
+		return
+	}
+	fi, err := tmp.Stat()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	targetRel := name
+	if destRel != "" {
+		targetRel = destRel + "/" + name
+	}
+	ensureCloudParentDirs(r.Context(), prov, targetRel)
+	if err := prov.Upload(r.Context(), targetRel, tmp, fi.Size()); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "上传压缩包失败: " + err.Error()})
+		return
+	}
+	s.invalidateCloudMountQuota(mount.ID)
+	destPath := "/"
+	if destRel != "" {
+		destPath = "/" + destRel
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"message": fmt.Sprintf("压缩完成，共 %d 个文件", count),
+		"path":    "/" + targetRel,
+		"dest":    destPath,
+		"name":    name,
+		"count":   count,
+	})
+}
+
+func (s *Server) handleCloudFMExtract(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) {
+	var req struct {
+		Path string `json:"path"`
+		Dest string `json:"dest"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的请求"})
+		return
+	}
+	arcRel, ok := cleanCloudFMPath(req.Path)
+	if !ok || arcRel == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少压缩包路径"})
+		return
+	}
+	destRel, ok := cleanCloudFMPath(req.Dest)
+	if !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解压位置非法"})
+		return
+	}
+	low := strings.ToLower(arcRel)
+	isZip := strings.HasSuffix(low, ".zip")
+	isTar := strings.HasSuffix(low, ".tar")
+	isTarGz := strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".tgz")
+	if !isZip && !isTar && !isTarGz {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "云盘在线解压目前支持 zip、tar、tar.gz、tgz"})
+		return
+	}
+
+	rc, _, sz, err := prov.Download(r.Context(), arcRel)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "读取压缩包失败: " + err.Error()})
+		return
+	}
+	defer func() { _ = rc.Close() }()
+	if sz > cloudArchiveMaxBytes {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("压缩包超过云盘在线解压上限 (%s)", formatCloudSize(cloudArchiveMaxBytes))})
+		return
+	}
+
+	tmp, err := os.CreateTemp("", "op-cloud-ext-*")
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+	n, err := io.Copy(tmp, io.LimitReader(rc, cloudArchiveMaxBytes+1))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "下载压缩包失败: " + err.Error()})
+		return
+	}
+	if n > cloudArchiveMaxBytes {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("压缩包超过云盘在线解压上限 (%s)", formatCloudSize(cloudArchiveMaxBytes))})
+		return
+	}
+
+	count := 0
+	var totalBytes int64
+	createdDirs := make(map[string]bool)
+	ensureDir := func(dir string) {
+		if dir == "" || createdDirs[dir] {
+			return
+		}
+		ensureCloudParentDirs(r.Context(), prov, dir+"/placeholder")
+		createdDirs[dir] = true
+	}
+
+	if isZip {
+		zr, err := zip.NewReader(tmp, n)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 ZIP 文件: " + err.Error()})
+			return
+		}
+		for _, f := range zr.File {
+			if count >= cloudArchiveMaxFiles {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("解压文件数超过上限 (%d)", cloudArchiveMaxFiles)})
+				return
+			}
+			cleanEntry, valid := cleanCloudFMPath(f.Name)
+			if !valid || cleanEntry == "" {
+				continue
+			}
+			fullRel := cleanEntry
+			if destRel != "" {
+				fullRel = destRel + "/" + cleanEntry
+			}
+			if f.FileInfo().IsDir() {
+				ensureDir(fullRel)
+				continue
+			}
+			frc, err := f.Open()
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解压条目失败: " + err.Error()})
+				return
+			}
+			remain := cloudExtractMaxBytes - totalBytes
+			entryData, rErr := io.ReadAll(io.LimitReader(frc, remain+1))
+			_ = frc.Close()
+			if rErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解压条目失败: " + rErr.Error()})
+				return
+			}
+			if int64(len(entryData)) > remain {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("解压总大小超过上限 (%s)", formatCloudSize(cloudExtractMaxBytes))})
+				return
+			}
+			if pdir := path.Dir(fullRel); pdir != "." && pdir != "/" && pdir != "" {
+				ensureDir(pdir)
+			}
+			if err := prov.Upload(r.Context(), fullRel, bytes.NewReader(entryData), int64(len(entryData))); err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "上传解压文件失败: " + err.Error()})
+				return
+			}
+			totalBytes += int64(len(entryData))
+			count++
+		}
+	} else {
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		var trReader io.Reader = tmp
+		if isTarGz {
+			gzr, err := gzip.NewReader(tmp)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 gzip 压缩包: " + err.Error()})
+				return
+			}
+			defer func() { _ = gzr.Close() }()
+			trReader = gzr
+		}
+		tr := tar.NewReader(trReader)
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 TAR 文件: " + err.Error()})
+				return
+			}
+			if count >= cloudArchiveMaxFiles {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("解压文件数超过上限 (%d)", cloudArchiveMaxFiles)})
+				return
+			}
+			cleanEntry, valid := cleanCloudFMPath(hdr.Name)
+			if !valid || cleanEntry == "" {
+				continue
+			}
+			fullRel := cleanEntry
+			if destRel != "" {
+				fullRel = destRel + "/" + cleanEntry
+			}
+			if hdr.Typeflag == tar.TypeDir {
+				ensureDir(fullRel)
+				continue
+			}
+			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+				continue
+			}
+			remain := cloudExtractMaxBytes - totalBytes
+			entryData, rErr := io.ReadAll(io.LimitReader(tr, remain+1))
+			if rErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "解压条目失败: " + rErr.Error()})
+				return
+			}
+			if int64(len(entryData)) > remain {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("解压总大小超过上限 (%s)", formatCloudSize(cloudExtractMaxBytes))})
+				return
+			}
+			if pdir := path.Dir(fullRel); pdir != "." && pdir != "/" && pdir != "" {
+				ensureDir(pdir)
+			}
+			if err := prov.Upload(r.Context(), fullRel, bytes.NewReader(entryData), int64(len(entryData))); err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"error": "上传解压文件失败: " + err.Error()})
+				return
+			}
+			totalBytes += int64(len(entryData))
+			count++
+		}
+	}
+
+	s.invalidateCloudMountQuota(mount.ID)
+	destPath := "/"
+	if destRel != "" {
+		destPath = "/" + destRel
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"message": fmt.Sprintf("解压完成，共 %d 个文件", count),
+		"dest":    destPath,
+		"count":   count,
+	})
+}

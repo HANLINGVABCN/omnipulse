@@ -206,10 +206,12 @@ func (s *Server) serveEmbeddedCloudDriveFastShell(w http.ResponseWriter, r *http
 			Status: http.StatusOK,
 			Body:   `{"authenticated":true,"authRequired":false,"auth_required":false,"username":"admin"}`,
 		},
-		"/api/tasks": {
-			Status: http.StatusOK,
-			Body:   `{"success":true,"items":[],"tasks":[]}`,
-		},
+	}
+
+	tasksBytes, _ := json.Marshal(map[string]any{"success": true, "items": s.listCloudTasksForMount(mount.ID, false)})
+	preload["/api/tasks"] = drivePreloadItem{
+		Status: http.StatusOK,
+		Body:   string(tasksBytes),
 	}
 
 	pinnedBytes, _ := json.Marshal(map[string]any{"pinned": s.loadCloudPinned(mount.ID)})
@@ -226,7 +228,7 @@ func (s *Server) serveEmbeddedCloudDriveFastShell(w http.ResponseWriter, r *http
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		q, _ := prov.Quota(pctx)
+		q, _ := s.getCloudMountQuotaCached(pctx, mount, false)
 		b, _ := json.Marshal(cloudDiskPayload(mount, q))
 		pmu.Lock()
 		preload["/api/disk"] = drivePreloadItem{Status: http.StatusOK, Body: string(b)}
@@ -359,7 +361,9 @@ func (s *Server) handleEmbedCloudDrive(w http.ResponseWriter, r *http.Request, r
 	case r.Method == http.MethodGet && lp == "/api/list":
 		s.handleCloudFMList(w, r, prov)
 	case r.Method == http.MethodGet && lp == "/api/disk":
-		q, _ := prov.Quota(r.Context())
+		ref := r.URL.Query().Get("refresh")
+		force := ref == "1" || strings.EqualFold(ref, "true") || strings.EqualFold(ref, "yes")
+		q, _ := s.getCloudMountQuotaCached(r.Context(), mount, force)
 		writeJSON(w, http.StatusOK, cloudDiskPayload(mount, q))
 	case r.Method == http.MethodGet && lp == "/api/fileinfo":
 		s.handleCloudFMFileInfo(w, r, mount, prov)
@@ -371,26 +375,60 @@ func (s *Server) handleEmbedCloudDrive(w http.ResponseWriter, r *http.Request, r
 		writeJSON(w, http.StatusOK, map[string]any{"pinned": s.loadCloudPinned(mount.ID)})
 	case r.Method == http.MethodPost && lp == "/api/pinned":
 		s.handleCloudFMPinnedPost(w, r, mount)
-	case r.Method == http.MethodGet && (lp == "/api/tasks" || lp == "/api/tasks-trash" || lp == "/api/remote-downloads" || lp == "/api/file-trash-list"):
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": []any{}, "tasks": []any{}})
+	case r.Method == http.MethodGet && lp == "/api/file-trash-list":
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": []any{}})
 	case r.Method == http.MethodGet && lp == "/api/shares":
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "items": []any{}, "trash": []any{}})
+		s.handleCloudFMShares(w, r, mount)
+	case r.Method == http.MethodGet && lp == "/api/share-detail":
+		s.handleCloudFMShareDetail(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/share":
+		s.handleCloudFMShareCreate(w, r, mount, prov)
+	case r.Method == http.MethodPost && lp == "/api/share-delete":
+		s.handleCloudFMShareDelete(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/share-restore":
+		s.handleCloudFMShareRestore(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/share-purge":
+		s.handleCloudFMSharePurge(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/share-trash-clear":
+		s.handleCloudFMShareTrashClear(w, r, mount)
+	case r.Method == http.MethodGet && lp == "/api/remote-downloads":
+		s.handleCloudFMRemoteDownloads(w, r, mount)
+	case r.Method == http.MethodGet && lp == "/api/tasks":
+		s.handleCloudFMTasks(w, r, mount)
+	case r.Method == http.MethodGet && lp == "/api/tasks-trash":
+		s.handleCloudFMTasksTrash(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/remote-download":
+		s.handleCloudFMRemoteDownloadStart(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/remote-download-cancel":
+		s.handleCloudFMRemoteDownloadCancel(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/remote-download-resume":
+		s.handleCloudFMRemoteDownloadResume(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/remote-download-delete":
+		s.handleCloudFMRemoteDownloadDelete(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/tasks-delete":
+		s.handleCloudFMTasksDelete(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/tasks-restore":
+		s.handleCloudFMTasksRestore(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/archive":
+		s.handleCloudFMArchive(w, r, mount, prov)
+	case r.Method == http.MethodPost && lp == "/api/extract":
+		s.handleCloudFMExtract(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/mkdir":
 		s.handleCloudFMMkdir(w, r, prov)
 	case r.Method == http.MethodPost && lp == "/api/create-text":
-		s.handleCloudFMCreateText(w, r, prov)
+		s.handleCloudFMCreateText(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/save-text":
-		s.handleCloudFMSaveText(w, r, prov)
+		s.handleCloudFMSaveText(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/rename":
 		s.handleCloudFMRename(w, r, prov)
 	case r.Method == http.MethodPost && lp == "/api/move":
 		s.handleCloudFMMove(w, r, prov)
 	case r.Method == http.MethodPost && lp == "/api/copy":
-		s.handleCloudFMCopy(w, r, prov)
+		s.handleCloudFMCopy(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/delete":
-		s.handleCloudFMDelete(w, r, prov)
+		s.handleCloudFMDelete(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/upload":
-		s.handleCloudFMUploadDirect(w, r, prov)
+		s.handleCloudFMUploadDirect(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/upload-init":
 		s.handleCloudFMUploadInit(w, r, mount)
 	case r.Method == http.MethodPost && lp == "/api/upload-chunk":
@@ -399,8 +437,8 @@ func (s *Server) handleEmbedCloudDrive(w http.ResponseWriter, r *http.Request, r
 		s.handleCloudFMUploadComplete(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/upload-cancel":
 		s.handleCloudFMUploadCancel(w, r, mount)
-	case r.Method == http.MethodPost && (lp == "/api/archive" || lp == "/api/extract" || lp == "/api/share" || lp == "/api/remote-download" || lp == "/api/create-speed-file"):
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "外部云盘暂不支持此服务器本地操作"})
+	case r.Method == http.MethodPost && lp == "/api/create-speed-file":
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "外部云盘暂不支持创建本地稀疏测速文件"})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "API not found"})
 	}
@@ -571,7 +609,7 @@ func (s *Server) handleCloudFMTextGet(w http.ResponseWriter, r *http.Request, pr
 	})
 }
 
-func (s *Server) handleCloudFMSaveText(w http.ResponseWriter, r *http.Request, prov drive.CloudProvider) {
+func (s *Server) handleCloudFMSaveText(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) {
 	var req struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
@@ -602,10 +640,11 @@ func (s *Server) handleCloudFMSaveText(w http.ResponseWriter, r *http.Request, p
 		"modified":    float64(time.Now().Unix()),
 		"modifiedStr": time.Now().Local().Format("2006-01-02 15:04:05"),
 	}
+	s.invalidateCloudMountQuota(mount.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "文本已保存", "file": info})
 }
 
-func (s *Server) handleCloudFMCreateText(w http.ResponseWriter, r *http.Request, prov drive.CloudProvider) {
+func (s *Server) handleCloudFMCreateText(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) {
 	var req struct {
 		Path    string `json:"path"`
 		Name    string `json:"name"`
@@ -639,6 +678,7 @@ func (s *Server) handleCloudFMCreateText(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建失败: " + err.Error()})
 		return
 	}
+	s.invalidateCloudMountQuota(mount.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true,
 		"message": "文本文件创建成功",
@@ -800,7 +840,7 @@ func copyCloudItemRecursive(ctx context.Context, prov drive.CloudProvider, srcRe
 	return nil
 }
 
-func (s *Server) handleCloudFMCopy(w http.ResponseWriter, r *http.Request, prov drive.CloudProvider) {
+func (s *Server) handleCloudFMCopy(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) {
 	var req struct {
 		Sources []string          `json:"sources"`
 		Dest    string            `json:"dest"`
@@ -847,10 +887,11 @@ func (s *Server) handleCloudFMCopy(w http.ResponseWriter, r *http.Request, prov 
 		writeJSON(w, http.StatusMultiStatus, map[string]any{"success": false, "errors": errs})
 		return
 	}
+	s.invalidateCloudMountQuota(mount.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "复制成功"})
 }
 
-func (s *Server) handleCloudFMDelete(w http.ResponseWriter, r *http.Request, prov drive.CloudProvider) {
+func (s *Server) handleCloudFMDelete(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) {
 	var req struct {
 		Paths []string `json:"paths"`
 	}
@@ -877,6 +918,7 @@ func (s *Server) handleCloudFMDelete(w http.ResponseWriter, r *http.Request, pro
 		writeJSON(w, http.StatusMultiStatus, map[string]any{"success": false, "errors": errs})
 		return
 	}
+	s.invalidateCloudMountQuota(mount.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "已删除"})
 }
 
@@ -963,7 +1005,7 @@ func resolveCloudUploadTarget(targetDir, rawName, rawRelPath string) (string, bo
 	return dirRel + "/" + sub, true
 }
 
-func (s *Server) handleCloudFMUploadDirect(w http.ResponseWriter, r *http.Request, prov drive.CloudProvider) {
+func (s *Server) handleCloudFMUploadDirect(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) {
 	q := r.URL.Query()
 	fullRel, ok := resolveCloudUploadTarget(q.Get("path"), q.Get("name"), q.Get("relpath"))
 	if !ok {
@@ -975,6 +1017,7 @@ func (s *Server) handleCloudFMUploadDirect(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "上传失败: " + err.Error()})
 		return
 	}
+	s.invalidateCloudMountQuota(mount.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "上传成功"})
 }
 
@@ -1123,6 +1166,7 @@ func (s *Server) handleCloudFMUploadComplete(w http.ResponseWriter, r *http.Requ
 	s.cloudUpMu.Lock()
 	delete(s.cloudUploads, taskID)
 	s.cloudUpMu.Unlock()
+	s.invalidateCloudMountQuota(mount.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "上传完成"})
 }
 
