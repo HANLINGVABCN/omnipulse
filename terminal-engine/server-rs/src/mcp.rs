@@ -45,6 +45,7 @@ async fn execute(st: Arc<crate::AppState>, name: &str, args: &Value) -> Result<V
             .collect::<Result<Vec<_>,_>>()?.into_iter().any(|required|required)
     } else { false };
     let writes = name=="vps_write_file" && args["preview"].as_bool()==Some(false)
+        || name=="vps_add_host"
         || name=="vps_exec" && crate::safety::safety_check(crate::operations::text_arg(args,"command")?).mode!="auto"
         || batch_requires_approval;
     if writes && ["ask","ai"].contains(&ctx.mode.as_str()) { return Err("此操作需要审批，请打开 ShellPilot 主窗口后重试".into()); }
@@ -105,8 +106,10 @@ pub fn initialize_result(params:&Value)->Value{
 }
 pub fn listed_tools()->Value{
     let tools:Vec<Value>=crate::operations::schemas().into_iter().map(|mut tool|{
-        let write=["vps_exec","vps_exec_batch","vps_write_file"].contains(&tool["name"].as_str().unwrap_or(""));
-        tool["annotations"]=json!({"readOnlyHint":!write,"destructiveHint":write,"openWorldHint":true});
+        let tname = tool["name"].as_str().unwrap_or("");
+        let write=["vps_exec","vps_exec_batch","vps_write_file","vps_add_host"].contains(&tname);
+        let destructive=["vps_exec","vps_exec_batch","vps_write_file"].contains(&tname);
+        tool["annotations"]=json!({"readOnlyHint":!write,"destructiveHint":destructive,"openWorldHint":true});
         tool["outputSchema"]=json!({"type":"object","properties":{"result":{}},"required":["result"]});tool
     }).collect();json!({"tools":tools})
 }

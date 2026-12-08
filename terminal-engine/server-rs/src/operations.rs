@@ -160,6 +160,19 @@ pub fn schemas() -> Vec<Value> {
     add("vps_metrics_batch", "一次并行获取多台主机指标；省略 hosts 则查询本次授权范围", json!({"hosts":{"type":"array","maxItems":16,"items":{"type":"string"}}}), vec![]);
     add("vps_diagnose", "一次收集完整诊断证据；CPU/内存/磁盘/网络/服务故障优先使用此工具，减少逐条执行命令", json!({"host":host,"area":{"type":"string","enum":["overview","cpu","memory","disk","network","service"]},"unit":{"type":"string"}}), vec!["host"]);
     add("vps_logs", "按服务和时间窗口查询日志，最多500行", json!({"host":host,"unit":{"type":"string"},"since":{"type":"string"},"lines":{"type":"integer","minimum":1,"maximum":500}}), vec!["host","unit"]);
+    add("vps_add_host", "添加一台手动管理的 SSH 主机到 ShellPilot（不影响 OmniPulse 托管节点）。支持密码或私钥路径/内容认证；只读模式禁止。返回值不包含任何明文凭证", json!({
+        "name": {"type":"string","description":"唯一的机器显示名称"},
+        "host": {"type":"string","description":"IP 地址或域名"},
+        "port": {"type":"integer","minimum":1,"maximum":65535,"default":22,"description":"SSH 端口，默认 22"},
+        "username": {"type":"string","default":"root","description":"SSH 用户名，默认 root"},
+        "authType": {"type":"string","enum":["password","key"],"description":"认证方式：password 或 key（省略时按传入字段自动推断）"},
+        "password": {"type":"string","description":"SSH 登录密码（authType=password 时必填）"},
+        "keyPath": {"type":"string","description":"服务端本机私钥文件路径（authType=key 时与 keyContent 二选一）"},
+        "keyContent": {"type":"string","description":"PEM/OpenSSH 私钥原文（authType=key 时与 keyPath 二选一）"},
+        "passphrase": {"type":"string","description":"私钥口令（可选）"},
+        "group": {"type":"string","description":"分组名称（可选）"},
+        "jumpHostId": {"type":"string","description":"跳板机主机 ID（可选）"}
+    }), vec!["name","host"]);
     tools
 }
 
