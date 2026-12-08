@@ -195,6 +195,38 @@
     }
   }
 
+  function formatWithMount(val) {
+    if (!MOUNT_NAME || !val) return val;
+    const trimmed = val.trim();
+    if (!trimmed) return val;
+    if (trimmed === '获取中...' || trimmed === '不可用' || trimmed === '获取失败' || trimmed === '--') {
+      return val;
+    }
+    const prefix = MOUNT_NAME + ':';
+    if (trimmed.startsWith(prefix)) return trimmed;
+    return prefix + trimmed;
+  }
+
+  function enhancePropPaths() {
+    if (!MOUNT_NAME) return;
+    ['propPath', 'propRealPath'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const cur = el.textContent || '';
+      const next = formatWithMount(cur);
+      if (next !== cur) {
+        el.textContent = next;
+      }
+      if (id === 'propRealPath') {
+        const t = el.title || '';
+        if (t) {
+          const nt = formatWithMount(t);
+          if (nt !== t) el.title = nt;
+        }
+      }
+    });
+  }
+
   window.addEventListener('message', (e) => {
     if (e.origin === window.location.origin && e.data && e.data.type === 'omnipulse-theme') {
       applyThemeVars(e.data.resolvedMode, e.data.vars);
@@ -204,10 +236,19 @@
   window.addEventListener('DOMContentLoaded', () => {
     wireHeaderControls();
     enhanceBreadcrumb();
+    enhancePropPaths();
     const bc = document.getElementById('breadcrumb');
     if (bc && typeof MutationObserver !== 'undefined') {
       const obs = new MutationObserver(() => enhanceBreadcrumb());
       obs.observe(bc, { childList: true });
+    }
+    if (MOUNT_NAME && typeof MutationObserver !== 'undefined') {
+      ['propPath', 'propRealPath'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const pObs = new MutationObserver(() => enhancePropPaths());
+        pObs.observe(el, { childList: true, characterData: true, subtree: true });
+      });
     }
     const appEl = document.getElementById('appContainer');
     const notifyVisible = () => {
