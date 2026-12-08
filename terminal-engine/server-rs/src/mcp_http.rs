@@ -32,6 +32,8 @@ type App = Arc<crate::AppState>;
 pub const MCP_AUTH_FILE: &str = "mcp-http-auth.json";
 pub const PATH_PREFIX_LEN: usize = 36;
 const MAX_ALLOWED_DOMAINS: usize = 32;
+const MCP_SESSION_IDLE_TTL: Duration = Duration::from_secs(24 * 3600);
+const MAX_MCP_SESSIONS: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -452,10 +454,18 @@ async fn create(
     sessions.retain(|_, s| {
         !s.closed.load(Ordering::SeqCst)
             && s.output.as_ref().is_none_or(|tx| !tx.is_closed())
-            && s.touched.lock().unwrap().elapsed() < Duration::from_secs(1800)
+            && s.touched.lock().unwrap().elapsed() < MCP_SESSION_IDLE_TTL
     });
-    if sessions.len() >= 32 {
-        return Err(http_error(StatusCode::TOO_MANY_REQUESTS, "MCP 连接数已满"));
+    if sessions.len() >= MAX_MCP_SESSIONS {
+        if let Some(oldest_id) = sessions
+            .iter()
+            .min_by_key(|(_, s)| *s.touched.lock().unwrap())
+            .map(|(k, _)| k.clone())
+        {
+            if let Some(old) = sessions.remove(&oldest_id) {
+                old.closed.store(true, Ordering::SeqCst);
+            }
+        }
     }
     let s = Arc::new(Session {
         id: uuid::Uuid::new_v4().to_string(),
@@ -489,7 +499,7 @@ async fn find(
         .filter(|s| {
             s.legacy == legacy
                 && !s.closed.load(Ordering::SeqCst)
-                && s.touched.lock().unwrap().elapsed() < Duration::from_secs(1800)
+                && s.touched.lock().unwrap().elapsed() < MCP_SESSION_IDLE_TTL
         })
         .ok_or_else(|| http_error(StatusCode::NOT_FOUND, "MCP 会话已结束，请重新连接"))?;
     if let Some(version) = headers

@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/config"
@@ -398,6 +399,28 @@ func (s *Server) handleEmbedShellPilot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if acceptGzip && (strings.Contains(lcType, "javascript") || strings.Contains(lcType, "text/css") || strings.Contains(lcType, "image/svg") || strings.Contains(lcType, "application/json")) {
+		isHashedAsset := strings.HasPrefix(subPath, "/assets/") && resp.StatusCode == http.StatusOK
+		if isHashedAsset {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			if cached, ok := getCachedSPAssetGzip(subPath); ok {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Add("Vary", "Accept-Encoding")
+				w.WriteHeader(resp.StatusCode)
+				_, _ = w.Write(cached)
+				return
+			}
+			var buf bytes.Buffer
+			gz := gzip.NewWriter(&buf)
+			_, _ = io.Copy(gz, io.LimitReader(resp.Body, 16<<20))
+			_ = gz.Close()
+			gzBytes := buf.Bytes()
+			putCachedSPAssetGzip(subPath, gzBytes)
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Add("Vary", "Accept-Encoding")
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(gzBytes)
+			return
+		}
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Add("Vary", "Accept-Encoding")
 		w.WriteHeader(resp.StatusCode)
@@ -406,8 +429,35 @@ func (s *Server) handleEmbedShellPilot(w http.ResponseWriter, r *http.Request) {
 		_ = gz.Close()
 		return
 	}
+	if strings.HasPrefix(subPath, "/assets/") && resp.StatusCode == http.StatusOK {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+}
+
+var (
+	spAssetCacheMu sync.RWMutex
+	spAssetCache   = map[string][]byte{}
+)
+
+func getCachedSPAssetGzip(key string) ([]byte, bool) {
+	spAssetCacheMu.RLock()
+	defer spAssetCacheMu.RUnlock()
+	b, ok := spAssetCache[key]
+	return b, ok
+}
+
+func putCachedSPAssetGzip(key string, val []byte) {
+	if len(val) == 0 || len(val) > 4<<20 {
+		return
+	}
+	spAssetCacheMu.Lock()
+	if len(spAssetCache) >= 32 {
+		spAssetCache = map[string][]byte{}
+	}
+	spAssetCache[key] = val
+	spAssetCacheMu.Unlock()
 }
 
 func (s *Server) handleEmbedShellPilotWS(w http.ResponseWriter, r *http.Request, subPath string) {
@@ -479,22 +529,49 @@ func (s *Server) handleEmbedShellPilotWS(w http.ResponseWriter, r *http.Request,
 	cliConn.SetReadLimit(16 << 20)
 	upConn.SetReadLimit(16 << 20)
 
+	var cliWriteMu, upWriteMu sync.Mutex
+	done := make(chan struct{})
+	defer close(done)
+
+	// Periodic WebSocket Ping keepalive prevents idle drops across Caddy / EasyTier / NAT.
+	go func() {
+		tk := time.NewTicker(25 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tk.C:
+				deadline := time.Now().Add(8 * time.Second)
+				cliWriteMu.Lock()
+				_ = cliConn.WriteControl(websocket.PingMessage, []byte("kp"), deadline)
+				cliWriteMu.Unlock()
+				upWriteMu.Lock()
+				_ = upConn.WriteControl(websocket.PingMessage, []byte("kp"), deadline)
+				upWriteMu.Unlock()
+			}
+		}
+	}()
+
 	errCh := make(chan error, 2)
-	relay := func(dst, src *websocket.Conn) {
+	relay := func(dst, src *websocket.Conn, dstMu *sync.Mutex) {
 		for {
 			mt, data, rErr := src.ReadMessage()
 			if rErr != nil {
 				errCh <- rErr
 				return
 			}
-			if wErr := dst.WriteMessage(mt, data); wErr != nil {
+			dstMu.Lock()
+			wErr := dst.WriteMessage(mt, data)
+			dstMu.Unlock()
+			if wErr != nil {
 				errCh <- wErr
 				return
 			}
 		}
 	}
-	go relay(upConn, cliConn)
-	go relay(cliConn, upConn)
+	go relay(upConn, cliConn, &upWriteMu)
+	go relay(cliConn, upConn, &cliWriteMu)
 	<-errCh
 }
 

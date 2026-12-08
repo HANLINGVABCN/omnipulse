@@ -171,7 +171,39 @@ fn emit_snapshot(st: &AppState, p: &ProbeState) {
     st.broadcast_all(&payload);
 }
 
+fn probe_intervals() -> (u64, u64) {
+    let active = std::env::var("SHELLPILOT_PROBE_INTERVAL_SEC")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| (3..=600).contains(&n))
+        .unwrap_or(3);
+    let idle = std::env::var("SHELLPILOT_PROBE_IDLE_INTERVAL_SEC")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| (3..=3600).contains(&n))
+        .unwrap_or(active);
+    (active, idle.max(active))
+}
+
+async fn sleep_adaptive_probe(st: &AppState, stop: &AtomicBool, active_sec: u64, idle_sec: u64) {
+    let mut waited: u64 = 0;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return;
+        }
+        let has_viewers = st.tx_all.receiver_count() > 0;
+        let target = if has_viewers { active_sec } else { idle_sec };
+        if waited >= target {
+            return;
+        }
+        let step = (target - waited).min(2);
+        tokio::time::sleep(std::time::Duration::from_secs(step)).await;
+        waited += step;
+    }
+}
+
 async fn probe_loop(st: Arc<AppState>, p: Arc<ProbeState>) {
+    let (active_sec, idle_sec) = probe_intervals();
     let mut prev: Option<crate::metrics::PrevSample> = None;
     let mut windows=false;
     loop {
@@ -189,11 +221,11 @@ async fn probe_loop(st: Arc<AppState>, p: Arc<ProbeState>) {
                 *p.state.lock().await = "online".into();
                 *p.error.lock().await = None;
                 emit_snapshot(&st, &p);
-                // 采集循环：连上后立即采第一帧，之后每 3s 一次（与 Node setInterval+立即 tick 一致）
+                // 采集循环：连上后立即采第一帧；之后按是否有前端观看自适应采样间隔，降低后台 CPU 与 SSH 开销
                 let mut first = true;
                 loop {
                     if !first {
-                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        sleep_adaptive_probe(&st, &p.stop, active_sec, idle_sec).await;
                     }
                     first = false;
                     if p.stop.load(Ordering::SeqCst) {

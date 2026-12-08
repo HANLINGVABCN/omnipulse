@@ -1393,21 +1393,33 @@ async fn static_fallback(method: axum::http::Method, uri: axum::http::Uri) -> Re
     if path.contains("..") {
         return err(StatusCode::NOT_FOUND, "not found");
     }
-    let serve = |data: std::borrow::Cow<'static, [u8]>, mime: &str| -> Response {
-        ([(header::CONTENT_TYPE, mime.to_string())], Body::from(data.to_vec())).into_response()
+    let serve = |data: std::borrow::Cow<'static, [u8]>, mime: &str, cache_control: &'static str| -> Response {
+        (
+            [
+                (header::CONTENT_TYPE, mime.to_string()),
+                (header::CACHE_CONTROL, cache_control.to_string()),
+            ],
+            Body::from(data.to_vec()),
+        )
+            .into_response()
     };
     if path.is_empty() {
         if let Some(f) = Dist::get("index.html") {
-            return serve(f.data, "text/html; charset=utf-8");
+            return serve(f.data, "text/html; charset=utf-8", "no-cache");
         }
         return err(StatusCode::NOT_FOUND, "dist not built");
     }
     if let Some(f) = Dist::get(&path) {
         let mime = mime_guess::from_path(&path).first_or_octet_stream().to_string();
-        return serve(f.data, &mime);
+        let cache = if path.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "public, max-age=86400"
+        };
+        return serve(f.data, &mime, cache);
     }
     if let Some(f) = Dist::get("index.html") {
-        return serve(f.data, "text/html; charset=utf-8");
+        return serve(f.data, "text/html; charset=utf-8", "no-cache");
     }
     err(StatusCode::NOT_FOUND, "not found")
 }

@@ -311,6 +311,8 @@ func (e *ShellPilotEngine) supervise(ctx context.Context) {
 			"SHELLPILOT_EMBEDDED_SECRET="+e.secret,
 			"SHELLPILOT_MCP_MOUNT="+e.mcpMount,
 			"SHELLPILOT_SHARED_BASE_URL="+e.sharedBaseURL,
+			"SHELLPILOT_PROBE_INTERVAL_SEC=15",
+			"SHELLPILOT_PROBE_IDLE_INTERVAL_SEC=120",
 		)
 		tail := binfetch.NewTailBuffer(4096, nil)
 		cmd.Stdout = tail
