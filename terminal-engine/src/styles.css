@@ -690,7 +690,7 @@ textarea { resize: vertical; line-height: 1.6; }
 .workspace-page { height:100%; max-height:none; min-height:0; overflow:hidden; border:0; margin:0; padding:0; display:flex; flex-direction:column; }
 .workspace-tabbar { display:flex; align-items:center; flex:0 0 34px; min-width:0; border-bottom:1px solid var(--border); background:var(--panel); }
 .workspace-subtabs { flex:1; min-width:0; border-bottom:0; }
-.workspace-subtab { grid-template-columns:16px minmax(0,1fr) 18px 18px; }
+.workspace-subtab { grid-template-columns:16px minmax(0,1fr) 16px 16px; }
 .workspace-tab-actions { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:0 8px; }
 .workspace-tab-actions .fm-new-menu { right:0; left:auto; z-index:20; }
 .workspace-tab-content { flex:1; min-height:0; position:relative; overflow:hidden; }
@@ -823,22 +823,45 @@ body.sorting * { cursor: grabbing !important; }
 }
 
 /* ===== 多标签工作台 ===== */
+.subtabs-bar {
+  height: 36px; min-height: 36px;
+  display: flex; align-items: center; gap: 4px;
+  padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--panel);
+  min-width: 0;
+}
+.subtabs-bar .subtabs {
+  flex: 1; min-width: 0; height: 100%; min-height: 0;
+  padding: 0; border-bottom: 0; background: transparent;
+}
+.subtabs-scroll-btn {
+  flex: 0 0 auto; width: 22px; height: 24px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel2); color: var(--muted); cursor: pointer;
+  font-size: 14px; line-height: 1; transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.subtabs-scroll-btn:hover { color: var(--text); border-color: var(--accent); }
 .subtabs {
-  height: 34px; min-height: 34px;
+  height: 36px; min-height: 36px;
   display: flex; align-items: center; gap: 4px;
   padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--panel);
   overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
 }
-.subtabs::-webkit-scrollbar { height: 0; }
+.subtabs::-webkit-scrollbar { height: 4px; }
+.subtabs::-webkit-scrollbar-track { background: transparent; }
+.subtabs::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.24); border-radius: 999px; }
+.subtabs:hover::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.5); }
 .subtab {
-  display:grid; grid-template-columns:7px minmax(0,1fr) 18px 18px; align-items:center; gap:6px;
-  padding: 4px 8px 4px 10px; border-radius: var(--radius);
+  display: inline-grid; grid-template-columns: 7px minmax(0, 1fr) 16px 16px; align-items: center; gap: 4px;
+  padding: 3px 5px 3px 7px; border-radius: var(--radius);
   font-size: 12px; font-family: var(--mono); color: var(--muted);
   cursor: pointer; border: 1px solid transparent; white-space: nowrap;
-  flex:0 0 192px; width:192px; min-width:192px; max-width:192px; transition:color 0.12s,background 0.12s;
+  flex: 0 0 auto; min-width: 72px; max-width: 132px; transition: color 0.12s, background 0.12s;
 }
-.subtab-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.subtab .st-pin,.subtab .st-close { width:18px; height:18px; padding:0; margin:0; justify-content:center; }
+.subtab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtab .st-pin, .subtab .st-close { width: 16px; height: 16px; padding: 0; margin: 0; justify-content: center; }
 .subtab:hover { color: var(--text); background: var(--panel2); }
 .subtab.on { color: var(--text); background: var(--panel2); border-color: var(--border); }
 .subtab .st-close {

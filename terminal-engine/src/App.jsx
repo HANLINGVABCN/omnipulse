@@ -271,18 +271,20 @@ function Workbench({ auth, onLogout }) {
     else setFileSessions(upd(fileRef.current));
   };
 
-  // 二级标签条拖拽排序（终端 / 监控同一套逻辑）
-  const termStripRef = useRef(null);
-  const monStripRef = useRef(null);
+  // 二级标签条拖拽排序与横向滚动（终端 / 监控 / 文件同一套逻辑）
+  const subtabsStripRef = useRef(null);
   const [termDragId, setTermDragId] = useState(null);
   const [monDragId, setMonDragId] = useState(null);
+  const [fileDragId, setFileDragId] = useState(null);
   const termSuppress = useRef(makeClickSuppressor());
   const monSuppress = useRef(makeClickSuppressor());
+  const fileSuppress = useRef(makeClickSuppressor());
+  const [subtabsScroll, setSubtabsScroll] = useState({ left: false, right: false });
 
   const startTermStripDrag = createSortable({
     getOrder: () => termRef.current.map((s) => s.id),
     setOrder: (o) => setTermSessions(o.map((id) => termRef.current.find((s) => s.id === id)).filter(Boolean)),
-    containerRef: termStripRef,
+    containerRef: subtabsStripRef,
     itemSelector: '.subtab',
     onDragStart: (id) => setTermDragId(id),
     onDragEnd: (dragged) => { setTermDragId(null); if (dragged) termSuppress.current.suppress(); }
@@ -291,11 +293,71 @@ function Workbench({ auth, onLogout }) {
   const startMonStripDrag = createSortable({
     getOrder: () => monRef.current.map((s) => s.id),
     setOrder: (o) => setMonSessions(o.map((id) => monRef.current.find((s) => s.id === id)).filter(Boolean)),
-    containerRef: monStripRef,
+    containerRef: subtabsStripRef,
     itemSelector: '.subtab',
     onDragStart: (id) => setMonDragId(id),
     onDragEnd: (dragged) => { setMonDragId(null); if (dragged) monSuppress.current.suppress(); }
   });
+
+  const startFileStripDrag = createSortable({
+    getOrder: () => fileRef.current.map((s) => s.id),
+    setOrder: (o) => setFileSessions(o.map((id) => fileRef.current.find((s) => s.id === id)).filter(Boolean)),
+    containerRef: subtabsStripRef,
+    itemSelector: '.subtab',
+    onDragStart: (id) => setFileDragId(id),
+    onDragEnd: (dragged) => { setFileDragId(null); if (dragged) fileSuppress.current.suppress(); }
+  });
+
+  useEffect(() => {
+    const el = subtabsStripRef.current;
+    if (!el) {
+      setSubtabsScroll({ left: false, right: false });
+      return;
+    }
+    const updateScroll = () => {
+      const left = el.scrollLeft > 2;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+      setSubtabsScroll((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+    };
+    const onWheel = (e) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!delta) return;
+      e.preventDefault();
+      el.scrollLeft += delta;
+    };
+    updateScroll();
+    el.addEventListener('scroll', updateScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateScroll) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', updateScroll);
+    return () => {
+      el.removeEventListener('scroll', updateScroll);
+      el.removeEventListener('wheel', onWheel);
+      ro?.disconnect();
+      window.removeEventListener('resize', updateScroll);
+    };
+  }, [l1, view, termSessions.length, monSessions.length, fileSessions.length]);
+
+  useEffect(() => {
+    const el = subtabsStripRef.current;
+    if (!el) return;
+    const activeEl = el.querySelector('.subtab.on');
+    if (activeEl) activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [l1, activeTerm, activeMon, activeFile]);
+
+  const scrollSubtabs = (delta) => {
+    const el = subtabsStripRef.current;
+    if (!el) return;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+
+  const scrollSubtabsStart = () => {
+    requestAnimationFrame(() => {
+      if (subtabsStripRef.current) subtabsStripRef.current.scrollLeft = 0;
+    });
+  };
 
   const [sidebarOpen, setSidebarOpen] = useState(() => localStorage.getItem('shellpilot-sidebar') !== 'hidden');
   const toggleSidebar = () => setSidebarOpen((v) => {
@@ -434,7 +496,7 @@ function Workbench({ auth, onLogout }) {
   const openTerminalAt = (hostId, dirPath) => {
     const list = termRef.current;
     const target = makeTab(list, hostId);
-    setTermSessions([...list, target]);
+    setTermSessions([target, ...list]);
     const sid = target.id;
     if (dirPath) {
       setPendingCwds((prev) => ({ ...prev, [sid]: dirPath }));
@@ -442,6 +504,7 @@ function Workbench({ auth, onLogout }) {
     setActiveTerm(sid);
     setView('work');
     setL1('terminal');
+    scrollSubtabsStart();
   };
 
   const openTerminal = (hostId, forceNew = false) => {
@@ -452,8 +515,9 @@ function Workbench({ auth, onLogout }) {
       setActiveTerm(existing.id);
     } else {
       const s = makeTab(list, hostId);
-      setTermSessions([...list, s]);
+      setTermSessions([s, ...list]);
       setActiveTerm(s.id);
+      scrollSubtabsStart();
     }
     setView('work');
     setL1('terminal');
@@ -467,8 +531,9 @@ function Workbench({ auth, onLogout }) {
       setActiveMon(existing.id);
     } else {
       const s = makeTab(list, hostId);
-      setMonSessions([...list, s]);
+      setMonSessions([s, ...list]);
       setActiveMon(s.id);
+      scrollSubtabsStart();
     }
     setView('work');
     setL1('monitor');
@@ -482,8 +547,9 @@ function Workbench({ auth, onLogout }) {
       setActiveFile(existing.id);
     } else {
       const s = makeTab(list, hostId);
-      setFileSessions([...list, s]);
+      setFileSessions([s, ...list]);
       setActiveFile(s.id);
+      scrollSubtabsStart();
     }
     setView('work');
     setL1('files');
@@ -645,110 +711,123 @@ function Workbench({ auth, onLogout }) {
               {showAIEntry && <EdgeHandle panel="ai" expanded={false} placement="edge-inline-right" onClick={toggleAI} />}
             </div>
 
-            {/* 二级标签条：终端 / 监控同一套交互（点击切换、×关闭、条内拖拽排序、＋新开） */}
-            {l1!=='workspace'&&<div className="subtabs" ref={l1 === 'terminal' ? termStripRef : l1 === 'monitor' ? monStripRef : null}>
+            {/* 二级标签条：终端 / 监控 / 文件同一套交互（新标签生成在最左侧、滚轮/按钮横向滑动、拖拽排序） */}
+            {l1!=='workspace'&&<div className="subtabs-bar">
               {l1 === 'terminal' ? (
-                <>
-                  {termSessions.map((s) => {
-                    const h = hosts.find((x) => x.id === s.hostId);
-                    const st = statusBySession[s.id]?.state;
-                    const dot = st === 'connected' ? 'green' : ['connecting','host-key-required'].includes(st) ? 'amber' : 'red';
-                    return (
-                      <div
-                        key={s.id}
-                        className={'subtab' + (activeTerm === s.id ? ' on' : '') + (termDragId === s.id ? ' dragging' : '')}
-                        onMouseDown={startTermStripDrag(s.id)}
-                        onClick={() => { if (!termSuppress.current.isSuppressed()) setActiveTerm(s.id); }}
-                        onDoubleClick={() => {
-                          // 双击标签 = 重连
-                          showToast('正在重连 ' + s.title + ' …');
-                          setStatusBySession((prev) => ({ ...prev, [s.id]: { state: 'connecting' } }));
-                          ws.send({ type: 'attach', sessionId: s.id, hostId: s.hostId });
-                        }}
-                        title={(h ? `${h.username}@${h.host}\n` : '') + '双击重连'}
-                      >
-                        <span className={'dot ' + dot} /><span className="subtab-title" title={s.title}>{s.title}</span>
-                        <button
-                          className={'st-pin' + (s.pinned ? ' on' : '')}
-                          title={s.pinned ? '取消固定（刷新后不再保留）' : '固定标签（刷新后自动恢复并连接）'}
-                          onClick={(e) => { e.stopPropagation(); togglePin('term', s.id); }}
-                        ><PinIcon size={11} filled={s.pinned} /></button>
-                        <button className="st-close" title="关闭此终端" onClick={(e) => { e.stopPropagation(); closeTerm(s.id); }}>×</button>
-                      </div>
-                    );
-                  })}
-                  <button
-                    className="st-add"
-                    title={activeTermSession ? `给「${activeTermSession.title}」所在机器再开一个终端` : '先在左侧点一台机器'}
-                    disabled={!activeTermSession}
-                    onClick={() => activeTermSession && openTerminal(activeTermSession.hostId, true)}
-                  >＋ 终端</button>
-                  {termSessions.length === 0 && <span className="subtab-hint">点左侧一台机器开始，或把它拖到下面区域</span>}
-                </>
+                <button
+                  className="st-add"
+                  title={activeTermSession ? `给「${activeTermSession.title}」所在机器再开一个终端` : '先在左侧点一台机器'}
+                  disabled={!activeTermSession}
+                  onClick={() => activeTermSession && openTerminal(activeTermSession.hostId, true)}
+                >＋ 终端</button>
               ) : l1 === 'monitor' ? (
-                <>
-                  {monSessions.map((s) => {
-                    const h = hosts.find((x) => x.id === s.hostId);
-                    const ps = (connectionMap[s.hostId] || {}).state;
-                    const dot = ps === 'online' ? 'green' : ps === 'connecting' ? 'amber' : 'red';
-                    return (
-                      <div
-                        key={s.id}
-                        className={'subtab' + (activeMon === s.id ? ' on' : '') + (monDragId === s.id ? ' dragging' : '')}
-                        onMouseDown={startMonStripDrag(s.id)}
-                        onClick={() => { if (!monSuppress.current.isSuppressed()) setActiveMon(s.id); }}
-                        onDoubleClick={() => { showToast('正在刷新 ' + s.title + ' …'); ws.send({ type: 'metrics-sub', hostId: s.hostId }); }}
-                        title={(h ? `${h.username}@${h.host}\n` : '') + '双击刷新数据'}
-                      >
-                        <span className={'dot ' + dot} /><span className="subtab-title" title={s.title}>{s.title}</span>
-                        <button
-                          className={'st-pin' + (s.pinned ? ' on' : '')}
-                          title={s.pinned ? '取消固定（刷新后不再保留）' : '固定标签（刷新后自动恢复）'}
-                          onClick={(e) => { e.stopPropagation(); togglePin('mon', s.id); }}
-                        ><PinIcon size={11} filled={s.pinned} /></button>
-                        <button className="st-close" title="关闭此页" onClick={(e) => { e.stopPropagation(); closeMon(s.id); }}>×</button>
-                      </div>
-                    );
-                  })}
-                  <button
-                    className="st-add"
-                    title={activeMonSession ? `给「${activeMonSession.title}」所在机器再开一个监控` : '先在左侧点一台机器'}
-                    disabled={!activeMonSession}
-                    onClick={() => activeMonSession && openMonitor(activeMonSession.hostId, true)}
-                  >＋ 监控</button>
-                  {monSessions.length === 0 && <span className="subtab-hint">点左侧机器的「监控」，或把它拖到下面区域</span>}
-                </>
+                <button
+                  className="st-add"
+                  title={activeMonSession ? `给「${activeMonSession.title}」所在机器再开一个监控` : '先在左侧点一台机器'}
+                  disabled={!activeMonSession}
+                  onClick={() => activeMonSession && openMonitor(activeMonSession.hostId, true)}
+                >＋ 监控</button>
               ) : (
-                <>
-                  {fileSessions.map((s) => {
-                    const h = hosts.find((x) => x.id === s.hostId);
-                    const ps = (connectionMap[s.hostId] || {}).state;
-                    const dot = ps === 'online' ? 'green' : ps === 'connecting' ? 'amber' : 'red';
-                    return (
-                      <div
-                        key={s.id}
-                        className={'subtab' + (activeFile === s.id ? ' on' : '')}
-                        onClick={() => setActiveFile(s.id)}
-                        title={(h ? `${h.username}@${h.host}\n` : '') + '点击打开'}
-                      >
-                        <span className={'dot ' + dot} /><span className="subtab-title" title={s.title}>{s.title}</span>
-                        <button
-                          className={'st-pin' + (s.pinned ? ' on' : '')}
-                          title={s.pinned ? '取消固定（刷新后不再保留）' : '固定标签（刷新后自动恢复）'}
-                          onClick={(e) => { e.stopPropagation(); togglePin('files', s.id); }}
-                        ><PinIcon size={11} filled={s.pinned} /></button>
-                        <button className="st-close" title="关闭此页" onClick={(e) => { e.stopPropagation(); closeFile(s.id); }}>×</button>
-                      </div>
-                    );
-                  })}
-                  <button
-                    className="st-add"
-                    title={activeFileSession ? `给「${activeFileSession.title}」所在机器再开一个文件管理` : '先在左侧点一台机器'}
-                    disabled={!activeFileSession}
-                    onClick={() => activeFileSession && openFiles(activeFileSession.hostId, true)}
-                  >＋ 文件</button>
-                  {fileSessions.length === 0 && <span className="subtab-hint">点左侧机器的「文件」，或把它拖到下面区域</span>}
-                </>
+                <button
+                  className="st-add"
+                  title={activeFileSession ? `给「${activeFileSession.title}」所在机器再开一个文件管理` : '先在左侧点一台机器'}
+                  disabled={!activeFileSession}
+                  onClick={() => activeFileSession && openFiles(activeFileSession.hostId, true)}
+                >＋ 文件</button>
+              )}
+              {subtabsScroll.left && (
+                <button className="subtabs-scroll-btn" type="button" title="向左滚动标签" aria-label="向左滚动标签" onClick={() => scrollSubtabs(-220)}>‹</button>
+              )}
+              <div className="subtabs" ref={subtabsStripRef}>
+                {l1 === 'terminal' ? (
+                  <>
+                    {termSessions.map((s) => {
+                      const h = hosts.find((x) => x.id === s.hostId);
+                      const st = statusBySession[s.id]?.state;
+                      const dot = st === 'connected' ? 'green' : ['connecting','host-key-required'].includes(st) ? 'amber' : 'red';
+                      return (
+                        <div
+                          key={s.id}
+                          className={'subtab' + (activeTerm === s.id ? ' on' : '') + (termDragId === s.id ? ' dragging' : '')}
+                          onMouseDown={startTermStripDrag(s.id)}
+                          onClick={() => { if (!termSuppress.current.isSuppressed()) setActiveTerm(s.id); }}
+                          onDoubleClick={() => {
+                            // 双击标签 = 重连
+                            showToast('正在重连 ' + s.title + ' …');
+                            setStatusBySession((prev) => ({ ...prev, [s.id]: { state: 'connecting' } }));
+                            ws.send({ type: 'attach', sessionId: s.id, hostId: s.hostId });
+                          }}
+                          title={(h ? `${s.title} (${h.username}@${h.host})\n` : `${s.title}\n`) + '双击重连'}
+                        >
+                          <span className={'dot ' + dot} /><span className="subtab-title" title={s.title}>{s.title}</span>
+                          <button
+                            className={'st-pin' + (s.pinned ? ' on' : '')}
+                            title={s.pinned ? '取消固定（刷新后不再保留）' : '固定标签（刷新后自动恢复并连接）'}
+                            onClick={(e) => { e.stopPropagation(); togglePin('term', s.id); }}
+                          ><PinIcon size={11} filled={s.pinned} /></button>
+                          <button className="st-close" title="关闭此终端" onClick={(e) => { e.stopPropagation(); closeTerm(s.id); }}>×</button>
+                        </div>
+                      );
+                    })}
+                    {termSessions.length === 0 && <span className="subtab-hint">点左侧一台机器开始，或把它拖到下面区域</span>}
+                  </>
+                ) : l1 === 'monitor' ? (
+                  <>
+                    {monSessions.map((s) => {
+                      const h = hosts.find((x) => x.id === s.hostId);
+                      const ps = (connectionMap[s.hostId] || {}).state;
+                      const dot = ps === 'online' ? 'green' : ps === 'connecting' ? 'amber' : 'red';
+                      return (
+                        <div
+                          key={s.id}
+                          className={'subtab' + (activeMon === s.id ? ' on' : '') + (monDragId === s.id ? ' dragging' : '')}
+                          onMouseDown={startMonStripDrag(s.id)}
+                          onClick={() => { if (!monSuppress.current.isSuppressed()) setActiveMon(s.id); }}
+                          onDoubleClick={() => { showToast('正在刷新 ' + s.title + ' …'); ws.send({ type: 'metrics-sub', hostId: s.hostId }); }}
+                          title={(h ? `${s.title} (${h.username}@${h.host})\n` : `${s.title}\n`) + '双击刷新数据'}
+                        >
+                          <span className={'dot ' + dot} /><span className="subtab-title" title={s.title}>{s.title}</span>
+                          <button
+                            className={'st-pin' + (s.pinned ? ' on' : '')}
+                            title={s.pinned ? '取消固定（刷新后不再保留）' : '固定标签（刷新后自动恢复）'}
+                            onClick={(e) => { e.stopPropagation(); togglePin('mon', s.id); }}
+                          ><PinIcon size={11} filled={s.pinned} /></button>
+                          <button className="st-close" title="关闭此页" onClick={(e) => { e.stopPropagation(); closeMon(s.id); }}>×</button>
+                        </div>
+                      );
+                    })}
+                    {monSessions.length === 0 && <span className="subtab-hint">点左侧机器的「监控」，或把它拖到下面区域</span>}
+                  </>
+                ) : (
+                  <>
+                    {fileSessions.map((s) => {
+                      const h = hosts.find((x) => x.id === s.hostId);
+                      const ps = (connectionMap[s.hostId] || {}).state;
+                      const dot = ps === 'online' ? 'green' : ps === 'connecting' ? 'amber' : 'red';
+                      return (
+                        <div
+                          key={s.id}
+                          className={'subtab' + (activeFile === s.id ? ' on' : '') + (fileDragId === s.id ? ' dragging' : '')}
+                          onMouseDown={startFileStripDrag(s.id)}
+                          onClick={() => { if (!fileSuppress.current.isSuppressed()) setActiveFile(s.id); }}
+                          title={(h ? `${s.title} (${h.username}@${h.host})\n` : `${s.title}\n`) + '点击打开'}
+                        >
+                          <span className={'dot ' + dot} /><span className="subtab-title" title={s.title}>{s.title}</span>
+                          <button
+                            className={'st-pin' + (s.pinned ? ' on' : '')}
+                            title={s.pinned ? '取消固定（刷新后不再保留）' : '固定标签（刷新后自动恢复）'}
+                            onClick={(e) => { e.stopPropagation(); togglePin('files', s.id); }}
+                          ><PinIcon size={11} filled={s.pinned} /></button>
+                          <button className="st-close" title="关闭此页" onClick={(e) => { e.stopPropagation(); closeFile(s.id); }}>×</button>
+                        </div>
+                      );
+                    })}
+                    {fileSessions.length === 0 && <span className="subtab-hint">点左侧机器的「文件」，或把它拖到下面区域</span>}
+                  </>
+                )}
+              </div>
+              {subtabsScroll.right && (
+                <button className="subtabs-scroll-btn" type="button" title="向右滚动标签" aria-label="向右滚动标签" onClick={() => scrollSubtabs(220)}>›</button>
               )}
             </div>}
 

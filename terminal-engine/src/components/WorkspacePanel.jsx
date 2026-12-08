@@ -379,6 +379,20 @@ export default function WorkspacePanel({ onClose, fullPage = false, active = tru
   }, [state.active, active]);
 
   useEffect(() => {
+    const el = strip.current;
+    if (!el) return;
+    const onWheel = (e) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!delta) return;
+      e.preventDefault();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  useEffect(() => {
     const tab = state.tabs.find((t) => t.id === state.active);
     if (active && tab?.type === 'terminal') {
       setStarted((prev) => new Set(prev).add(tab.id));
@@ -397,7 +411,10 @@ export default function WorkspacePanel({ onClose, fullPage = false, active = tru
       const existing = type === 'config' && previous.tabs.find((tab) => tab.type === 'config');
       if (existing) return { ...previous, active: existing.id };
       const tab = { ...fresh(type), path };
-      return { tabs: [...previous.tabs, tab], active: tab.id };
+      return { tabs: [tab, ...previous.tabs], active: tab.id };
+    });
+    requestAnimationFrame(() => {
+      if (strip.current) strip.current.scrollLeft = 0;
     });
   };
 

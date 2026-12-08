@@ -100,6 +100,8 @@ html.sp-android { height: 100%; -webkit-text-size-adjust: 100%; }
 .android-app .chart-card { padding: 10px 8px 4px; }
 .android-app .chart-head { flex-wrap: wrap; gap: 6px; }
 .android-app .chart-live { max-width: 100%; font-size: 11px; }
+.android-app .subtabs-bar { min-height: 46px; height: 46px; padding: 0 6px; }
+.android-app .subtabs-bar .subtabs { min-height: 0; height: 100%; padding: 0; }
 .android-app .subtabs { min-height: 46px; height: 46px; padding: 0 8px; }
 .android-app .subtab { min-height: 40px; padding: 3px 6px 3px 10px; gap: 5px; }
 .android-app .st-pin, .android-app .st-close { min-width: 32px; min-height: 36px; }
