@@ -97,6 +97,7 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/ui/prefs", s.requireWebEnabled(s.requireAPIAuth(s.handleUIPrefs)))
 	s.mux.HandleFunc("/api/ota/update", s.requireWebEnabled(s.requireAPIAuth(s.handleOTAUpdate)))
 	s.mux.HandleFunc("/api/ota/status", s.requireWebEnabled(s.requireAPIAuth(s.handleOTAStatus)))
+	s.mux.HandleFunc("/api/ota/master-upgrade", s.requireWebEnabled(s.requireAPIAuth(s.handleOTAMasterUpgrade)))
 }
 
 // --- 2FA Handlers ---
@@ -2513,13 +2514,23 @@ func (s *Server) handleOTAStatus(w http.ResponseWriter, r *http.Request) {
 	if len(shortMasterSHA) > 12 {
 		shortMasterSHA = shortMasterSHA[:12]
 	}
+	forceRemote := r.URL.Query().Get("check_remote") == "1"
+	remoteInfo := s.checkMasterRemoteRelease(r.Context(), forceRemote)
+	masterUpdateAvail := remoteInfo.LatestVersion != "" && compareSemver(masterVer, remoteInfo.LatestVersion) < 0
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"master_version": masterVer,
-		"master_arch":    runtime.GOARCH,
-		"master_sha256":  shortMasterSHA,
-		"releases":       releases,
-		"online_agents":  onlineAgents,
-		"outdated_count": outdatedCount,
-		"nodes":          nodeMap,
+		"master_version":          masterVer,
+		"master_arch":             runtime.GOARCH,
+		"master_sha256":           shortMasterSHA,
+		"master_latest_tag":       remoteInfo.LatestTag,
+		"master_latest_version":   remoteInfo.LatestVersion,
+		"master_release_url":      remoteInfo.ReleaseURL,
+		"master_update_available": masterUpdateAvail,
+		"master_check_error":      remoteInfo.Err,
+		"master_upgrading":        s.isMasterUpgrading(),
+		"releases":                releases,
+		"online_agents":           onlineAgents,
+		"outdated_count":          outdatedCount,
+		"nodes":                   nodeMap,
 	})
 }

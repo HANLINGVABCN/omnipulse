@@ -99,6 +99,10 @@ type Server struct {
 
 	installDLMu  sync.Mutex
 	installDLIPs map[string]time.Time
+
+	masterOTAMu     sync.Mutex
+	masterOTACache  masterReleaseInfo
+	masterUpgrading bool
 }
 
 func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logger) *Server {

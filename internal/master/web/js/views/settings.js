@@ -1,7 +1,7 @@
-import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=64';
-import { renderQRSvg } from '../qrcode.js?v=64';
-import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=64';
-import { renderSecurityView } from './security.js?v=64';
+import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=65';
+import { renderQRSvg } from '../qrcode.js?v=65';
+import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=65';
+import { renderSecurityView } from './security.js?v=65';
 
 const VALID_TABS = ['theme', 'account', 'access', 'security'];
 let activeTab = 'theme';
@@ -83,7 +83,8 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
           <span class="title">系统版本与集群更新 (OTA)</span>
           <div class="btn-row">
             <button class="btn sm" id="btnThemeCheckOTA">🔍 检测更新</button>
-            <button class="btn sm primary" id="btnThemeRunOTA">⬆️ 更新</button>
+            <button class="btn sm primary" id="btnThemeUpgradeMaster" style="display:none">🚀 升级中枢</button>
+            <button class="btn sm" id="btnThemeRunOTA">⬆️ 更新子机</button>
           </div>
         </div>
         <div id="themeOtaStatus" style="padding:10px 14px;font-size:12.5px" class="muted">正在检测中枢版本与在线子机构建指纹...</div>
@@ -100,6 +101,7 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
   const paintOTAStatus = (st) => {
     const el = host.querySelector('#themeOtaStatus');
     const runBtn = host.querySelector('#btnThemeRunOTA');
+    const masterBtn = host.querySelector('#btnThemeUpgradeMaster');
     if (!el || !st) return;
     const online = st.online_agents || 0;
     const rels = Object.entries(st.releases || {}).filter(([, r]) => r && r.available).map(([arch, r]) => `${arch}:${String(r.short_sha || r.sha256 || '').slice(0, 8)}`).join(' · ');
@@ -107,32 +109,75 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
     const updatingNames = onlineList.filter(n => n.updating).map(n => n.alias || n.node_id);
     const outdatedNames = onlineList.filter(n => n.update_available && !n.updating).map(n => n.alias || n.node_id);
     const outdated = outdatedNames.length;
-    if (runBtn) runBtn.textContent = outdated > 0 ? `⬆️ 更新 (${outdated})` : '⬆️ 更新';
+    const masterAvail = !!st.master_update_available;
+    const masterLatest = st.master_latest_version || '';
+    const masterTag = st.master_latest_tag || (masterLatest ? `v${masterLatest}` : '');
+    const masterErr = st.master_check_error || '';
+
+    if (masterBtn) {
+      if (masterAvail && masterTag) {
+        masterBtn.style.display = '';
+        masterBtn.textContent = st.master_upgrading ? '⏳ 升级中枢中...' : `🚀 升级中枢 (${masterTag})`;
+        masterBtn.disabled = !!st.master_upgrading;
+      } else {
+        masterBtn.style.display = 'none';
+      }
+    }
+    if (runBtn) {
+      runBtn.textContent = outdated > 0 ? `⬆️ 更新子机 (${outdated})` : '⬆️ 更新子机';
+      runBtn.className = outdated > 0 && !masterAvail ? 'btn sm primary' : 'btn sm';
+    }
     const summaryClass = outdated > 0 ? 'warn' : (updatingNames.length > 0 ? 'accent' : 'ok');
     const summaryText = outdated > 0
       ? `发现 ${outdated} 台在线子机可更新`
       : (updatingNames.length > 0 ? `正在更新 ${updatingNames.length} 台子机` : `在线 ${online} 台子机均为最新`);
+    let masterBadge = '';
+    if (masterAvail && masterTag) {
+      const linkHtml = st.master_release_url
+        ? `<a href="${esc(st.master_release_url)}" target="_blank" rel="noopener noreferrer" style="color:inherit;text-decoration:underline">${esc(masterTag)}</a>`
+        : esc(masterTag);
+      masterBadge = `<span class="badge warn">发现中枢新版本 ${linkHtml}</span>`;
+    } else if (masterLatest) {
+      masterBadge = `<span class="badge ok">中枢已是最新 (${esc(masterTag)})</span>`;
+    } else if (masterErr) {
+      masterBadge = `<span class="badge" title="${esc(masterErr)}">中枢远程检查失败</span>`;
+    }
     el.className = '';
     el.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="badge accent">中枢 v${esc(st.master_version || '1.0.0')}</span>
+        ${masterBadge}
         <span class="badge ${summaryClass}">${summaryText}</span>
         ${rels ? `<span class="mono muted" style="font-size:11px">分发包 ${esc(rels)}</span>` : `<span class="badge warn">未检测到分发包</span>`}
       </div>
+      ${masterErr ? `<div class="muted" style="font-size:11.5px;margin-top:6px">⚠️ 中枢远程版本检测：${esc(masterErr)}</div>` : ''}
       ${updatingNames.length ? `<div class="muted" style="font-size:11.5px;margin-top:6px">⏳ 更新中：${updatingNames.map(n => `<span class="badge accent" style="margin-right:4px">${esc(n)}</span>`).join('')}</div>` : ''}
       ${outdatedNames.length ? `<div class="muted" style="font-size:11.5px;margin-top:6px">待更新：${outdatedNames.map(n => `<span class="badge warn" style="margin-right:4px">${esc(n)}</span>`).join('')}</div>` : ''}
     `;
   };
 
-  const checkOTA = async (showToast) => {
+  const checkOTA = async (showToast, forceRemote = false) => {
     const btn = host.querySelector('#btnThemeCheckOTA');
     if (btn) { btn.disabled = true; btn.textContent = '⏳ 检测中...'; }
     try {
-      cachedOTA = await api('/api/ota/status');
+      cachedOTA = await api(forceRemote ? '/api/ota/status?check_remote=1' : '/api/ota/status');
       paintOTAStatus(cachedOTA);
       if (showToast) {
         const n = cachedOTA.outdated_count || 0;
-        toast(n > 0 ? `检测到 ${n} 台在线子机有新版本可更新` : '当前全部在线子机均为最新版本', n > 0 ? 'warn' : 'ok');
+        const mAvail = !!cachedOTA.master_update_available;
+        const mTag = cachedOTA.master_latest_tag || '';
+        const mErr = cachedOTA.master_check_error || '';
+        if (mAvail && n > 0) {
+          toast(`发现中枢新版本 ${mTag}，且有 ${n} 台在线子机可更新`, 'warn');
+        } else if (mAvail) {
+          toast(`发现中枢新版本 ${mTag}（当前 v${cachedOTA.master_version || ''}），可点击「升级中枢」一键更新`, 'warn');
+        } else if (n > 0) {
+          toast(`中枢已是最新，检测到 ${n} 台在线子机有新版本可更新`, 'warn');
+        } else if (mErr) {
+          toast(`在线子机均为最新；中枢远程检测失败：${mErr}`, 'warn');
+        } else {
+          toast(`中枢（v${cachedOTA.master_version || ''}）与全部在线子机均为最新版本`, 'ok');
+        }
       }
     } catch (e) {
       const el = host.querySelector('#themeOtaStatus');
@@ -142,7 +187,32 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
     }
   };
 
-  host.querySelector('#btnThemeCheckOTA').onclick = () => checkOTA(true);
+  host.querySelector('#btnThemeCheckOTA').onclick = () => checkOTA(true, true);
+  host.querySelector('#btnThemeUpgradeMaster').onclick = async () => {
+    const tag = (cachedOTA && cachedOTA.master_latest_tag) || '';
+    const prevVer = (cachedOTA && cachedOTA.master_version) || '';
+    if (!confirm(`确认将中枢在线升级至 ${tag || '最新版本'}？\n升级将自动校验 SHA256、更新子机分发包并重启中枢服务（约 5~15 秒后自动恢复）。`)) return;
+    const btn = host.querySelector('#btnThemeUpgradeMaster');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ 正在下载并升级...'; }
+    try {
+      const res = await api('/api/ota/master-upgrade', { method: 'POST', json: tag ? { tag } : {} });
+      toast(`✓ 中枢已安装 ${res.target_tag || tag}，正在重启生效，稍后自动刷新...`, 'ok');
+      scheduleFollowUpRefresh('settings-master-upgrade', async () => {
+        try {
+          const st = await api('/api/ota/status');
+          if (st && st.master_version && st.master_version !== prevVer) {
+            toast(`✓ 中枢已成功升级至 v${st.master_version}，正在刷新页面...`, 'ok');
+            setTimeout(() => window.location.reload(), 800);
+            return true;
+          }
+        } catch {}
+        return false;
+      }, [3000, 5500, 8500, 12000, 16000, 22000]);
+    } catch (e) {
+      toast(`中枢升级失败：${e.message}`, 'err');
+      if (btn) { btn.disabled = false; btn.textContent = tag ? `🚀 升级中枢 (${tag})` : '🚀 升级中枢'; }
+    }
+  };
   host.querySelector('#btnThemeRunOTA').onclick = async () => {
     const outdated = Object.values((cachedOTA && cachedOTA.nodes) || {}).filter(n => n && n.update_available && n.status === 'online').map(n => n.node_id);
     if (outdated.length === 0 && !confirm('当前所有在线子机指纹均已最新，仍要向全部在线子机重新派发更新吗？')) return;

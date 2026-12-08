@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=64';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=65';
 
 let selectedNodeDetailID = '';
 let nodeDetailTab = 'overview'; // 'overview' | 'config'
@@ -501,8 +501,12 @@ async function renderNodeListPage(container, ctx) {
   document.getElementById('btnAddMachine').onclick = () => openProvisionModal(container, ctx);
   document.getElementById('btnCheckOTAAll').onclick = async () => {
     try {
-      const st = await api('/api/ota/status');
-      toast(st.outdated_count > 0 ? `检测到 ${st.outdated_count} 台在线子机有新版本可更新（目标 v${st.master_version}）` : `全部在线子机均为最新版本（v${st.master_version}）`, st.outdated_count > 0 ? 'warn' : 'ok');
+      const st = await api('/api/ota/status?check_remote=1');
+      if (st.master_update_available && st.master_latest_tag) {
+        toast(`发现中枢新版本 ${st.master_latest_tag}（可前往「系统设置」一键升级）${st.outdated_count > 0 ? `，另有 ${st.outdated_count} 台子机可更新` : ''}`, 'warn');
+      } else {
+        toast(st.outdated_count > 0 ? `中枢已是最新，检测到 ${st.outdated_count} 台在线子机有新版本可更新（目标 v${st.master_version}）` : `中枢与全部在线子机均为最新版本（v${st.master_version}）`, st.outdated_count > 0 ? 'warn' : 'ok');
+      }
       renderNodesView(container, ctx);
     } catch (e) { toast(e.message, 'err'); }
   };
