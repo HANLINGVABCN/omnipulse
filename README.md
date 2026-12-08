@@ -21,18 +21,22 @@ OmniPulse 分为 **中枢（Master）** 和 **子机（Agent）**：选一台最
 
 ### 第 1 步：安装中枢（Master）
 
-在你的主控 Linux VPS（支持 `amd64 / arm64`，建议 1C 1GB 及以上）上执行下面 **一行命令**：
+在你的主控 Linux VPS（支持 `amd64 / arm64`，建议 1C 1GB 及以上）上执行下面 **两行命令**：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/omnipulse/main/scripts/install-master.sh | sudo bash
+# 1. 下载项目
+git clone https://github.com/HANLINGVABCN/omnipulse.git && cd omnipulse
+
+# 2. 运行本地安装脚本
+sudo bash scripts/install-master.sh
 ```
 
-脚本会自动完成下载、SHA256 校验、目录初始化和开机自启配置，过程中会交互式引导你设置 **登录账号、密码、端口**，按提示回车即可。
+脚本会优先使用本地 `dist/` 文件（若无则自动下载校验 Release 二进制），交互式引导你设置 **登录账号、密码、端口**，并自动配置 `systemd` 开机自启。
 
-> **常用运维命令（同样一行搞定）**：
-> - **升级中枢与子机包**：`curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/omnipulse/main/scripts/install-master.sh | sudo bash -s -- --upgrade`
+> **常用运维命令**：
+> - **升级中枢与子机包**：`sudo bash scripts/install-master.sh --upgrade`
 > - **重新修改账号密码**：`cd /opt/omnipulse && sudo omnipulse setup --config /opt/omnipulse/configs/master.yaml && sudo systemctl restart omnipulse-master`
-> - **卸载中枢**：`curl -fsSL https://raw.githubusercontent.com/HANLINGVABCN/omnipulse/main/scripts/install-master.sh | sudo bash -s -- --uninstall`
+> - **卸载中枢**：`sudo bash scripts/install-master.sh --uninstall`
 
 ### 第 2 步：一键接入所有子机（Agent）
 

@@ -5,18 +5,21 @@ REPO="${OMNIPULSE_REPO:-HANLINGVABCN/omnipulse}"
 BASE_DIR="${OMNIPULSE_DIR:-/opt/omnipulse}"
 BIN_PATH="/usr/local/bin/omnipulse"
 SERVICE_FILE="/etc/systemd/system/omnipulse-master.service"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." 2>/dev/null && pwd || echo "${SCRIPT_DIR}")"
 VERSION="latest"
 ACTION="install"
+FORCE_REMOTE=0
 
 usage() {
   cat << 'USAGE'
-OmniPulse Master 一键安装 / 升级 / 卸载脚本
+OmniPulse Master 本地安装 / 升级 / 卸载脚本
 
 用法:
-  sudo bash install-master.sh                    # 全新安装（含交互式设置账号密码与开机自启）
-  sudo bash install-master.sh --upgrade          # 升级中枢及子机分发包（保留全部数据与配置）
-  sudo bash install-master.sh --version v1.0.0   # 安装或升级到指定 Release 版本
-  sudo bash install-master.sh --uninstall        # 卸载服务与二进制（默认保留 /opt/omnipulse/data 数据）
+  sudo bash scripts/install-master.sh                    # 安装（优先使用本地 dist/ 文件；无本地文件时自动拉取 Release）
+  sudo bash scripts/install-master.sh --upgrade          # 从 GitHub Releases 拉取最新版升级（保留全部数据与配置）
+  sudo bash scripts/install-master.sh --version v1.0.1   # 安装或升级到指定 Release 版本
+  sudo bash scripts/install-master.sh --uninstall        # 卸载服务与二进制（默认保留 /opt/omnipulse/data 数据）
 USAGE
 }
 
@@ -24,6 +27,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --upgrade|-u)
       ACTION="upgrade"
+      FORCE_REMOTE=1
       shift
       ;;
     --uninstall)
@@ -32,7 +36,8 @@ while [ $# -gt 0 ]; do
       ;;
     --version|-v)
       VERSION="${2:-}"
-      [ -n "$VERSION" ] || { echo "❌ --version 需要指定版本号，例如 v1.0.0" >&2; exit 1; }
+      FORCE_REMOTE=1
+      [ -n "$VERSION" ] || { echo "❌ --version 需要指定版本号，例如 v1.0.1" >&2; exit 1; }
       shift 2
       ;;
     --help|-h)
@@ -48,7 +53,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "❌ 请使用 root 或 sudo 运行此脚本，例如: curl -fsSL ... | sudo bash" >&2
+  echo "❌ 请使用 root 或 sudo 运行此脚本，例如: sudo bash scripts/install-master.sh" >&2
   exit 1
 fi
 
@@ -63,7 +68,6 @@ if [ "$ACTION" = "uninstall" ]; then
   exit 0
 fi
 
-command -v curl >/dev/null 2>&1 || { echo "❌ 缺少 curl，请先安装 curl" >&2; exit 1; }
 command -v sha256sum >/dev/null 2>&1 || { echo "❌ 缺少 sha256sum" >&2; exit 1; }
 
 UNAME_ARCH="$(uname -m)"
@@ -76,51 +80,80 @@ case "$UNAME_ARCH" in
     ;;
 esac
 
-if [ "$VERSION" = "latest" ]; then
-  DL_BASE="https://github.com/${REPO}/releases/latest/download"
-else
-  case "$VERSION" in
-    v*) TAG="$VERSION" ;;
-    *)  TAG="v${VERSION}" ;;
-  esac
-  DL_BASE="https://github.com/${REPO}/releases/download/${TAG}"
+mkdir -p "${BASE_DIR}/configs" "${BASE_DIR}/data" "${BASE_DIR}/dist"
+
+# 1. 优先检测本地已有二进制文件（当前目录 dist/、脚本同级 dist/ 或 /opt/omnipulse/dist/）
+LOCAL_DIST=""
+if [ "$FORCE_REMOTE" -eq 0 ]; then
+  for cand in "./dist" "${PROJECT_DIR}/dist" "${SCRIPT_DIR}/dist" "${BASE_DIR}/dist"; do
+    if [ -f "${cand}/omnipulse-linux-${ARCH}" ]; then
+      LOCAL_DIST="$(cd "$cand" && pwd)"
+      break
+    fi
+  done
 fi
 
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-echo "📦 正在从 GitHub Releases 下载 OmniPulse（版本: ${VERSION}，本机架构: linux/${ARCH}）..."
-for f in checksums.sha256 omnipulse-linux-amd64 omnipulse-linux-arm64; do
-  echo "   ↓ ${f}"
-  if ! curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${TMP_DIR}/${f}" "${DL_BASE}/${f}"; then
-    echo "❌ 下载 ${f} 失败：${DL_BASE}/${f}" >&2
-    echo "   请确认网络连接 GitHub 正常，且对应 Release 资产已发布。" >&2
-    exit 1
+if [ -n "$LOCAL_DIST" ]; then
+  echo "📂 检测到本地文件目录: ${LOCAL_DIST}（跳过联网下载，直接使用本地文件）"
+  if [ -f "${LOCAL_DIST}/checksums.sha256" ]; then
+    echo "🔐 正在校验本地文件 SHA256..."
+    (cd "$LOCAL_DIST" && grep "omnipulse-linux-${ARCH}" checksums.sha256 | sha256sum -c -)
   fi
-done
-
-echo "🔐 正在校验 SHA256..."
-(
-  cd "$TMP_DIR"
-  sha256sum -c checksums.sha256
-)
-
-mkdir -p "${BASE_DIR}/configs" "${BASE_DIR}/data" "${BASE_DIR}/dist"
-install -m 0755 "${TMP_DIR}/omnipulse-linux-amd64" "${BASE_DIR}/dist/omnipulse-linux-amd64.new"
-mv -f "${BASE_DIR}/dist/omnipulse-linux-amd64.new" "${BASE_DIR}/dist/omnipulse-linux-amd64"
-install -m 0755 "${TMP_DIR}/omnipulse-linux-arm64" "${BASE_DIR}/dist/omnipulse-linux-arm64.new"
-mv -f "${BASE_DIR}/dist/omnipulse-linux-arm64.new" "${BASE_DIR}/dist/omnipulse-linux-arm64"
-cp -f "${TMP_DIR}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256.new"
-mv -f "${BASE_DIR}/dist/checksums.sha256.new" "${BASE_DIR}/dist/checksums.sha256"
-
-# Optional bundled terminal-engine binary (if published in the same Release)
-if grep -q "shellpilot-linux-${ARCH}" "${TMP_DIR}/checksums.sha256" 2>/dev/null; then
-  echo "   ↓ shellpilot-linux-${ARCH}"
-  if curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${TMP_DIR}/shellpilot-linux-${ARCH}" "${DL_BASE}/shellpilot-linux-${ARCH}"; then
-    (cd "$TMP_DIR" && grep "shellpilot-linux-${ARCH}" checksums.sha256 | sha256sum -c -)
-    install -m 0755 "${TMP_DIR}/shellpilot-linux-${ARCH}" "${BASE_DIR}/dist/shellpilot-linux-${ARCH}.new"
-    mv -f "${BASE_DIR}/dist/shellpilot-linux-${ARCH}.new" "${BASE_DIR}/dist/shellpilot-linux-${ARCH}"
+  if [ "$LOCAL_DIST" != "${BASE_DIR}/dist" ]; then
+    for f in omnipulse-linux-amd64 omnipulse-linux-arm64 shellpilot-linux-amd64 shellpilot-linux-arm64; do
+      if [ -f "${LOCAL_DIST}/${f}" ]; then
+        install -m 0755 "${LOCAL_DIST}/${f}" "${BASE_DIR}/dist/${f}.new"
+        mv -f "${BASE_DIR}/dist/${f}.new" "${BASE_DIR}/dist/${f}"
+      fi
+    done
+    if [ -f "${LOCAL_DIST}/checksums.sha256" ]; then
+      cp -f "${LOCAL_DIST}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256.new"
+      mv -f "${BASE_DIR}/dist/checksums.sha256.new" "${BASE_DIR}/dist/checksums.sha256"
+    fi
   fi
+else
+  command -v curl >/dev/null 2>&1 || { echo "❌ 缺少 curl，请先安装 curl 或将编译好的文件放到 ${BASE_DIR}/dist/" >&2; exit 1; }
+  if [ "$VERSION" = "latest" ]; then
+    DL_BASE="https://github.com/${REPO}/releases/latest/download"
+  else
+    case "$VERSION" in
+      v*) TAG="$VERSION" ;;
+      *)  TAG="v${VERSION}" ;;
+    esac
+    DL_BASE="https://github.com/${REPO}/releases/download/${TAG}"
+  fi
+
+  TMP_DIR="$(mktemp -d)"
+  trap 'rm -rf "$TMP_DIR"' EXIT
+
+  echo "📦 本地未找到预编译文件，正在从 GitHub Releases 下载 OmniPulse（版本: ${VERSION}，本机架构: linux/${ARCH}）..."
+  for f in checksums.sha256 omnipulse-linux-amd64 omnipulse-linux-arm64; do
+    echo "   ↓ ${f}"
+    if ! curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${TMP_DIR}/${f}" "${DL_BASE}/${f}"; then
+      echo "❌ 下载 ${f} 失败：${DL_BASE}/${f}" >&2
+      echo "   若为私有仓库或无外网环境，请先将二进制文件放到 ${BASE_DIR}/dist/ 后重新运行本脚本。" >&2
+      exit 1
+    fi
+  done
+
+  if grep -q "shellpilot-linux-${ARCH}" "${TMP_DIR}/checksums.sha256" 2>/dev/null; then
+    echo "   ↓ shellpilot-linux-${ARCH}"
+    if curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${TMP_DIR}/shellpilot-linux-${ARCH}" "${DL_BASE}/shellpilot-linux-${ARCH}"; then
+      (cd "$TMP_DIR" && grep "shellpilot-linux-${ARCH}" checksums.sha256 | sha256sum -c -)
+      install -m 0755 "${TMP_DIR}/shellpilot-linux-${ARCH}" "${BASE_DIR}/dist/shellpilot-linux-${ARCH}.new"
+      mv -f "${BASE_DIR}/dist/shellpilot-linux-${ARCH}.new" "${BASE_DIR}/dist/shellpilot-linux-${ARCH}"
+    fi
+  fi
+
+  echo "🔐 正在校验 SHA256..."
+  (cd "$TMP_DIR" && grep -E "omnipulse-linux-(amd64|arm64)" checksums.sha256 | sha256sum -c -)
+
+  install -m 0755 "${TMP_DIR}/omnipulse-linux-amd64" "${BASE_DIR}/dist/omnipulse-linux-amd64.new"
+  mv -f "${BASE_DIR}/dist/omnipulse-linux-amd64.new" "${BASE_DIR}/dist/omnipulse-linux-amd64"
+  install -m 0755 "${TMP_DIR}/omnipulse-linux-arm64" "${BASE_DIR}/dist/omnipulse-linux-arm64.new"
+  mv -f "${BASE_DIR}/dist/omnipulse-linux-arm64.new" "${BASE_DIR}/dist/omnipulse-linux-arm64"
+  cp -f "${TMP_DIR}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256.new"
+  mv -f "${BASE_DIR}/dist/checksums.sha256.new" "${BASE_DIR}/dist/checksums.sha256"
 fi
 
 install -m 0755 "${BASE_DIR}/dist/omnipulse-linux-${ARCH}" "${BIN_PATH}.new"
@@ -138,7 +171,7 @@ if [ ! -f "$CFG_PATH" ]; then
     (cd "$BASE_DIR" && "$BIN_PATH" init --dir "${BASE_DIR}/configs")
   fi
 elif [ "$ACTION" = "install" ]; then
-  echo "ℹ️  检测到已有配置 ${CFG_PATH}，保留现有配置与数据（如需修改账号密码，请运行: cd ${BASE_DIR} && omnipulse setup --config ${CFG_PATH}）。"
+  echo "ℹ️  检测到已有配置 ${CFG_PATH}，保留现有配置与数据（如需修改账密，请运行: cd ${BASE_DIR} && omnipulse setup --config ${CFG_PATH}）。"
 fi
 
 cat << UNIT > "$SERVICE_FILE"
@@ -179,11 +212,11 @@ fi
 echo "   版本信息: $("$BIN_PATH" version)"
 echo "   监听地址: ${LISTEN_ADDR}"
 echo "   配置文件: ${CFG_PATH}"
-echo "   分发目录: ${BASE_DIR}/dist （已内置 amd64 + arm64，支持子机一键安装与 OTA 更新）"
+echo "   分发目录: ${BASE_DIR}/dist"
 echo ""
 echo "📌 常用命令:"
 echo "   查看日志: journalctl -u omnipulse-master -f"
 echo "   修改账密: cd ${BASE_DIR} && omnipulse setup --config ${CFG_PATH} && systemctl restart omnipulse-master"
-echo "   一键升级: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-master.sh | sudo bash -s -- --upgrade"
-echo "   一键卸载: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install-master.sh | sudo bash -s -- --uninstall"
+echo "   升级版本: sudo bash scripts/install-master.sh --upgrade"
+echo "   卸载服务: sudo bash scripts/install-master.sh --uninstall"
 echo "============================================================"
