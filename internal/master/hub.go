@@ -84,6 +84,9 @@ type Hub struct {
 	tunnels     map[string]*agentTunnelConn
 	nodeTunnels map[string]map[string]*agentTunnelConn
 	sshBridges  map[string]*sshTunnelBridge
+
+	firstTakeoverMu   sync.Mutex
+	firstTakeoverBusy map[string]bool
 }
 
 type nodeRuntimeSnapshot struct {
@@ -117,9 +120,10 @@ func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier
 		nodeRuntime: make(map[string]*nodeRuntimeSnapshot),
 		spSyncLocks: make(map[string]*sync.Mutex),
 		tunnels:     make(map[string]*agentTunnelConn),
-		nodeTunnels: make(map[string]map[string]*agentTunnelConn),
-		sshBridges:  make(map[string]*sshTunnelBridge),
-		correlator:  firewall.NewCorrelator(store, cfg.Firewall),
+		nodeTunnels:       make(map[string]map[string]*agentTunnelConn),
+		sshBridges:        make(map[string]*sshTunnelBridge),
+		firstTakeoverBusy: make(map[string]bool),
+		correlator:        firewall.NewCorrelator(store, cfg.Firewall),
 	}
 	h.LoadBanPolicy()
 	return h

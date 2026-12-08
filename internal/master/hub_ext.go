@@ -352,7 +352,7 @@ func (h *Hub) BroadcastBlacklistDiff(diff protocol.BlacklistDiffPayload) {
 		return
 	}
 	for _, fp := range policies {
-		if !fp.TakeoverEnabled {
+		if !fp.TakeoverEnabled || h.isPendingFirstTakeover(fp.NodeID) {
 			continue
 		}
 		h.mu.RLock()
@@ -370,7 +370,7 @@ func (h *Hub) BroadcastMeshWhitelist() {
 		return
 	}
 	for _, fp := range policies {
-		if !fp.TakeoverEnabled {
+		if !fp.TakeoverEnabled || h.isPendingFirstTakeover(fp.NodeID) {
 			continue
 		}
 		_ = h.PushFirewallNode(fp.NodeID, false)
@@ -758,6 +758,12 @@ func (h *Hub) PushMeshNode(nodeID string) error {
 }
 
 func (h *Hub) PushFirewallNode(nodeID string, requireConfirm bool) error {
+	if h.isPendingFirstTakeover(nodeID) {
+		if h.logger != nil {
+			h.logger.Info("deferring firewall push while first-time port auto-import is pending", "node_id", nodeID)
+		}
+		return nil
+	}
 	spec := h.buildFirewallAgentConfig(nodeID, requireConfirm)
 	if spec == nil {
 		return nil

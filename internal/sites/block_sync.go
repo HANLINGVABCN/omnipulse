@@ -96,6 +96,9 @@ func RenderSingleSiteFormBlock(site protocol.SiteRecord, globalAutoFail2ban bool
 			sb.WriteString(fmt.Sprintf("\treverse_proxy %s {\n", up))
 			sb.WriteString("\t\ttransport http {\n")
 			sb.WriteString("\t\t\ttls_insecure_skip_verify\n")
+			if strings.HasPrefix(strings.ToLower(up), "https://") {
+				sb.WriteString("\t\t\ttls_server_name {http.request.host}\n")
+			}
 			sb.WriteString("\t\t}\n")
 			sb.WriteString("\t}\n")
 		} else {
@@ -313,9 +316,9 @@ func ParseSingleSiteBlockToForm(block string, base protocol.SiteRecord) (parsed 
 			if strings.Contains(joinedSub, "tls_insecure_skip_verify") {
 				parsed.UpstreamInsecure = true
 			}
-			// Check if reverse_proxy has complex extra options beyond tls_insecure_skip_verify
+			// Check if reverse_proxy has complex extra options beyond tls_insecure_skip_verify / tls_server_name
 			if len(subLines) > 1 {
-				stripped := strings.NewReplacer("reverse_proxy", "", parsed.Upstream, "", "transport", "", "http", "", "tls_insecure_skip_verify", "", "{", "", "}", "").Replace(joinedSub)
+				stripped := strings.NewReplacer("reverse_proxy", "", parsed.Upstream, "", "transport", "", "http", "", "tls_insecure_skip_verify", "", "tls_server_name", "", "{http.request.host}", "", "{", "", "}", "").Replace(joinedSub)
 				if strings.TrimSpace(stripped) != "" {
 					warnings = append(warnings, "reverse_proxy 包含高级自定义子指令（如 header_up/lb_policy 等），表单无法完整表达，建议保持「以独立配置文件为准」。")
 				}

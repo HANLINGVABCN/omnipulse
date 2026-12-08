@@ -30,6 +30,7 @@ func TestRenderAndParseSingleSiteBlockRoundTrip(t *testing.T) {
 		"tls /var/lib/omnipulse/caddy/certs/cert_cert123.crt /var/lib/omnipulse/caddy/certs/cert_cert123.key",
 		"max_size 500MB",
 		"tls_insecure_skip_verify",
+		"tls_server_name {http.request.host}",
 		"header X-Robots-Tag noindex",
 	} {
 		if !strings.Contains(blk, want) {

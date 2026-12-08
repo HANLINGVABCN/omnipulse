@@ -201,16 +201,44 @@ func (h *Hub) activateFirstFirewallTakeover(nodeID string) {
 	if !h.isPendingFirstTakeover(nodeID) {
 		return
 	}
-	// Give the Agent's WS read loop a moment to settle after initial handshake.
-	time.Sleep(1200 * time.Millisecond)
-	if !h.IsNodeOnline(nodeID) || !h.isPendingFirstTakeover(nodeID) {
+	h.firstTakeoverMu.Lock()
+	if h.firstTakeoverBusy == nil {
+		h.firstTakeoverBusy = make(map[string]bool)
+	}
+	if h.firstTakeoverBusy[nodeID] {
+		h.firstTakeoverMu.Unlock()
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-	defer cancel()
-	added, fp, err := h.AutoImportListeningPorts(ctx, nodeID)
-	if err != nil {
-		h.logger.Warn("first-time firewall takeover deferred: failed to scan listening ports (refusing to push empty port list)",
+	h.firstTakeoverBusy[nodeID] = true
+	h.firstTakeoverMu.Unlock()
+	defer func() {
+		h.firstTakeoverMu.Lock()
+		delete(h.firstTakeoverBusy, nodeID)
+		h.firstTakeoverMu.Unlock()
+	}()
+
+	var (
+		added []protocol.FirewallPortRule
+		fp    *storage.FirewallPolicyRecord
+		err   error
+	)
+	delays := []time.Duration{1200 * time.Millisecond, 2500 * time.Millisecond, 4000 * time.Millisecond}
+	for attempt, d := range delays {
+		time.Sleep(d)
+		if !h.IsNodeOnline(nodeID) || !h.isPendingFirstTakeover(nodeID) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		added, fp, err = h.AutoImportListeningPorts(ctx, nodeID)
+		cancel()
+		if err == nil && fp != nil {
+			break
+		}
+		h.logger.Warn("first-time firewall port scan attempt failed, will retry",
+			"node_id", nodeID, "attempt", attempt+1, "error", err)
+	}
+	if err != nil || fp == nil {
+		h.logger.Warn("first-time firewall takeover deferred: failed to scan listening ports after retries (refusing to push empty port list)",
 			"node_id", nodeID, "error", err)
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"github.com/HANLINGVABCN/omnipulse/internal/storage"
 )
 
 func TestFilterAutoImportListeningPortsPreservesProxySkipsNoise(t *testing.T) {
@@ -51,5 +52,46 @@ func TestFilterAutoImportListeningPortsPreservesProxySkipsNoise(t *testing.T) {
 		if r.Remark != "自动发现: sing-box" {
 			t.Fatalf("unexpected remark for port %d: %q", r.Port, r.Remark)
 		}
+	}
+}
+
+func TestPushFirewallNodeDefersWhileFirstTakeoverPending(t *testing.T) {
+	srv, _, _ := newTestMaster(t)
+	nodeID := "node-pending-fw"
+	_ = srv.store.SaveFirewallPolicy(storage.FirewallPolicyRecord{
+		NodeID:          nodeID,
+		TakeoverEnabled: true,
+		StrictWhitelist: false,
+		PublicPorts:     []protocol.FirewallPortRule{},
+		Sensors:         protocol.FirewallSensorsConfig{SSH: true, PortScan: true},
+		State:           "inactive",
+	})
+
+	if !srv.hub.isPendingFirstTakeover(nodeID) {
+		t.Fatalf("expected node with TakeoverEnabled=true, State=inactive, PublicPorts=[] to be pending first takeover")
+	}
+
+	// While pending first-time port auto-import, PushFirewallNode MUST defer and return nil
+	// instead of dispatching an empty-port CmdFirewallApply (e.g. from ApplyDetectedSSH or BroadcastMeshWhitelist).
+	if err := srv.hub.PushFirewallNode(nodeID, false); err != nil {
+		t.Fatalf("expected PushFirewallNode to defer (return nil) while pending first takeover, got: %v", err)
+	}
+
+	// Once first-time import completes and flips state to active, PushFirewallNode proceeds to SendCommand.
+	fp, err := srv.store.GetFirewallPolicy(nodeID)
+	if err != nil {
+		t.Fatalf("GetFirewallPolicy: %v", err)
+	}
+	fp.State = "active"
+	fp.PublicPorts = []protocol.FirewallPortRule{{Proto: "tcp", Port: 443, Action: "accept", Source: "manual"}}
+	if err := srv.store.SaveFirewallPolicy(*fp); err != nil {
+		t.Fatalf("SaveFirewallPolicy: %v", err)
+	}
+	if srv.hub.isPendingFirstTakeover(nodeID) {
+		t.Fatalf("expected pending first takeover to be false after state=active")
+	}
+	// Node is offline so SendCommand returns an offline error, proving PushFirewallNode no longer defers.
+	if err := srv.hub.PushFirewallNode(nodeID, false); err == nil {
+		t.Fatalf("expected PushFirewallNode to attempt SendCommand once active")
 	}
 }
