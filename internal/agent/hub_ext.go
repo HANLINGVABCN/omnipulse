@@ -108,16 +108,20 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 		}
 	}
 
+	var (
+		cacheDrive *protocol.DriveAgentConfig
+		cacheMesh  *protocol.MeshAgentConfig
+		cacheProxy *protocol.ProxyAgentConfig
+		cacheSite  *protocol.SiteAgentConfig
+	)
+
 	if p.DriveConfig != nil {
 		t0 := time.Now()
 		if err := a.driveSvc.Apply(ctx, p.DriveConfig); err != nil {
 			a.logger.Warn("drive apply error", "error", err)
 		} else {
-			cfgCopy := *p.DriveConfig
-			a.updateCachedHubConfig(func(c *cachedHubConfig) {
-				c.ProtectedLock = p.ProtectedLock
-				c.DriveConfig = &cfgCopy
-			})
+			cp := *p.DriveConfig
+			cacheDrive = &cp
 		}
 		breatheIfHeavy(t0)
 	}
@@ -139,11 +143,8 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 			if err := a.meshMgr.Apply(ctx, p.MeshConfig, a.masterHTTPBase()); err != nil {
 				a.logger.Warn("mesh apply error", "error", err)
 			} else {
-				cfgCopy := *p.MeshConfig
-				a.updateCachedHubConfig(func(c *cachedHubConfig) {
-					c.ProtectedLock = false
-					c.MeshConfig = &cfgCopy
-				})
+				cp := *p.MeshConfig
+				cacheMesh = &cp
 			}
 			breatheIfHeavy(t0)
 		}
@@ -152,11 +153,8 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 			if err := a.proxyMgr.Apply(ctx, p.ProxyConfig); err != nil {
 				a.logger.Warn("proxy apply error", "error", err)
 			} else {
-				cfgCopy := *p.ProxyConfig
-				a.updateCachedHubConfig(func(c *cachedHubConfig) {
-					c.ProtectedLock = false
-					c.ProxyConfig = &cfgCopy
-				})
+				cp := *p.ProxyConfig
+				cacheProxy = &cp
 			}
 			breatheIfHeavy(t0)
 		}
@@ -165,17 +163,27 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 			if err := a.sitesMgr.Apply(ctx, p.SiteConfig); err != nil {
 				a.logger.Warn("sites apply error", "error", err)
 			} else {
-				cfgCopy := *p.SiteConfig
-				a.updateCachedHubConfig(func(c *cachedHubConfig) {
-					c.ProtectedLock = false
-					c.SiteConfig = &cfgCopy
-				})
+				cp := *p.SiteConfig
+				cacheSite = &cp
 			}
 			breatheIfHeavy(t0)
 		}
-	} else {
+	}
+	if ctx.Err() == nil && (p.ProtectedLock || cacheDrive != nil || cacheMesh != nil || cacheProxy != nil || cacheSite != nil) {
 		a.updateCachedHubConfig(func(c *cachedHubConfig) {
-			c.ProtectedLock = true
+			c.ProtectedLock = p.ProtectedLock
+			if cacheDrive != nil {
+				c.DriveConfig = cacheDrive
+			}
+			if cacheMesh != nil {
+				c.MeshConfig = cacheMesh
+			}
+			if cacheProxy != nil {
+				c.ProxyConfig = cacheProxy
+			}
+			if cacheSite != nil {
+				c.SiteConfig = cacheSite
+			}
 		})
 	}
 	if p.ProtectedLock && p.FirewallConfig != nil && p.FirewallConfig.BanPolicy != nil && a.fwSensor != nil {
@@ -666,6 +674,9 @@ func (a *Agent) tailLogFile(ctx context.Context, path string, onLine func(string
 
 // CleanupSubsystems stops managed subprocesses cleanly on shutdown.
 func (a *Agent) CleanupSubsystems() {
+	a.hubCacheMu.Lock()
+	a.hubCacheClosed = true
+	a.hubCacheMu.Unlock()
 	a.jailMu.Lock()
 	if a.jailCancel != nil {
 		a.jailCancel()

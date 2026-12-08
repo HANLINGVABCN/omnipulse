@@ -54,6 +54,12 @@ func (a *Agent) updateCachedHubConfig(mutate func(*cachedHubConfig)) {
 	}
 	a.hubCacheMu.Lock()
 	defer a.hubCacheMu.Unlock()
+	if a.hubCacheClosed {
+		return
+	}
+	if a.runCtx != nil && a.runCtx.Err() != nil {
+		return
+	}
 
 	var cur cachedHubConfig
 	if raw, err := os.ReadFile(p); err == nil {
