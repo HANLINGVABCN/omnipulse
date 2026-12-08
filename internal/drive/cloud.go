@@ -981,7 +981,7 @@ func (o *oneDriveProvider) Rename(ctx context.Context, oldRel, newRel string) er
 		newParent = ""
 	}
 	if oldParent != newParent {
-		fullDir := o.joinRoot(newParent)
+		fullDir := o.fullPath(newParent)
 		refPath := "/drive/root:"
 		if fullDir != "" {
 			refPath = "/drive/root:/" + fullDir
