@@ -115,6 +115,9 @@ type Server struct {
 
 	cloudQuotaMu    sync.RWMutex
 	cloudQuotaCache map[string]cloudQuotaEntry
+
+	transferMu   sync.Mutex
+	transferJobs map[string]*driveTransferJob
 }
 
 func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logger) *Server {

@@ -298,3 +298,117 @@ func TestEmbeddedCloudDriveFullFileManagerAPI(t *testing.T) {
 		t.Fatalf("delete failed (%d): %s", code, raw)
 	}
 }
+
+func TestCrossDriveTransferFileAndFolderRecursive(t *testing.T) {
+	_, ts, tok := newTestMaster(t)
+
+	drive.AllowPrivateEndpointsForTest = true
+	defer func() { drive.AllowPrivateEndpointsForTest = false }()
+
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	srcDav := httptest.NewServer(&webdav.Handler{FileSystem: webdav.Dir(srcDir), LockSystem: webdav.NewMemLS()})
+	dstDav := httptest.NewServer(&webdav.Handler{FileSystem: webdav.Dir(dstDir), LockSystem: webdav.NewMemLS()})
+	defer srcDav.Close()
+	defer dstDav.Close()
+
+	c, raw := apiDo(t, ts, tok, http.MethodPost, "/api/drive/mounts", map[string]any{
+		"kind": "webdav", "mount_name": "源盘", "config": map[string]any{"url": srcDav.URL},
+	})
+	if c != http.StatusOK {
+		t.Fatalf("create src mount failed (%d): %s", c, raw)
+	}
+	var srcRes struct {
+		Mount storage.DriveMountRecord `json:"mount"`
+	}
+	_ = json.Unmarshal(raw, &srcRes)
+
+	c, raw = apiDo(t, ts, tok, http.MethodPost, "/api/drive/mounts", map[string]any{
+		"kind": "webdav", "mount_name": "目标盘", "config": map[string]any{"url": dstDav.URL},
+	})
+	if c != http.StatusOK {
+		t.Fatalf("create dst mount failed (%d): %s", c, raw)
+	}
+	var dstRes struct {
+		Mount storage.DriveMountRecord `json:"mount"`
+	}
+	_ = json.Unmarshal(raw, &dstRes)
+
+	srcBase := "/embed/drive/mount/" + srcRes.Mount.ID
+	dstBase := "/embed/drive/mount/" + dstRes.Mount.ID
+
+	// Seed source drive with a top-level file + a nested folder tree
+	c, raw = apiDo(t, ts, tok, http.MethodPost, srcBase+"/api/create-text", map[string]any{
+		"path": "/", "name": "alpha", "ext": "txt", "content": "alpha-body",
+	})
+	if c != http.StatusOK {
+		t.Fatalf("seed alpha failed (%d): %s", c, raw)
+	}
+	_, _ = apiDo(t, ts, tok, http.MethodPost, srcBase+"/api/mkdir", map[string]any{"path": "/", "name": "proj"})
+	_, _ = apiDo(t, ts, tok, http.MethodPost, srcBase+"/api/mkdir", map[string]any{"path": "/proj", "name": "sub"})
+	c, raw = apiDo(t, ts, tok, http.MethodPost, srcBase+"/api/create-text", map[string]any{
+		"path": "/proj/sub", "name": "deep", "ext": "txt", "content": "deep-nested-body",
+	})
+	if c != http.StatusOK {
+		t.Fatalf("seed deep failed (%d): %s", c, raw)
+	}
+	_, _ = apiDo(t, ts, tok, http.MethodPost, dstBase+"/api/mkdir", map[string]any{"path": "/", "name": "incoming"})
+
+	// Run cross-drive transfer of BOTH file and nested folder
+	runTransfer := func() {
+		c, raw = apiDo(t, ts, tok, http.MethodPost, "/api/drive/transfer", map[string]any{
+			"items": []map[string]any{
+				{"mount_id": srcRes.Mount.ID, "path": "/alpha.txt", "name": "alpha.txt", "is_dir": false},
+				{"mount_id": srcRes.Mount.ID, "path": "/proj", "name": "proj", "is_dir": true},
+			},
+			"dest_mount_id": dstRes.Mount.ID,
+			"dest_dir":      "/incoming",
+		})
+		if c != http.StatusOK {
+			t.Fatalf("transfer start failed (%d): %s", c, raw)
+		}
+		var startRes struct {
+			JobID string `json:"job_id"`
+		}
+		_ = json.Unmarshal(raw, &startRes)
+		deadline := time.Now().Add(8 * time.Second)
+		for time.Now().Before(deadline) {
+			_, jr := apiDo(t, ts, tok, http.MethodGet, "/api/drive/transfer?id="+startRes.JobID, nil)
+			var st struct {
+				Job struct {
+					Status string   `json:"status"`
+					Errors []string `json:"errors"`
+				} `json:"job"`
+			}
+			_ = json.Unmarshal(jr, &st)
+			if st.Job.Status == "done" {
+				if len(st.Job.Errors) > 0 {
+					t.Fatalf("transfer had errors: %v", st.Job.Errors)
+				}
+				return
+			}
+			if st.Job.Status == "error" {
+				t.Fatalf("transfer failed: %s", jr)
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("transfer timed out")
+	}
+
+	runTransfer()
+	c, raw = apiDo(t, ts, tok, http.MethodGet, dstBase+"/api/text?path=/incoming/alpha.txt", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), "alpha-body") {
+		t.Fatalf("copied alpha.txt missing (%d): %s", c, raw)
+	}
+	c, raw = apiDo(t, ts, tok, http.MethodGet, dstBase+"/api/text?path=/incoming/proj/sub/deep.txt", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), "deep-nested-body") {
+		t.Fatalf("copied nested folder file missing (%d): %s", c, raw)
+	}
+
+	// Second transfer to same folder auto-renames safely without clobbering
+	runTransfer()
+	c, raw = apiDo(t, ts, tok, http.MethodGet, dstBase+"/api/text?path=/incoming/alpha%20(1).txt", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), "alpha-body") {
+		t.Fatalf("second transfer auto-renamed file missing (%d): %s", c, raw)
+	}
+}

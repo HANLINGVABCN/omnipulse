@@ -1,4 +1,4 @@
-import { api, closeModal, esc, showModal, toast } from '../api.js?v=69';
+import { api, closeModal, esc, showModal, toast } from '../api.js?v=70';
 
 let bpEditorMode = 'form'; // 'form' | 'config'
 let bpConfigFmt = 'yaml';  // 'yaml' | 'json'

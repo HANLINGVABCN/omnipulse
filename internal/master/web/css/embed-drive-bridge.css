@@ -39,3 +39,40 @@
 html[data-op-drive-cloud="1"] button[onclick="openFileTrashPage()"] {
   display: none !important;
 }
+
+/* Cross-drive shelf drop target highlights inside embedded filemanager */
+#browserPage.op-drop-area-hot {
+  outline: 2px dashed var(--accent, #5ea2ff) !important;
+  outline-offset: -4px;
+  background: color-mix(in srgb, var(--accent, #5ea2ff) 7%, var(--glass-bg, transparent)) !important;
+}
+
+#fileList .file-item.op-drop-folder-hot {
+  outline: 2px solid var(--accent, #5ea2ff) !important;
+  background: color-mix(in srgb, var(--accent, #5ea2ff) 20%, transparent) !important;
+  transform: scale(1.01);
+}
+
+.op-shelf-drop-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translate(-50%, 10px);
+  z-index: 9999;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--accent, #5ea2ff);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  white-space: nowrap;
+}
+
+.op-shelf-drop-banner.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}

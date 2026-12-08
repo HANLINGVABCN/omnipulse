@@ -1,5 +1,5 @@
-import { api, closeModal, esc, navigateTo, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=69';
-import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from './firewall_policy.js?v=69';
+import { api, closeModal, esc, navigateTo, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=70';
+import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from './firewall_policy.js?v=70';
 
 let fwViewMode = 'overview'; // 'overview' | 'whitelist' | 'blacklist' | 'node'
 let fwNodeID = '';

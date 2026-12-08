@@ -2740,7 +2740,7 @@ function onFileClick(e, idx) {
         selected.clear();
         selected.add(f.path);
     }
-    renderFiles();
+    syncSelectedFileItems();
 }
 
 function onFileDbl(idx) {
@@ -2814,6 +2814,22 @@ function syncSelectedFileItems() {
         item.classList.toggle('selected', selected.has(item.dataset.path));
     });
 }
+
+function syncCutFileItems() {
+    const cutPaths = (clipboard && clipboard.action === 'cut' && Array.isArray(clipboard.paths)) ? clipboard.paths : [];
+    document.querySelectorAll('#fileList .file-item').forEach(item => {
+        item.classList.toggle('cut', cutPaths.includes(item.dataset.path));
+    });
+}
+
+window.__OP_FM = {
+    getCurPath: () => curPath,
+    getFiles: () => files,
+    getVisibleFiles: () => getVisibleFiles(),
+    getSelected: () => [...selected],
+    selectOnly: (p) => { selected.clear(); if (p) selected.add(p); syncSelectedFileItems(); },
+    reload: () => loadFiles(curPath),
+};
 
 function showSelectionRect(rect) {
     const el = document.getElementById('selectionRect');
@@ -2960,7 +2976,7 @@ function onFileListClick(e) {
     }
     if (!e.target.closest('.file-item')) {
         selected.clear();
-        renderFiles();
+        syncSelectedFileItems();
     }
 }
 
@@ -2975,7 +2991,7 @@ function onFileCtx(e, idx) {
     if (!selected.has(f.path)) {
         selected.clear();
         selected.add(f.path);
-        renderFiles();
+        syncSelectedFileItems();
     }
     showCtx(e.clientX, e.clientY);
 }
@@ -3088,14 +3104,14 @@ function ctxCopy() {
     hideCtx();
     clipboard = { action: 'copy', paths: [...selected] };
     toast(`已复制 ${selected.size} 个项目`, 'info');
-    renderFiles();
+    syncCutFileItems();
 }
 
 function ctxCut() {
     hideCtx();
     clipboard = { action: 'cut', paths: [...selected] };
     toast(`已剪切 ${selected.size} 个项目`, 'info');
-    renderFiles();
+    syncCutFileItems();
 }
 
 async function ctxPasteInternal() {

@@ -1,9 +1,11 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=69';
-import { broadcastThemeToEmbeds } from '../themes.js?v=69';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=70';
+import { broadcastThemeToEmbeds } from '../themes.js?v=70';
+import { initDriveShelf, setDriveShelfVisible } from '../drive-shelf.js?v=70';
 
 let driveContainer = null;
 let driveMounts = [];
 let selectedMountKey = ''; // '' => Root directory (/); otherwise mount_name | id | node_id
+let selectedRootMountId = '';
 let mountedIframeKey = '';
 let activeCloudPath = '';
 let activeCtxMenu = null;
@@ -20,6 +22,8 @@ export function selectDriveNode(key) {
 export async function initDriveView(container) {
   driveContainer = container;
   mountedIframeKey = '';
+  initDriveShelf();
+  setDriveShelfVisible(true);
   await refreshDriveView();
 }
 
@@ -212,7 +216,7 @@ function renderDriveTileHTML(m) {
   const barCls = hasQuota ? (pct >= 85 ? 'high' : '') : 'cloud-soft';
 
   return `
-    <a class="drive-tile" data-nav data-mount-id="${esc(m.id)}" href="/drive/${encodeURIComponent(m.mount_name)}">
+    <div class="drive-tile ${selectedRootMountId === m.id ? 'selected' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
       <div class="drive-tile-icon ${km.cls} ${st.online ? '' : 'dimmed'}">
         ${km.svg}
         <span class="drive-tile-led ${st.led}" title="${esc(st.label)}"></span>
@@ -233,7 +237,7 @@ function renderDriveTileHTML(m) {
           ${footRight ? `<span class="mono">${esc(footRight)}</span>` : ''}
         </div>
       </div>
-    </a>
+    </div>
   `;
 }
 
@@ -255,11 +259,11 @@ function renderDriveListHTML(list) {
           ? `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`
           : (m.kind === 'node' ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-') : '云端动态容量');
         return `
-          <div class="opfm-list-row" data-mount-id="${esc(m.id)}">
-            <a class="opfm-list-name" data-nav href="/drive/${encodeURIComponent(m.mount_name)}">
+          <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
+            <div class="opfm-list-name">
               <span class="drive-tile-icon ${km.cls} ${st.online ? '' : 'dimmed'}" style="width:28px;height:28px;border-radius:7px">${km.svg}</span>
               <span>${esc(m.mount_name)}</span>
-            </a>
+            </div>
             <span class="muted">${esc(km.label)}</span>
             <span class="muted mono" style="font-size:12px">${esc(spaceText)}</span>
             <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px">
@@ -375,24 +379,48 @@ function renderDriveRootDirectory() {
     };
   });
 
+  const syncRootSelection = (nextId) => {
+    selectedRootMountId = nextId || '';
+    driveContainer.querySelectorAll('[data-mount-id]').forEach(node => {
+      node.classList.toggle('selected', node.dataset.mountId === selectedRootMountId);
+    });
+  };
+
   driveContainer.querySelectorAll('[data-mount-id]').forEach(el => {
-    el.oncontextmenu = (e) => {
+    el.onclick = (e) => {
+      if (e.target.closest('button')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      syncRootSelection(el.dataset.mountId);
+    };
+    el.ondblclick = (e) => {
+      if (e.target.closest('button')) return;
       e.preventDefault();
       e.stopPropagation();
       const m = driveMounts.find(x => x.id === el.dataset.mountId);
-      if (m) openDriveContextMenu(m, e.clientX, e.clientY);
+      if (m) navigateTo(`drive/${encodeURIComponent(m.mount_name)}`);
     };
-    if (el.classList.contains('opfm-list-row')) {
-      el.onclick = (e) => {
-        if (e.target.closest('button') || e.target.closest('a')) return;
+    el.onkeydown = (e) => {
+      if (e.key === 'Enter') {
         const m = driveMounts.find(x => x.id === el.dataset.mountId);
         if (m) navigateTo(`drive/${encodeURIComponent(m.mount_name)}`);
-      };
-    }
+      }
+    };
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      syncRootSelection(el.dataset.mountId);
+      const m = driveMounts.find(x => x.id === el.dataset.mountId);
+      if (m) openDriveContextMenu(m, e.clientX, e.clientY);
+    };
   });
 
   const browser = driveContainer.querySelector('#driveRootBrowser');
   if (browser) {
+    browser.onclick = (e) => {
+      if (e.target.closest('[data-mount-id]') || e.target.closest('button')) return;
+      syncRootSelection('');
+    };
     browser.oncontextmenu = (e) => {
       if (e.target.closest('[data-mount-id]')) return;
       e.preventDefault();

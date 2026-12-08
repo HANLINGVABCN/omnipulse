@@ -232,9 +232,199 @@
   }
 
   window.addEventListener('message', (e) => {
-    if (e.origin === window.location.origin && e.data && e.data.type === 'omnipulse-theme') {
+    if (e.origin !== window.location.origin || !e.data) return;
+    if (e.data.type === 'omnipulse-theme') {
       applyThemeVars(e.data.resolvedMode, e.data.vars);
+    } else if (e.data.type === 'omnipulse-drive-reload') {
+      try {
+        if (window.__OP_FM && typeof window.__OP_FM.reload === 'function') {
+          window.__OP_FM.reload();
+        }
+      } catch {}
+    } else if (e.data.type === 'omnipulse-shelf-drop-hover') {
+      handleShelfDropHover(e.data);
     }
+  });
+
+  // ==================== Cross-Drive Floating Shelf Drag Bridge ====================
+  let dropBannerEl = null;
+  let lastHotFolderEl = null;
+
+  function ensureDropBanner() {
+    if (dropBannerEl && dropBannerEl.isConnected) return dropBannerEl;
+    dropBannerEl = document.createElement('div');
+    dropBannerEl.className = 'op-shelf-drop-banner';
+    document.body.appendChild(dropBannerEl);
+    return dropBannerEl;
+  }
+
+  function clearShelfDropVisuals() {
+    if (lastHotFolderEl) {
+      lastHotFolderEl.classList.remove('op-drop-folder-hot');
+      lastHotFolderEl = null;
+    }
+    const browser = document.getElementById('browserPage');
+    if (browser) browser.classList.remove('op-drop-area-hot');
+    if (dropBannerEl) dropBannerEl.classList.remove('show');
+  }
+
+  function handleShelfDropHover(msg) {
+    if (!msg.active) {
+      clearShelfDropVisuals();
+      return;
+    }
+    const fm = window.__OP_FM;
+    const curPath = (fm && typeof fm.getCurPath === 'function') ? (fm.getCurPath() || '/') : '/';
+    const allFiles = (fm && typeof fm.getFiles === 'function') ? (fm.getFiles() || []) : [];
+
+    let destDir = curPath;
+    let folderEl = null;
+    try {
+      const hit = document.elementFromPoint(msg.x, msg.y);
+      const itemEl = hit && hit.closest ? hit.closest('#fileList .file-item') : null;
+      if (itemEl && itemEl.dataset.path) {
+        const meta = allFiles.find((f) => f && f.path === itemEl.dataset.path);
+        if (meta && meta.isDir) {
+          folderEl = itemEl;
+          destDir = meta.path;
+        }
+      }
+    } catch {}
+
+    if (lastHotFolderEl && lastHotFolderEl !== folderEl) {
+      lastHotFolderEl.classList.remove('op-drop-folder-hot');
+    }
+    lastHotFolderEl = folderEl;
+    const browser = document.getElementById('browserPage');
+    if (folderEl) {
+      folderEl.classList.add('op-drop-folder-hot');
+      if (browser) browser.classList.remove('op-drop-area-hot');
+    } else if (browser) {
+      browser.classList.add('op-drop-area-hot');
+    }
+
+    const banner = ensureDropBanner();
+    const cnt = Number(msg.count || 1);
+    const labelDir = destDir === '/' ? '/' : destDir;
+    banner.textContent = folderEl
+      ? `松手复制 ${cnt} 项到文件夹「${MOUNT_NAME}:${labelDir}」`
+      : `松手复制 ${cnt} 项到当前目录「${MOUNT_NAME}:${labelDir}」`;
+    banner.classList.add('show');
+
+    try {
+      window.parent.postMessage({
+        type: 'omnipulse-shelf-drop-target',
+        mountId: MOUNT_ID,
+        mountName: MOUNT_NAME,
+        destDir,
+      }, window.location.origin);
+    } catch {}
+  }
+
+  let suppressNextClickUntil = 0;
+  document.addEventListener('click', (e) => {
+    if (Date.now() < suppressNextClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !MOUNT_ID) return;
+    if (e.target.closest('button, input, textarea, select, a, .ctx-menu, .modal')) return;
+    const itemEl = e.target.closest('#fileList .file-item');
+    if (!itemEl || !itemEl.dataset.path) return;
+
+    const pressedPath = itemEl.dataset.path;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragging = false;
+
+    const onMove = (ev) => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 7) return;
+        dragging = true;
+        const fm = window.__OP_FM;
+        const allFiles = (fm && typeof fm.getFiles === 'function') ? (fm.getFiles() || []) : [];
+        let selPaths = (fm && typeof fm.getSelected === 'function') ? fm.getSelected() : [];
+        if (!selPaths.includes(pressedPath)) {
+          if (fm && typeof fm.selectOnly === 'function') fm.selectOnly(pressedPath);
+          selPaths = [pressedPath];
+        }
+        const items = selPaths.map((p) => {
+          const meta = allFiles.find((f) => f && f.path === p);
+          const name = (meta && meta.name) || p.split('/').filter(Boolean).pop() || p;
+          return {
+            mount_id: MOUNT_ID,
+            mount_name: MOUNT_NAME,
+            kind: DRIVE_KIND,
+            path: p,
+            name,
+            is_dir: !!(meta && meta.isDir),
+            size: (meta && meta.size) || 0,
+          };
+        }).filter((it) => it.path && it.path !== '/');
+        if (!items.length) {
+          cleanup();
+          return;
+        }
+        document.body.style.userSelect = 'none';
+        try {
+          window.parent.postMessage({
+            type: 'omnipulse-shelf-drag-start',
+            items,
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+          }, window.location.origin);
+        } catch {}
+      } else {
+        try {
+          window.parent.postMessage({
+            type: 'omnipulse-shelf-drag-move',
+            clientX: ev.clientX,
+            clientY: ev.clientY,
+          }, window.location.origin);
+        } catch {}
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mouseup', onUp, true);
+      window.removeEventListener('blur', onCancel);
+      window.removeEventListener('keydown', onKey, true);
+      document.body.style.userSelect = '';
+    };
+
+    const onUp = (ev) => {
+      cleanup();
+      if (!dragging) return;
+      suppressNextClickUntil = Date.now() + 180;
+      try {
+        window.parent.postMessage({
+          type: 'omnipulse-shelf-drag-end',
+          clientX: ev.clientX,
+          clientY: ev.clientY,
+        }, window.location.origin);
+      } catch {}
+    };
+
+    const onCancel = () => {
+      cleanup();
+      if (!dragging) return;
+      try {
+        window.parent.postMessage({ type: 'omnipulse-shelf-drag-cancel' }, window.location.origin);
+      } catch {}
+    };
+
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') onCancel();
+    };
+
+    window.addEventListener('mousemove', onMove, true);
+    window.addEventListener('mouseup', onUp, true);
+    window.addEventListener('blur', onCancel);
+    window.addEventListener('keydown', onKey, true);
   });
 
   window.addEventListener('DOMContentLoaded', () => {
