@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=67';
+import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=68';
 
 let sitesNodeID = '';
 let sitesViewTab = 'list'; // 'list' | 'caddyfile' | 'certs' | 'settings' | 'logs'

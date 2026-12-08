@@ -34,3 +34,12 @@
 [data-resolved-mode="light"] textarea {
   color: var(--text-primary);
 }
+
+/* External cloud drives (Google Drive / OneDrive / S3 / WebDAV) hide VPS-local-only actions */
+html[data-op-drive-cloud="1"] #ctxShare,
+html[data-op-drive-cloud="1"] #ctxCompress,
+html[data-op-drive-cloud="1"] #ctxExtract,
+html[data-op-drive-cloud="1"] button[onclick="openFileTrashPage()"],
+html[data-op-drive-cloud="1"] button[onclick="openLinksPage()"] {
+  display: none !important;
+}

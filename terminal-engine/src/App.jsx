@@ -713,28 +713,6 @@ function Workbench({ auth, onLogout }) {
 
             {/* 二级标签条：终端 / 监控 / 文件同一套交互（新标签生成在最左侧、滚轮/按钮横向滑动、拖拽排序） */}
             {l1!=='workspace'&&<div className="subtabs-bar">
-              {l1 === 'terminal' ? (
-                <button
-                  className="st-add"
-                  title={activeTermSession ? `给「${activeTermSession.title}」所在机器再开一个终端` : '先在左侧点一台机器'}
-                  disabled={!activeTermSession}
-                  onClick={() => activeTermSession && openTerminal(activeTermSession.hostId, true)}
-                >＋ 终端</button>
-              ) : l1 === 'monitor' ? (
-                <button
-                  className="st-add"
-                  title={activeMonSession ? `给「${activeMonSession.title}」所在机器再开一个监控` : '先在左侧点一台机器'}
-                  disabled={!activeMonSession}
-                  onClick={() => activeMonSession && openMonitor(activeMonSession.hostId, true)}
-                >＋ 监控</button>
-              ) : (
-                <button
-                  className="st-add"
-                  title={activeFileSession ? `给「${activeFileSession.title}」所在机器再开一个文件管理` : '先在左侧点一台机器'}
-                  disabled={!activeFileSession}
-                  onClick={() => activeFileSession && openFiles(activeFileSession.hostId, true)}
-                >＋ 文件</button>
-              )}
               {subtabsScroll.left && (
                 <button className="subtabs-scroll-btn" type="button" title="向左滚动标签" aria-label="向左滚动标签" onClick={() => scrollSubtabs(-220)}>‹</button>
               )}

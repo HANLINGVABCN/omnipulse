@@ -1,5 +1,5 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=67';
-import { broadcastThemeToEmbeds } from '../themes.js?v=67';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=68';
+import { broadcastThemeToEmbeds } from '../themes.js?v=68';
 
 let driveContainer = null;
 let driveMounts = [];
@@ -966,6 +966,7 @@ function openExternalMountModal(existing) {
           },
         });
         toast('外部网盘配置已保存', 'ok');
+        mountedIframeKey = '';
       } else {
         await api('/api/drive/mounts', {
           method: 'POST',
@@ -981,64 +982,70 @@ function openExternalMountModal(existing) {
   };
 }
 
-// ==================== 3. Seamless Opened Drive View (Server FM or Cloud Explorer) ====================
+// ==================== 3. Seamless Opened Drive View (Unified webdav-filemanager for Nodes & Cloud) ====================
+
+function mountFullDriveIframe(m, iframeKey, iframeSrc) {
+  if (mountedIframeKey === iframeKey && driveContainer.querySelector('iframe[data-embed-frame="drive"]')) {
+    return;
+  }
+  mountedIframeKey = iframeKey;
+  // Keep the identical 📂 云盘文件管理器 shell visible underneath while iframe boots -> zero blank flash!
+  driveContainer.innerHTML = `
+    <div style="position:relative;flex:1;min-height:0;width:100%;display:flex;flex-direction:column">
+      <div id="driveIframeSkeleton" class="opfm-container" style="position:absolute;inset:0;z-index:2;pointer-events:none">
+        ${renderUnifiedHeaderHTML(m.disk_used || 0, m.disk_total || 0, m.mount_name)}
+        <div class="opfm-toolbar">
+          <div class="opfm-breadcrumb">
+            <span class="opfm-crumb">🏠 根目录</span>
+            <span class="opfm-crumb-sep">›</span>
+            <span class="opfm-crumb active">${esc(m.mount_name)}</span>
+          </div>
+        </div>
+        <div class="opfm-browser">
+          <div class="opfm-empty"><div class="muted">正在载入「${esc(m.mount_name)}」文件列表...</div></div>
+        </div>
+      </div>
+    </div>
+  `;
+  const wrap = driveContainer.firstElementChild;
+  const skel = wrap.querySelector('#driveIframeSkeleton');
+  const fr = document.createElement('iframe');
+  fr.className = 'embed-frame';
+  fr.setAttribute('data-embed-frame', 'drive');
+  fr.style.cssText = 'position:relative;z-index:1;opacity:0;transition:opacity 0.14s ease';
+  const reveal = () => {
+    fr.style.opacity = '1';
+    if (skel && skel.parentNode) skel.remove();
+  };
+  const onVis = (e) => {
+    if (e.origin === window.location.origin && e.source === fr.contentWindow && e.data?.type === 'omnipulse-drive-visible') {
+      window.removeEventListener('message', onVis);
+      reveal();
+    }
+  };
+  window.addEventListener('message', onVis);
+  fr.src = iframeSrc;
+  fr.onload = () => {
+    broadcastThemeToEmbeds(fr.contentWindow);
+    setTimeout(() => {
+      window.removeEventListener('message', onVis);
+      reveal();
+    }, 8000);
+  };
+  wrap.appendChild(fr);
+}
 
 function renderDriveOpened(m) {
   const km = kindMeta(m.kind);
 
-  // Server disk: when enabled & online, mount webdav-filemanager DIRECTLY at 100% viewport (ZERO duplicate bar!)
-  // Its own header ("📂 云盘文件管理器" + disk bar + ⚙) and breadcrumb ("🏠 根目录 › <盘名>") align pixel-for-pixel with Root!
+  // Server disk: mount webdav-filemanager DIRECTLY at 100% viewport (ZERO duplicate bar!)
   if (m.kind === 'node') {
     if (m.enabled && (m.node_status === 'online' || m.mesh_fallback_reachable)) {
-      const iframeKey = `node:${m.node_id}:${m.mount_name}`;
-      if (mountedIframeKey === iframeKey && driveContainer.querySelector('iframe[data-embed-frame="drive"]')) {
-        return;
-      }
-      mountedIframeKey = iframeKey;
-      // Keep the identical 📂 云盘文件管理器 shell visible underneath while iframe boots -> zero blank flash!
-      driveContainer.innerHTML = `
-        <div style="position:relative;flex:1;min-height:0;width:100%;display:flex;flex-direction:column">
-          <div id="driveIframeSkeleton" class="opfm-container" style="position:absolute;inset:0;z-index:2;pointer-events:none">
-            ${renderUnifiedHeaderHTML(m.disk_used || 0, m.disk_total || 0, m.mount_name)}
-            <div class="opfm-toolbar">
-              <div class="opfm-breadcrumb">
-                <span class="opfm-crumb">🏠 根目录</span>
-                <span class="opfm-crumb-sep">›</span>
-                <span class="opfm-crumb active">${esc(m.mount_name)}</span>
-              </div>
-            </div>
-            <div class="opfm-browser">
-              <div class="opfm-empty"><div class="muted">正在载入「${esc(m.mount_name)}」文件列表...</div></div>
-            </div>
-          </div>
-        </div>
-      `;
-      const wrap = driveContainer.firstElementChild;
-      const skel = wrap.querySelector('#driveIframeSkeleton');
-      const fr = document.createElement('iframe');
-      fr.className = 'embed-frame';
-      fr.setAttribute('data-embed-frame', 'drive');
-      fr.style.cssText = 'position:relative;z-index:1;opacity:0;transition:opacity 0.14s ease';
-      const reveal = () => {
-        fr.style.opacity = '1';
-        if (skel && skel.parentNode) skel.remove();
-      };
-      const onVis = (e) => {
-        if (e.origin === window.location.origin && e.source === fr.contentWindow && e.data?.type === 'omnipulse-drive-visible') {
-          window.removeEventListener('message', onVis);
-          reveal();
-        }
-      };
-      window.addEventListener('message', onVis);
-      fr.src = `/embed/drive/${encodeURIComponent(m.node_id)}/`;
-      fr.onload = () => {
-        broadcastThemeToEmbeds(fr.contentWindow);
-        setTimeout(() => {
-          window.removeEventListener('message', onVis);
-          reveal();
-        }, 8000);
-      };
-      wrap.appendChild(fr);
+      mountFullDriveIframe(
+        m,
+        `node:${m.node_id}:${m.mount_name}`,
+        `/embed/drive/${encodeURIComponent(m.node_id)}/`,
+      );
       return;
     }
 
@@ -1078,158 +1085,43 @@ function renderDriveOpened(m) {
     return;
   }
 
-  // External cloud drive: exact same 📂 云盘文件管理器 shell
-  mountedIframeKey = '';
-  const segs = activeCloudPath ? activeCloudPath.split('/').filter(Boolean) : [];
-  let acc = '';
-  const subCrumbs = segs.map((seg, i) => {
-    acc = acc ? `${acc}/${seg}` : seg;
-    const p = acc;
-    const isLast = i === segs.length - 1;
-    return `<span class="opfm-crumb-sep">›</span><button type="button" class="opfm-crumb ${isLast ? 'active' : ''}" data-cloud-path="${esc(p)}">${esc(seg)}</button>`;
-  }).join('');
+  // External cloud drive (Google Drive / OneDrive / S3 / External WebDAV):
+  // Uses the exact same full webdav-filemanager UI (grid/list, context menu, drag-upload, preview/edit, rename/move/copy)!
+  if (m.enabled !== false) {
+    mountFullDriveIframe(
+      m,
+      `cloud:${m.id}:${m.mount_name}`,
+      `/embed/drive/mount/${encodeURIComponent(m.id)}/`,
+    );
+    return;
+  }
 
+  // Disabled external cloud drive: unified shell with quick config button
+  mountedIframeKey = '';
   driveContainer.innerHTML = `
     <div class="opfm-container">
       ${renderUnifiedHeaderHTML(m.disk_used || 0, m.disk_total || 0, `${km.label} · ${m.mount_name}`)}
-
       <div class="opfm-toolbar">
         <div class="opfm-breadcrumb">
           <a class="opfm-crumb" data-nav href="/drive">🏠 根目录</a>
           <span class="opfm-crumb-sep">›</span>
-          <button type="button" class="opfm-crumb ${segs.length === 0 ? 'active' : ''}" data-cloud-path="">${esc(m.mount_name)}</button>
-          ${subCrumbs}
+          <span class="opfm-crumb active">${esc(m.mount_name)}</span>
         </div>
         <div class="opfm-actions">
-          <input type="file" id="cloudUploadInput" class="hidden">
-          <button type="button" class="opfm-btn" id="btnCloudUpload">⬆ 上传</button>
-          <button type="button" class="opfm-btn" id="btnCloudMkdir">➕ 新建</button>
-          <button type="button" class="opfm-btn" id="btnCloudTest">测试连接</button>
+          <button type="button" class="opfm-btn" id="btnCloudCfg">挂载配置</button>
         </div>
       </div>
-
-      <div class="opfm-browser" id="cloudFileList">
-        <div class="opfm-empty">正在加载目录内容...</div>
+      <div class="opfm-browser">
+        <div class="opfm-empty">
+          <div class="drive-tile-icon ${km.cls} dimmed">${km.svg}</div>
+          <div style="font-size:15px;font-weight:600;color:var(--ui-text)">「${esc(m.mount_name)}」已停用</div>
+          <div style="font-size:12.5px">重新启用后即可使用完整网盘界面与 WebDAV 访问。</div>
+          <button type="button" id="btnQuickCloudCfg" class="btn primary sm" style="margin-top:4px">编辑挂载配置</button>
+        </div>
       </div>
     </div>
   `;
-
   driveContainer.querySelector('#opfmSettingsBtn').onclick = () => openPerDriveWebDAVSettingsModal(m, false);
-  driveContainer.querySelector('#btnCloudTest').onclick = async () => {
-    try {
-      toast('正在测试云盘连通性...', 'info');
-      const r = await api(`/api/drive/mounts/${encodeURIComponent(m.id)}/test`, { method: 'POST' });
-      toast(`连接正常：共 ${r.item_count ?? 0} 项`, 'ok');
-    } catch (err) {
-      toast(err.message, 'err');
-    }
-  };
-  driveContainer.querySelectorAll('[data-cloud-path]').forEach(btn => {
-    btn.onclick = () => {
-      activeCloudPath = btn.dataset.cloudPath || '';
-      renderDriveOpened(m);
-    };
-  });
-
-  const upInput = driveContainer.querySelector('#cloudUploadInput');
-  driveContainer.querySelector('#btnCloudUpload').onclick = () => upInput.click();
-  upInput.onchange = async () => {
-    const f = upInput.files && upInput.files[0];
-    if (!f) return;
-    try {
-      toast(`正在上传 ${f.name}...`, 'info');
-      const fd = new FormData();
-      fd.append('file', f);
-      fd.append('dir', activeCloudPath);
-      const r = await fetch(`/api/drive/mounts/${encodeURIComponent(m.id)}/fs/upload`, {
-        method: 'POST',
-        body: fd,
-        credentials: 'same-origin',
-      });
-      if (!r.ok) throw new Error(await r.text());
-      toast(`已上传 ${f.name}`, 'ok');
-      loadCloudListing(m);
-    } catch (err) {
-      toast(err.message, 'err');
-    } finally {
-      upInput.value = '';
-    }
-  };
-
-  driveContainer.querySelector('#btnCloudMkdir').onclick = async () => {
-    const name = prompt('新建文件夹名称：');
-    if (!name || !name.trim()) return;
-    const fullPath = activeCloudPath ? `${activeCloudPath}/${name.trim()}` : name.trim();
-    try {
-      await api(`/api/drive/mounts/${encodeURIComponent(m.id)}/fs/mkdir`, {
-        method: 'POST',
-        json: { path: fullPath },
-      });
-      toast('文件夹已创建', 'ok');
-      loadCloudListing(m);
-    } catch (err) {
-      toast(err.message, 'err');
-    }
-  };
-
-  loadCloudListing(m);
-}
-
-async function loadCloudListing(m) {
-  const host = driveContainer && driveContainer.querySelector('#cloudFileList');
-  if (!host) return;
-  try {
-    const res = await api(`/api/drive/mounts/${encodeURIComponent(m.id)}/fs/list?path=${encodeURIComponent(activeCloudPath)}`);
-    const entries = Array.isArray(res?.entries) ? res.entries : [];
-    if (entries.length === 0) {
-      host.innerHTML = `<div class="opfm-empty"><div style="font-size:32px;opacity:0.45">📂</div><div>此文件夹为空</div></div>`;
-      return;
-    }
-    host.innerHTML = `
-      <div class="opfm-list-head" style="grid-template-columns:1fr 110px 170px 130px">
-        <span>名称</span><span>大小</span><span>修改时间</span><span>操作</span>
-      </div>
-      <div class="opfm-list-body">
-        ${entries.map(it => `
-          <div class="opfm-list-row" style="grid-template-columns:1fr 110px 170px 130px">
-            <div style="min-width:0;overflow:hidden">
-              ${it.is_dir
-                ? `<button type="button" class="opfm-crumb" style="padding:0;font-weight:600;color:var(--ui-text)" data-open-dir="${esc(it.path)}">${ICONS.folder}<span>${esc(it.name)}</span></button>`
-                : `<span style="display:inline-flex;align-items:center;gap:8px">${ICONS.file}<span>${esc(it.name)}</span></span>`}
-            </div>
-            <span class="mono muted" style="font-size:12px">${it.is_dir ? '-' : fmtBytes(it.size || 0)}</span>
-            <span class="muted" style="font-size:12px">${it.mod_time ? new Date(it.mod_time).toLocaleString() : '-'}</span>
-            <div class="btn-row">
-              ${!it.is_dir ? `<a class="btn sm" href="/api/drive/mounts/${encodeURIComponent(m.id)}/fs/download?path=${encodeURIComponent(it.path)}" download>下载</a>` : ''}
-              <button type="button" class="btn danger sm" data-del-path="${esc(it.path)}">删除</button>
-            </div>
-          </div>
-        `).join('')}
-      </div>
-    `;
-    host.querySelectorAll('[data-open-dir]').forEach(btn => {
-      btn.onclick = () => {
-        activeCloudPath = btn.dataset.openDir || '';
-        renderDriveOpened(m);
-      };
-    });
-    host.querySelectorAll('[data-del-path]').forEach(btn => {
-      btn.onclick = async () => {
-        const p = btn.dataset.delPath;
-        if (!confirm(`确定删除「${p}」吗？`)) return;
-        try {
-          await api(`/api/drive/mounts/${encodeURIComponent(m.id)}/fs/delete`, {
-            method: 'POST',
-            json: { path: p },
-          });
-          toast('已删除', 'ok');
-          loadCloudListing(m);
-        } catch (err) {
-          toast(err.message, 'err');
-        }
-      };
-    });
-  } catch (err) {
-    host.innerHTML = `<div class="opfm-empty" style="color:var(--ui-danger)">加载云盘目录失败：${esc(err.message)}</div>`;
-  }
+  driveContainer.querySelector('#btnCloudCfg').onclick = () => openExternalMountModal(m);
+  driveContainer.querySelector('#btnQuickCloudCfg').onclick = () => openExternalMountModal(m);
 }

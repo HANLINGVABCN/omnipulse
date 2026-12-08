@@ -103,6 +103,9 @@ type Server struct {
 	masterOTAMu     sync.Mutex
 	masterOTACache  masterReleaseInfo
 	masterUpgrading bool
+
+	cloudUpMu    sync.Mutex
+	cloudUploads map[string]*cloudUploadSession
 }
 
 func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logger) *Server {

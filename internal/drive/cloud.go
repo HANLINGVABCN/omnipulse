@@ -680,12 +680,37 @@ func (g *googleDriveProvider) Rename(ctx context.Context, oldRel, newRel string)
 	if err != nil {
 		return err
 	}
-	id, _, err := g.resolveItem(ctx, tok, oldRel)
+	cleanOld := cleanRelPath(oldRel)
+	cleanNew := cleanRelPath(newRel)
+	id, _, err := g.resolveItem(ctx, tok, cleanOld)
 	if err != nil {
 		return err
 	}
-	payload, _ := json.Marshal(map[string]string{"name": path.Base(cleanRelPath(newRel))})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(id), bytes.NewReader(payload))
+	oldParent := path.Dir(cleanOld)
+	if oldParent == "." {
+		oldParent = ""
+	}
+	newParent := path.Dir(cleanNew)
+	if newParent == "." {
+		newParent = ""
+	}
+	patchURL := "https://www.googleapis.com/drive/v3/files/" + url.PathEscape(id)
+	if oldParent != newParent {
+		oldParentID, _, err := g.resolveItem(ctx, tok, oldParent)
+		if err != nil {
+			return err
+		}
+		newParentID, _, err := g.resolveItem(ctx, tok, newParent)
+		if err != nil {
+			return err
+		}
+		q := url.Values{}
+		q.Set("addParents", newParentID)
+		q.Set("removeParents", oldParentID)
+		patchURL += "?" + q.Encode()
+	}
+	payload, _ := json.Marshal(map[string]string{"name": path.Base(cleanNew)})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, patchURL, bytes.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := g.client.Do(req)
@@ -944,8 +969,27 @@ func (o *oneDriveProvider) Rename(ctx context.Context, oldRel, newRel string) er
 	if err != nil {
 		return err
 	}
-	payload, _ := json.Marshal(map[string]string{"name": path.Base(cleanRelPath(newRel))})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, o.itemURL(oldRel, ""), bytes.NewReader(payload))
+	cleanOld := cleanRelPath(oldRel)
+	cleanNew := cleanRelPath(newRel)
+	body := map[string]any{"name": path.Base(cleanNew)}
+	oldParent := path.Dir(cleanOld)
+	if oldParent == "." {
+		oldParent = ""
+	}
+	newParent := path.Dir(cleanNew)
+	if newParent == "." {
+		newParent = ""
+	}
+	if oldParent != newParent {
+		fullDir := o.joinRoot(newParent)
+		refPath := "/drive/root:"
+		if fullDir != "" {
+			refPath = "/drive/root:/" + fullDir
+		}
+		body["parentReference"] = map[string]string{"path": refPath}
+	}
+	payload, _ := json.Marshal(body)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, o.itemURL(cleanOld, ""), bytes.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := o.client.Do(req)

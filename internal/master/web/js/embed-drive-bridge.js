@@ -2,7 +2,11 @@
   const BASE = (window.__OP_DRIVE_BASE || '').replace(/\/+$/, '');
   const MOUNT_NAME = window.__OP_DRIVE_MOUNT_NAME || '';
   const MOUNT_ID = window.__OP_DRIVE_MOUNT_ID || '';
+  const DRIVE_KIND = window.__OP_DRIVE_KIND || 'node';
   const PREFIXES = ['/api/', '/dav/', '/s/', '/download/', '/speedtest/'];
+  if (DRIVE_KIND && DRIVE_KIND !== 'node') {
+    document.documentElement.setAttribute('data-op-drive-cloud', '1');
+  }
 
   function applyThemeVars(resolvedMode, vars) {
     const mode = resolvedMode === 'light' ? 'light' : 'dark';

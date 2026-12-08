@@ -173,6 +173,10 @@ func (s *Server) handleEmbedDriveProxy(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if strings.HasPrefix(rest, "mount/") {
+		s.handleEmbedCloudDrive(w, r, strings.TrimPrefix(rest, "mount/"))
+		return
+	}
 	slashIdx := strings.IndexByte(rest, '/')
 	if slashIdx < 0 {
 		target := "/embed/drive/" + rest + "/"
