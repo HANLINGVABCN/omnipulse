@@ -1,16 +1,16 @@
-import { api, cancelAllFollowUpRefreshes, esc, getToken, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, setToken, syncRoutePath, toast } from './api.js?v=70';
-import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=70';
-import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=70';
-import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=70';
-import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=70';
-import { setSecurityTab } from './views/security.js?v=70';
-import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=70';
-import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=70';
-import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=70';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=70';
-import { setDriveShelfVisible } from './drive-shelf.js?v=70';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=70';
-import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=70';
+import { api, cancelAllFollowUpRefreshes, esc, getToken, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, setToken, syncRoutePath, toast } from './api.js?v=71';
+import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=71';
+import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=71';
+import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=71';
+import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=71';
+import { setSecurityTab } from './views/security.js?v=71';
+import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=71';
+import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=71';
+import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=71';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=71';
+import { setDriveShelfVisible } from './drive-shelf.js?v=71';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=71';
+import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=71';
 
 const VIEW_TITLES = {
   nodes: '节点',
@@ -414,7 +414,7 @@ export async function renderCurrentView(expectedSeq = navSeq) {
         syncEmbedSession();
         if (!ipCareMounted) {
           ipCareMounted = true;
-          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=70');
+          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=71');
         }
         break;
       case 'terminal':

@@ -243,12 +243,23 @@
       } catch {}
     } else if (e.data.type === 'omnipulse-shelf-drop-hover') {
       handleShelfDropHover(e.data);
+    } else if (e.data.type === 'omnipulse-shelf-hover-suppress') {
+      shelfPointerActive = !!e.data.suppressed;
+      document.documentElement.classList.toggle('op-shelf-suppress-hover', shelfPointerActive || activeIframeDrag);
     }
   });
 
   // ==================== Cross-Drive Floating Shelf Drag Bridge ====================
   let dropBannerEl = null;
   let lastHotFolderEl = null;
+  let shelfPointerActive = false;
+  let activeIframeDrag = false;
+
+  document.addEventListener('mousemove', () => {
+    if (!shelfPointerActive && !activeIframeDrag && document.documentElement.classList.contains('op-shelf-suppress-hover')) {
+      document.documentElement.classList.remove('op-shelf-suppress-hover');
+    }
+  }, true);
 
   function ensureDropBanner() {
     if (dropBannerEl && dropBannerEl.isConnected) return dropBannerEl;
@@ -369,6 +380,8 @@
           return;
         }
         document.body.style.userSelect = 'none';
+        activeIframeDrag = true;
+        document.documentElement.classList.add('op-shelf-suppress-hover');
         try {
           window.parent.postMessage({
             type: 'omnipulse-shelf-drag-start',
@@ -394,11 +407,14 @@
       window.removeEventListener('blur', onCancel);
       window.removeEventListener('keydown', onKey, true);
       document.body.style.userSelect = '';
+      activeIframeDrag = false;
     };
 
     const onUp = (ev) => {
       cleanup();
       if (!dragging) return;
+      // Keep hover suppressed until mouse actually moves back into iframe outside the shelf
+      document.documentElement.classList.add('op-shelf-suppress-hover');
       suppressNextClickUntil = Date.now() + 180;
       try {
         window.parent.postMessage({

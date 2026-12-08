@@ -1987,6 +1987,15 @@ select:-webkit-autofill {
   outline-offset: -2px;
   background: color-mix(in srgb, var(--ui-accent) 16%, var(--ui-surface)) !important;
 }
+html.op-shelf-hovered .drive-tile:not(.selected):not(.drive-drop-hot):hover {
+  border-color: var(--ui-border) !important;
+  background: var(--ui-surface) !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
+  background: transparent !important;
+}
 
 /* ===== Cross-Drive Floating Shelf (Bottom-Right Yoink-style Basket) ===== */
 .drive-shelf {

@@ -1,5 +1,5 @@
-import { api, copyText, esc, syncRoutePath, toast } from '../api.js?v=70';
-import { broadcastThemeToEmbeds } from '../themes.js?v=70';
+import { api, copyText, esc, syncRoutePath, toast } from '../api.js?v=71';
+import { broadcastThemeToEmbeds } from '../themes.js?v=71';
 
 let termPane = null;
 let termSubTab = 'workspace'; // 'workspace' | 'settings'

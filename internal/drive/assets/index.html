@@ -4052,7 +4052,7 @@ function setupEvents() {
         if (e.target.closest('.file-item')) return;
         e.preventDefault();
         selected.clear();
-        renderFiles();
+        syncSelectedFileItems();
         showCtx(e.clientX, e.clientY);
     });
 

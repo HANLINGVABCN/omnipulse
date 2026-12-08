@@ -1,4 +1,4 @@
-import { api, esc, fmtBytes, toast } from './api.js?v=70';
+import { api, esc, fmtBytes, toast } from './api.js?v=71';
 
 const STORAGE_KEY = 'omnipulse_drive_shelf_v1';
 const POS_STORAGE_KEY = 'omnipulse_drive_shelf_pos_v1';
@@ -703,6 +703,9 @@ function handleWindowMessage(e) {
       } else {
         toast('所选项目已在中转篮中', 'info');
       }
+      setUnderlyingHoverSuppressed(true);
+    } else {
+      setUnderlyingHoverSuppressed(false);
     }
     return;
   }
@@ -711,6 +714,19 @@ function handleWindowMessage(e) {
     inboundDrag = null;
     hideGhost();
     if (shelfEl) shelfEl.classList.remove('shelf-drop-ready', 'shelf-drop-hot');
+  }
+}
+
+function setUnderlyingHoverSuppressed(suppressed) {
+  document.documentElement.classList.toggle('op-shelf-hovered', !!suppressed);
+  const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+  if (fr && fr.contentWindow) {
+    try {
+      fr.contentWindow.postMessage({
+        type: 'omnipulse-shelf-hover-suppress',
+        suppressed: !!suppressed,
+      }, window.location.origin);
+    } catch {}
   }
 }
 
@@ -723,6 +739,12 @@ export function initDriveShelf() {
   shelfEl.style.right = `${pos.right}px`;
   shelfEl.style.bottom = `${pos.bottom}px`;
   document.body.appendChild(shelfEl);
+
+  shelfEl.addEventListener('mouseenter', () => setUnderlyingHoverSuppressed(true));
+  shelfEl.addEventListener('mouseleave', () => {
+    if (!inboundDrag) setUnderlyingHoverSuppressed(false);
+  });
+  shelfEl.addEventListener('mousedown', () => setUnderlyingHoverSuppressed(true), true);
 
   window.addEventListener('message', handleWindowMessage);
   window.addEventListener('resize', clampShelfIntoViewport);
@@ -749,6 +771,9 @@ export function initDriveShelf() {
       const added = addItemsToShelf(dragged);
       if (added > 0) toast(`已放入中转篮（+${added} 项）`, 'ok');
       else toast('所选项目已在中转篮中', 'info');
+      setUnderlyingHoverSuppressed(true);
+    } else {
+      setUnderlyingHoverSuppressed(false);
     }
   }, true);
   renderShelf();

@@ -1,6 +1,6 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=70';
-import { broadcastThemeToEmbeds } from '../themes.js?v=70';
-import { initDriveShelf, setDriveShelfVisible } from '../drive-shelf.js?v=70';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=71';
+import { broadcastThemeToEmbeds } from '../themes.js?v=71';
+import { initDriveShelf, setDriveShelfVisible } from '../drive-shelf.js?v=71';
 
 let driveContainer = null;
 let driveMounts = [];

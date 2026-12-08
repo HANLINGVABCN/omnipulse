@@ -40,6 +40,17 @@ html[data-op-drive-cloud="1"] button[onclick="openFileTrashPage()"] {
   display: none !important;
 }
 
+/* Suppress sticky :hover highlight on file rows behind/beside the floating shelf */
+html.op-shelf-suppress-hover #fileList .file-item:not(.selected):hover {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+html.op-shelf-suppress-hover #fileList .file-item.pinned:not(.selected):hover {
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.04)) !important;
+  border-color: transparent !important;
+}
+
 /* Cross-drive shelf drop target highlights inside embedded filemanager */
 #browserPage.op-drop-area-hot {
   outline: 2px dashed var(--accent, #5ea2ff) !important;
