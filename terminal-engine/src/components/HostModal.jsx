@@ -53,7 +53,7 @@ export default function HostModal({ host, hosts = [], onClose, onSaved }) {
             </div>
             <div style={{ flex: 1 }}>
               <label>所属分组 <span className="hint">可选</span></label>
-              <input list="sp-host-groups" value={f.group} onChange={set('group')} placeholder="如：生产环境" />
+              <input list="sp-host-groups" autoComplete="off" data-lpignore="true" value={f.group} onChange={set('group')} placeholder="如：生产环境" />
               <datalist id="sp-host-groups">
                 {existingGroups.map((g) => <option key={g} value={g} />)}
               </datalist>
@@ -62,17 +62,17 @@ export default function HostModal({ host, hosts = [], onClose, onSaved }) {
           <div className="row">
             <div style={{ flex: 2 }}>
               <label>IP 地址 / 域名</label>
-              <input value={f.host} onChange={set('host')} placeholder="1.2.3.4" />
+              <input autoComplete="off" spellCheck={false} data-lpignore="true" value={f.host} onChange={set('host')} placeholder="1.2.3.4" />
             </div>
             <div style={{ flex: 1 }}>
               <label>端口</label>
-              <input value={f.port} onChange={set('port')} placeholder="22" />
+              <input autoComplete="off" data-lpignore="true" value={f.port} onChange={set('port')} placeholder="22" />
             </div>
           </div>
           <div className="row">
             <div style={{ flex: 1 }}>
               <label>登录用户名</label>
-              <input value={f.username} onChange={set('username')} placeholder="root" />
+              <input autoComplete="off" spellCheck={false} data-lpignore="true" value={f.username} onChange={set('username')} placeholder="root" />
             </div>
             <div style={{ flex: 1 }}>
               <label>跳板机 (ProxyJump) <span className="hint">可选任意其他机器中转</span></label>
@@ -92,16 +92,16 @@ export default function HostModal({ host, hosts = [], onClose, onSaved }) {
           {f.authType === 'password' ? (
             <>
               <label>密码</label>
-              <input type="password" value={f.password} onChange={set('password')} placeholder={editing ? '留空则不修改' : '服务器密码'} />
+              <input type="text" className="masked-secret" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={f.password} onChange={set('password')} placeholder={editing ? '留空则不修改' : '服务器密码'} />
             </>
           ) : (
             <>
               <label>私钥文件路径 <span className="hint">比如 C:\Users\你\.ssh\id_ed25519，两种方式选一种</span></label>
-              <input value={f.keyPath} onChange={set('keyPath')} placeholder={editing && host?.keyPath ? host.keyPath : ''} />
+              <input type="text" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={f.keyPath} onChange={set('keyPath')} placeholder={editing && host?.keyPath ? host.keyPath : ''} />
               <label>或直接粘贴私钥内容 <span className="hint">-----BEGIN OPENSSH PRIVATE KEY----- 开头那段</span></label>
-              <textarea rows={3} value={f.keyContent} onChange={set('keyContent')} placeholder={editing ? '留空则不修改' : '粘贴私钥内容'} />
+              <textarea rows={3} autoComplete="off" spellCheck={false} data-lpignore="true" value={f.keyContent} onChange={set('keyContent')} placeholder={editing ? '留空则不修改' : '粘贴私钥内容'} />
               <label>密钥口令 <span className="hint">没设置过就留空</span></label>
-              <input type="password" value={f.passphrase} onChange={set('passphrase')} placeholder="留空 = 无口令" />
+              <input type="text" className="masked-secret" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={f.passphrase} onChange={set('passphrase')} placeholder="留空 = 无口令" />
             </>
           )}
           {err && <div className="form-err">⚠️ {err}</div>}

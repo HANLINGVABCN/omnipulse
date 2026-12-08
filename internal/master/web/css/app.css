@@ -1946,3 +1946,21 @@ a.crumb-link:hover { color: var(--ui-accent); text-decoration: underline; }
     height: 100dvh;
   }
 }
+
+.masked-secret {
+  -webkit-text-security: disc;
+  text-security: disc;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px var(--ui-surface-2, var(--ui-surface)) inset !important;
+  box-shadow: 0 0 0 1000px var(--ui-surface-2, var(--ui-surface)) inset !important;
+  -webkit-text-fill-color: var(--ui-text) !important;
+  caret-color: var(--ui-text) !important;
+  transition: background-color 99999s ease-in-out 0s;
+}

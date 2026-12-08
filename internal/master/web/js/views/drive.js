@@ -1,5 +1,5 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=66';
-import { broadcastThemeToEmbeds } from '../themes.js?v=66';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=67';
+import { broadcastThemeToEmbeds } from '../themes.js?v=67';
 
 let driveContainer = null;
 let driveMounts = [];
@@ -658,7 +658,7 @@ async function openPerDriveWebDAVSettingsModal(initialMount = null, allowSwitchD
       <div class="form-row">
         <label>本盘 WebDAV 密码</label>
         <div class="webdav-addr-row">
-          <input id="wdCustomPass" type="password" class="input mono" placeholder="${m.webdav_password_set ? '已设置密码（留空保持不变）' : '输入不少于 4 位的密码'}">
+          <input id="wdCustomPass" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${m.webdav_password_set ? '已设置密码（留空保持不变）' : '输入不少于 4 位的密码'}">
           <button type="button" id="wdTogglePass" class="btn sm">显示</button>
           <button type="button" id="wdGenPass" class="btn sm">随机生成</button>
         </div>
@@ -870,30 +870,30 @@ function openExternalMountModal(existing) {
         <div class="form-row"><label>远端 WebDAV URL</label><input id="fUrl" class="input mono" value="${esc(c.url || '')}" placeholder="https://dav.example.com/dav/"></div>
         <div class="form-grid">
           <div class="form-row"><label>账号</label><input id="fUser" class="input" value="${esc(c.username || '')}"></div>
-          <div class="form-row"><label>密码 ${c.password_set ? '（留空保持不变）' : ''}</label><input id="fPass" type="password" class="input" placeholder="${c.password_set ? '已配置' : ''}"></div>
+          <div class="form-row"><label>密码 ${c.password_set ? '（留空保持不变）' : ''}</label><input id="fPass" type="text" class="input masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.password_set ? '已配置' : ''}"></div>
         </div>
         <div class="form-row"><label>子目录前缀（可选）</label><input id="fRoot" class="input mono" value="${esc(c.root_path || '')}" placeholder="例如：backup"></div>
       `;
     } else if (k === 'gdrive') {
       fieldsHost.innerHTML = `
-        <div class="form-row"><label>Access Token（直接测试用，或留空改用下方 OAuth2 自动续期）</label><input id="fAccess" type="password" class="input mono" placeholder="${c.access_token_set ? '已配置（留空不变）' : 'ya29....'}"></div>
+        <div class="form-row"><label>Access Token（直接测试用，或留空改用下方 OAuth2 自动续期）</label><input id="fAccess" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.access_token_set ? '已配置（留空不变）' : 'ya29....'}"></div>
         <div class="form-grid">
           <div class="form-row"><label>OAuth Client ID</label><input id="fCid" class="input mono" value="${esc(c.client_id || '')}"></div>
-          <div class="form-row"><label>OAuth Client Secret</label><input id="fCsec" type="password" class="input mono" placeholder="${c.client_secret_set ? '已配置（留空不变）' : ''}"></div>
+          <div class="form-row"><label>OAuth Client Secret</label><input id="fCsec" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.client_secret_set ? '已配置（留空不变）' : ''}"></div>
         </div>
-        <div class="form-row"><label>Refresh Token（推荐，长期自动刷新）</label><input id="fRef" type="password" class="input mono" placeholder="${c.refresh_token_set ? '已配置（留空不变）' : '1//0...'}"></div>
+        <div class="form-row"><label>Refresh Token（推荐，长期自动刷新）</label><input id="fRef" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.refresh_token_set ? '已配置（留空不变）' : '1//0...'}"></div>
         <div class="form-row"><label>根目录 Folder ID（留空为我的云端硬盘 root）</label><input id="fRootId" class="input mono" value="${esc(c.root_folder_id || '')}" placeholder="root"></div>
       `;
     } else if (k === 'onedrive') {
       fieldsHost.innerHTML = `
-        <div class="form-row"><label>Access Token（直接测试用，或留空改用下方 OAuth2 自动续期）</label><input id="fAccess" type="password" class="input mono" placeholder="${c.access_token_set ? '已配置（留空不变）' : ''}"></div>
+        <div class="form-row"><label>Access Token（直接测试用，或留空改用下方 OAuth2 自动续期）</label><input id="fAccess" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.access_token_set ? '已配置（留空不变）' : ''}"></div>
         <div class="form-grid">
           <div class="form-row"><label>Azure App Client ID</label><input id="fCid" class="input mono" value="${esc(c.client_id || '')}"></div>
           <div class="form-row"><label>Tenant ID（默认 common）</label><input id="fTenant" class="input mono" value="${esc(c.tenant_id || 'common')}"></div>
         </div>
         <div class="form-grid">
-          <div class="form-row"><label>Client Secret（可选）</label><input id="fCsec" type="password" class="input mono" placeholder="${c.client_secret_set ? '已配置（留空不变）' : ''}"></div>
-          <div class="form-row"><label>Refresh Token</label><input id="fRef" type="password" class="input mono" placeholder="${c.refresh_token_set ? '已配置（留空不变）' : ''}"></div>
+          <div class="form-row"><label>Client Secret（可选）</label><input id="fCsec" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.client_secret_set ? '已配置（留空不变）' : ''}"></div>
+          <div class="form-row"><label>Refresh Token</label><input id="fRef" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.refresh_token_set ? '已配置（留空不变）' : ''}"></div>
         </div>
         <div class="form-row"><label>根子目录（可选）</label><input id="fRoot" class="input mono" value="${esc(c.root_path || '')}" placeholder="例如：Documents"></div>
       `;
@@ -905,7 +905,7 @@ function openExternalMountModal(existing) {
         </div>
         <div class="form-grid">
           <div class="form-row"><label>Access Key ID</label><input id="fAk" class="input mono" value="${esc(c.access_key || '')}"></div>
-          <div class="form-row"><label>Secret Access Key</label><input id="fSk" type="password" class="input mono" placeholder="${c.secret_key_set ? '已配置（留空不变）' : ''}"></div>
+          <div class="form-row"><label>Secret Access Key</label><input id="fSk" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.secret_key_set ? '已配置（留空不变）' : ''}"></div>
         </div>
         <div class="form-grid">
           <div class="form-row"><label>Region（R2 填 auto）</label><input id="fRegion" class="input mono" value="${esc(c.region || 'auto')}"></div>

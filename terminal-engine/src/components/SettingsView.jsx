@@ -387,7 +387,7 @@ export default function SettingsView() {
                   </div>
                 </div>
                 <label>API Key {preset && <span className="hint">{preset.keySite}</span>}</label>
-                <input type="password" value={p.apiKey || ''} onChange={(e) => updProvider(p.id, { apiKey: e.target.value })} placeholder="sk-…" />
+                <input type="text" className="masked-secret" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={p.apiKey || ''} onChange={(e) => updProvider(p.id, { apiKey: e.target.value })} placeholder="sk-…" />
 
                 <div className="card-actions">
                   <button className="btn primary" disabled={t.loading} onClick={() => testProvider(p)}>{t.loading ? '测试中…' : '测试并拉取模型'}</button>
@@ -460,7 +460,7 @@ export default function SettingsView() {
                 </div>
               </div>
               <label>API Key</label>
-              <input type="password" value={newProv.apiKey} onChange={(e) => setNewProv({ ...newProv, apiKey: e.target.value })} placeholder="sk-…" />
+              <input type="text" className="masked-secret" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={newProv.apiKey} onChange={(e) => setNewProv({ ...newProv, apiKey: e.target.value })} placeholder="sk-…" />
               <div className="card-actions">
                 <button className="btn primary" onClick={addProvider}>添加</button>
                 <button className="btn" onClick={() => setNewProv(null)}>取消</button>

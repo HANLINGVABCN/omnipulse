@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=66';
+import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=67';
 
 let sitesNodeID = '';
 let sitesViewTab = 'list'; // 'list' | 'caddyfile' | 'certs' | 'settings' | 'logs'
@@ -1153,7 +1153,7 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
               <span>🔑 站点访问密码保护（HTTP Basic Auth）${s.has_basic_auth ? ' · <strong style="color:var(--ui-ok)">已开启</strong>' : ''}</span>
               <div style="display:flex;gap:6px">
                 <input id="sfAuthUser" class="input mono" value="${esc(s.basic_auth_user || '')}" placeholder="用户名（清空=关闭）">
-                <input id="sfAuthPass" type="password" class="input mono" value="" placeholder="${s.has_basic_auth ? '留空保留原密码' : '密码'}">
+                <input id="sfAuthPass" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="" placeholder="${s.has_basic_auth ? '留空保留原密码' : '密码'}">
               </div>
             </div>
           </div>
@@ -1567,7 +1567,7 @@ function paintCertsPane(host, onReload) {
           <span class="badge ${cachedCFTokenMeta.configured ? 'ok' : 'warn'}">${cachedCFTokenMeta.configured ? `✓ 已配置 (${esc(cachedCFTokenMeta.masked)})` : '未配置'}</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <input id="cmTokInp" type="password" class="input mono" style="flex:1;min-width:260px" placeholder="${cachedCFTokenMeta.configured ? '已安全保存 Token；如需更换请粘贴新 Token' : '粘贴 Cloudflare API Token（权限：Zone:Zone:Read + Zone:DNS:Edit）'}">
+          <input id="cmTokInp" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" style="flex:1;min-width:260px" placeholder="${cachedCFTokenMeta.configured ? '已安全保存 Token；如需更换请粘贴新 Token' : '粘贴 Cloudflare API Token（权限：Zone:Zone:Read + Zone:DNS:Edit）'}">
           <button class="btn sm" id="cmTokTest" type="button">🧪 测试 Token</button>
           <button class="btn sm primary" id="cmTokSave" type="button">💾 验证并保存</button>
           ${cachedCFTokenMeta.configured ? `<button class="btn sm danger" id="cmTokClear" type="button">🗑 清除</button>` : ''}

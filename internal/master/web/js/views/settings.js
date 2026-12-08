@@ -1,7 +1,7 @@
-import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=66';
-import { renderQRSvg } from '../qrcode.js?v=66';
-import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=66';
-import { renderSecurityView } from './security.js?v=66';
+import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=67';
+import { renderQRSvg } from '../qrcode.js?v=67';
+import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=67';
+import { renderSecurityView } from './security.js?v=67';
 
 const VALID_TABS = ['theme', 'account', 'access', 'security'];
 let activeTab = 'theme';
@@ -248,7 +248,7 @@ function renderAccountTab(host, rootContainer, settings, authSt) {
       </div>
       <div class="rule-row">
         <div class="rule-meta"><div class="rule-name">修改登录密码</div><div class="rule-desc">留空不改；修改后会自动轮换 Session Epoch 使旧设备失效</div></div>
-        <div class="rule-ctrl"><input id="setWebPass" type="password" class="input" style="width:260px;height:30px;padding:4px 10px" autocomplete="new-password" placeholder="输入新密码（至少 4 位）"></div>
+        <div class="rule-ctrl"><input id="setWebPass" type="text" class="input masked-secret" style="width:260px;height:30px;padding:4px 10px" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="输入新密码（至少 4 位）"></div>
       </div>
       <div class="rule-row">
         <div class="rule-meta"><div class="rule-name">两步验证 (TOTP 2FA)</div><div class="rule-desc">登录时校验 6 位动态码，支持一次性恢复码</div></div>
