@@ -169,7 +169,9 @@ func (s *Server) handleShellPilotPublicMCP(w http.ResponseWriter, r *http.Reques
 			req.Header.Del("Cookie")
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) && s.guard != nil {
+			authed := resp.Header.Get("X-ShellPilot-MCP-Authed") == "1"
+			resp.Header.Del("X-ShellPilot-MCP-Authed")
+			if !authed && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) && s.guard != nil {
 				client := s.guard.ExtractClient(r)
 				s.guard.RecordFailure(client, "api", r.Method, r.URL.Path, fmt.Sprintf("MCP 外部端点鉴权/前缀探测失败 (HTTP %d)", resp.StatusCode))
 			}

@@ -17,7 +17,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     convert::Infallible,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -34,6 +34,14 @@ pub const PATH_PREFIX_LEN: usize = 36;
 const MAX_ALLOWED_DOMAINS: usize = 32;
 const MCP_SESSION_IDLE_TTL: Duration = Duration::from_secs(24 * 3600);
 const MAX_MCP_SESSIONS: usize = 64;
+const MAX_REVOKED_SESSIONS: usize = 256;
+const MCP_AUTHED_HEADER: &str = "x-shellpilot-mcp-authed";
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +54,7 @@ pub struct McpAuthConfig {
 
 pub struct Hub {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    revoked_sessions: Mutex<VecDeque<String>>,
     auth: Mutex<Option<McpAuthConfig>>,
     permits: Arc<Semaphore>,
     background: AtomicBool,
@@ -55,6 +64,7 @@ impl Hub {
     pub fn new() -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            revoked_sessions: Mutex::new(VecDeque::new()),
             auth: Mutex::new(None),
             permits: Arc::new(Semaphore::new(4)),
             background: AtomicBool::new(false),
@@ -226,18 +236,39 @@ pub fn save_auth_file(cfg: &McpAuthConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn mark_authed(mut resp: Response) -> Response {
+    resp.headers_mut()
+        .insert(MCP_AUTHED_HEADER, HeaderValue::from_static("1"));
+    resp
+}
+
+fn valid_session_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn should_invalidate_sessions(prev: &McpAuthConfig, next: &McpAuthConfig) -> bool {
+    prev.token != next.token
+        || prev.path_prefix != next.path_prefix
+        || prev
+            .allowed_domains
+            .iter()
+            .any(|d| !next.allowed_domains.contains(d))
+}
+
 pub async fn get_auth(st: &App) -> Result<McpAuthConfig, String> {
     let disk_cfg = load_or_init_auth_file()?;
-    let changed = {
+    let invalidate = {
         let mut cached = st.mcp_http.auth.lock().await;
-        let is_changed = match cached.as_ref() {
-            Some(prev) => prev != &disk_cfg,
+        let should_clear = match cached.as_ref() {
+            Some(prev) => should_invalidate_sessions(prev, &disk_cfg),
             None => false,
         };
         *cached = Some(disk_cfg.clone());
-        is_changed
+        should_clear
     };
-    if changed {
+    if invalidate {
         clear_sessions(st).await;
     }
     Ok(disk_cfg)
@@ -257,15 +288,19 @@ pub async fn clear_sessions(st: &App) {
 pub async fn set_allowed_domains(st: &App, raw_domains: Vec<String>) -> Result<McpAuthConfig, String> {
     let normalized = normalize_allowed_domains(&raw_domains)?;
     let mut cached = st.mcp_http.auth.lock().await;
-    let mut cfg = match cached.clone() {
+    let prev = match cached.clone() {
         Some(c) => c,
         None => load_or_init_auth_file()?,
     };
+    let mut cfg = prev.clone();
     cfg.allowed_domains = normalized;
     save_auth_file(&cfg)?;
+    let invalidate = should_invalidate_sessions(&prev, &cfg);
     *cached = Some(cfg.clone());
     drop(cached);
-    clear_sessions(st).await;
+    if invalidate {
+        clear_sessions(st).await;
+    }
     Ok(cfg)
 }
 
@@ -394,7 +429,7 @@ async fn access(st: &App, prefix: &str, headers: &HeaderMap) -> Result<McpAuthCo
         if !version
             .to_str()
             .ok()
-            .is_some_and(|v| ["2024-11-05", "2025-03-26", "2025-06-18"].contains(&v))
+            .is_some_and(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(&v))
         {
             return Err(http_error(StatusCode::BAD_REQUEST, "MCP 协议版本不支持"));
         }
@@ -614,6 +649,88 @@ async fn dispatch(st: App, session: Arc<Session>, request: Value) -> Option<Valu
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
+async fn remember_revoked(st: &App, id: &str) {
+    let mut revoked = st.mcp_http.revoked_sessions.lock().await;
+    if !revoked.iter().any(|existing| existing == id) {
+        if revoked.len() >= MAX_REVOKED_SESSIONS {
+            revoked.pop_front();
+        }
+        revoked.push_back(id.to_string());
+    }
+}
+
+async fn is_revoked(st: &App, id: &str) -> bool {
+    st.mcp_http
+        .revoked_sessions
+        .lock()
+        .await
+        .iter()
+        .any(|existing| existing == id)
+}
+
+async fn find_or_resume_http(
+    st: &App,
+    id: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Arc<Session>, Response> {
+    let id = id.ok_or_else(|| http_error(StatusCode::BAD_REQUEST, "缺少 MCP 会话 ID"))?;
+    if !valid_session_id(id) {
+        return Err(http_error(StatusCode::BAD_REQUEST, "MCP 会话 ID 格式无效"));
+    }
+    if let Ok(session) = find(st, Some(id), false, headers).await {
+        return Ok(session);
+    }
+    if is_revoked(st, id).await {
+        return Err(http_error(
+            StatusCode::NOT_FOUND,
+            "MCP 会话已关闭，请重新连接",
+        ));
+    }
+    // Request has already passed all 3 security gates in access() (secret prefix + Host/Origin + Bearer token).
+    // Transparently rehydrate Streamable HTTP session after server restart, upgrade, or idle eviction
+    // so long-lived MCP clients never get stuck on "session not found".
+    let protocol_version = headers
+        .get("mcp-protocol-version")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
+        .unwrap_or("2025-06-18")
+        .to_string();
+    let mut sessions = st.mcp_http.sessions.lock().await;
+    sessions.retain(|_, s| {
+        !s.closed.load(Ordering::SeqCst)
+            && s.output.as_ref().is_none_or(|tx| !tx.is_closed())
+            && s.touched.lock().unwrap().elapsed() < MCP_SESSION_IDLE_TTL
+    });
+    if let Some(existing) = sessions.get(id).filter(|s| !s.legacy).cloned() {
+        *existing.touched.lock().unwrap() = Instant::now();
+        return Ok(existing);
+    }
+    if sessions.len() >= MAX_MCP_SESSIONS {
+        if let Some(oldest_id) = sessions
+            .iter()
+            .min_by_key(|(_, s)| *s.touched.lock().unwrap())
+            .map(|(k, _)| k.clone())
+        {
+            if let Some(old) = sessions.remove(&oldest_id) {
+                old.closed.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+    let resumed = Arc::new(Session {
+        id: id.to_string(),
+        legacy: false,
+        hello: AtomicBool::new(true),
+        initialized: AtomicBool::new(true),
+        closed: AtomicBool::new(false),
+        version: std::sync::Mutex::new(protocol_version),
+        touched: std::sync::Mutex::new(Instant::now()),
+        output: None,
+        tasks: Mutex::new(HashMap::new()),
+    });
+    sessions.insert(resumed.id.clone(), resumed.clone());
+    Ok(resumed)
+}
+
 pub async fn post(
     State(st): State<App>,
     Path(prefix): Path<String>,
@@ -629,40 +746,46 @@ pub async fn post(
         .and_then(|v| v.split(';').next())
         != Some("application/json")
     {
-        return http_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "请发送 application/json");
+        return mark_authed(http_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "请发送 application/json",
+        ));
     }
-    if !accepts(&headers, "application/json") || !accepts(&headers, "text/event-stream") {
-        return http_error(
+    if headers.get("accept").is_some()
+        && !accepts(&headers, "application/json")
+        && !accepts(&headers, "*/*")
+    {
+        return mark_authed(http_error(
             StatusCode::NOT_ACCEPTABLE,
-            "Accept 必须包含 application/json 和 text/event-stream",
-        );
+            "Accept 必须包含 application/json",
+        ));
     }
     let request = match parse(&bytes) {
         Ok(v) => v,
-        Err(r) => return r,
+        Err(r) => return mark_authed(r),
     };
     let initialize = request["method"] == "initialize" && request.get("id").is_some();
-    let session = if initialize && headers.get("mcp-session-id").is_none() {
+    let session = if initialize {
         create(&st, false, None).await
     } else {
-        find(
+        find_or_resume_http(
             &st,
             headers.get("mcp-session-id").and_then(|v| v.to_str().ok()),
-            false,
             &headers,
         )
         .await
     };
     let session = match session {
         Ok(s) => s,
-        Err(r) => return r,
+        Err(r) => return mark_authed(r),
     };
     let id = session.id.clone();
     let value = dispatch(st, session, request).await;
-    match value {
+    let resp = match value {
         Some(value) => ([("mcp-session-id", id)], Json(value)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
-    }
+    };
+    mark_authed(resp)
 }
 
 pub async fn get(
@@ -673,7 +796,7 @@ pub async fn get(
     if let Err(r) = access(&st, &prefix, &headers).await {
         return r;
     }
-    (StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST, DELETE")]).into_response()
+    mark_authed((StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST, DELETE")]).into_response())
 }
 
 pub async fn delete(
@@ -693,14 +816,15 @@ pub async fn delete(
     .await
     {
         Ok(s) => s,
-        Err(r) => return r,
+        Err(r) => return mark_authed(r),
     };
     session.closed.store(true, Ordering::SeqCst);
     for cancel in session.tasks.lock().await.values() {
         cancel.send_replace(true);
     }
     st.mcp_http.sessions.lock().await.remove(&session.id);
-    StatusCode::NO_CONTENT.into_response()
+    remember_revoked(&st, &session.id).await;
+    mark_authed(StatusCode::NO_CONTENT.into_response())
 }
 
 pub async fn sse(
@@ -762,7 +886,7 @@ pub async fn sse(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-cache, no-transform"),
     );
-    response
+    mark_authed(response)
 }
 
 pub async fn messages(
@@ -781,7 +905,10 @@ pub async fn messages(
         .and_then(|v| v.split(';').next())
         != Some("application/json")
     {
-        return http_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "请发送 application/json");
+        return mark_authed(http_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "请发送 application/json",
+        ));
     }
     let session = match find(
         &st,
@@ -792,21 +919,23 @@ pub async fn messages(
     .await
     {
         Ok(s) => s,
-        Err(r) => return r,
+        Err(r) => return mark_authed(r),
     };
     let request = match parse(&bytes) {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => return mark_authed(r),
     };
     let id = request.get("id").cloned();
     let key = id.as_ref().map(Value::to_string);
     if let Some(key) = key {
         if session.tasks.lock().await.contains_key(&key) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(rpc_error(id.unwrap(), -32600, "Duplicate active request ID")),
-            )
-                .into_response();
+            return mark_authed(
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(rpc_error(id.unwrap(), -32600, "Duplicate active request ID")),
+                )
+                    .into_response(),
+            );
         }
     }
     tokio::spawn(async move {
@@ -816,7 +945,7 @@ pub async fn messages(
             }
         }
     });
-    StatusCode::ACCEPTED.into_response()
+    mark_authed(StatusCode::ACCEPTED.into_response())
 }
 
 pub fn endpoint_pair_with_mount(base: &str, mount: &str, prefix: &str, token: &str) -> (Value, Value) {
@@ -1115,5 +1244,47 @@ mod tests {
         assert!(host_matches_allowed_domains("panel.example.com:8443", &domains));
         assert!(!host_matches_allowed_domains("panel.example.com", &domains));
         assert!(!host_matches_allowed_domains("evil.example.com", &domains));
+    }
+
+    #[test]
+    fn adding_domain_preserves_sessions_while_removing_or_rotating_invalidates() {
+        let base = McpAuthConfig {
+            token: "a".repeat(64),
+            path_prefix: "p".repeat(36),
+            allowed_domains: vec!["https://a.example.com".into()],
+        };
+        let added = McpAuthConfig {
+            allowed_domains: vec!["https://a.example.com".into(), "https://b.example.com".into()],
+            ..base.clone()
+        };
+        let removed = McpAuthConfig {
+            allowed_domains: vec!["https://b.example.com".into()],
+            ..base.clone()
+        };
+        let rotated = McpAuthConfig {
+            token: "b".repeat(64),
+            ..base.clone()
+        };
+        assert!(!should_invalidate_sessions(&base, &added));
+        assert!(should_invalidate_sessions(&base, &removed));
+        assert!(should_invalidate_sessions(&base, &rotated));
+    }
+
+    #[tokio::test]
+    async fn streamable_http_session_auto_resumes_unless_revoked() {
+        let st = crate::AppState::new();
+        let headers = HeaderMap::new();
+        let resumed = find_or_resume_http(&st, Some("sess-after-restart-123"), &headers)
+            .await
+            .expect("authenticated post-restart session should resume");
+        assert_eq!(resumed.id, "sess-after-restart-123");
+        assert!(resumed.hello.load(Ordering::SeqCst));
+        assert!(resumed.initialized.load(Ordering::SeqCst));
+
+        // Explicitly deleted sessions must not silently resume
+        st.mcp_http.sessions.lock().await.remove("sess-after-restart-123");
+        remember_revoked(&st, "sess-after-restart-123").await;
+        let err = find_or_resume_http(&st, Some("sess-after-restart-123"), &headers).await;
+        assert!(err.is_err());
     }
 }
