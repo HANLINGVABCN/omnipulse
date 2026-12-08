@@ -112,6 +112,12 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 		t0 := time.Now()
 		if err := a.driveSvc.Apply(ctx, p.DriveConfig); err != nil {
 			a.logger.Warn("drive apply error", "error", err)
+		} else {
+			cfgCopy := *p.DriveConfig
+			a.updateCachedHubConfig(func(c *cachedHubConfig) {
+				c.ProtectedLock = p.ProtectedLock
+				c.DriveConfig = &cfgCopy
+			})
 		}
 		breatheIfHeavy(t0)
 	}
@@ -132,6 +138,12 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 			t0 := time.Now()
 			if err := a.meshMgr.Apply(ctx, p.MeshConfig, a.masterHTTPBase()); err != nil {
 				a.logger.Warn("mesh apply error", "error", err)
+			} else {
+				cfgCopy := *p.MeshConfig
+				a.updateCachedHubConfig(func(c *cachedHubConfig) {
+					c.ProtectedLock = false
+					c.MeshConfig = &cfgCopy
+				})
 			}
 			breatheIfHeavy(t0)
 		}
@@ -139,6 +151,12 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 			t0 := time.Now()
 			if err := a.proxyMgr.Apply(ctx, p.ProxyConfig); err != nil {
 				a.logger.Warn("proxy apply error", "error", err)
+			} else {
+				cfgCopy := *p.ProxyConfig
+				a.updateCachedHubConfig(func(c *cachedHubConfig) {
+					c.ProtectedLock = false
+					c.ProxyConfig = &cfgCopy
+				})
 			}
 			breatheIfHeavy(t0)
 		}
@@ -146,9 +164,19 @@ func (a *Agent) applyHubConfigSync(ctx context.Context, p protocol.ConfigSyncPay
 			t0 := time.Now()
 			if err := a.sitesMgr.Apply(ctx, p.SiteConfig); err != nil {
 				a.logger.Warn("sites apply error", "error", err)
+			} else {
+				cfgCopy := *p.SiteConfig
+				a.updateCachedHubConfig(func(c *cachedHubConfig) {
+					c.ProtectedLock = false
+					c.SiteConfig = &cfgCopy
+				})
 			}
 			breatheIfHeavy(t0)
 		}
+	} else {
+		a.updateCachedHubConfig(func(c *cachedHubConfig) {
+			c.ProtectedLock = true
+		})
 	}
 	if p.ProtectedLock && p.FirewallConfig != nil && p.FirewallConfig.BanPolicy != nil && a.fwSensor != nil {
 		a.fwSensor.SetPolicy(*p.FirewallConfig.BanPolicy)
@@ -190,6 +218,9 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 			case "sites":
 				if a.sitesMgr != nil {
 					resp = a.sitesMgr.HandleRPC(ctx, req)
+					if resp.OK && req.Method == "uninstall_caddy" {
+						a.updateCachedHubConfig(func(c *cachedHubConfig) { c.SiteConfig = nil })
+					}
 					if resp.OK && (req.Method == "install_caddy" || req.Method == "uninstall_caddy") {
 						go func() { _ = a.sendHeartbeat() }()
 					}
@@ -201,6 +232,7 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 					if err := a.proxyMgr.Uninstall(); err != nil {
 						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: err.Error()}
 					} else {
+						a.updateCachedHubConfig(func(c *cachedHubConfig) { c.ProxyConfig = nil })
 						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, OK: true, BodyBase64: base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`))}
 						go func() { _ = a.sendHeartbeat() }()
 					}
@@ -212,6 +244,7 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 					if err := a.meshMgr.Uninstall(); err != nil {
 						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: err.Error()}
 					} else {
+						a.updateCachedHubConfig(func(c *cachedHubConfig) { c.MeshConfig = nil })
 						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, OK: true, BodyBase64: base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`))}
 						go func() { _ = a.sendHeartbeat() }()
 					}
@@ -263,6 +296,8 @@ func (a *Agent) handleHubCommand(ctx context.Context, cmdID string, cmd protocol
 			ack(false, err.Error())
 			return true
 		}
+		cfgCopy := cfg
+		a.updateCachedHubConfig(func(c *cachedHubConfig) { c.MeshConfig = &cfgCopy })
 		_ = a.sendHeartbeat()
 		ack(true, "mesh applied")
 		return true
@@ -332,6 +367,8 @@ func (a *Agent) handleHubCommand(ctx context.Context, cmdID string, cmd protocol
 			ack(false, err.Error())
 			return true
 		}
+		cfgCopy := cfg
+		a.updateCachedHubConfig(func(c *cachedHubConfig) { c.DriveConfig = &cfgCopy })
 		_ = a.sendHeartbeat()
 		ack(true, "drive applied")
 		return true
@@ -349,6 +386,8 @@ func (a *Agent) handleHubCommand(ctx context.Context, cmdID string, cmd protocol
 			ack(false, err.Error())
 			return true
 		}
+		cfgCopy := cfg
+		a.updateCachedHubConfig(func(c *cachedHubConfig) { c.ProxyConfig = &cfgCopy })
 		_ = a.sendHeartbeat()
 		ack(true, "proxy applied")
 		return true
@@ -371,6 +410,8 @@ func (a *Agent) handleHubCommand(ctx context.Context, cmdID string, cmd protocol
 			ack(false, err.Error())
 			return true
 		}
+		cfgCopy := cfg
+		a.updateCachedHubConfig(func(c *cachedHubConfig) { c.SiteConfig = &cfgCopy })
 		_ = a.sendHeartbeat()
 		ack(true, "sites applied")
 		return true

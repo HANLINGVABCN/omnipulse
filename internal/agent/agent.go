@@ -104,6 +104,7 @@ type Agent struct {
 
 	profMu             sync.RWMutex
 	hubSyncMu          sync.Mutex
+	hubCacheMu         sync.Mutex
 	hbSlowMu           sync.Mutex
 	lastSlowProbe      time.Time
 	cachedDocker       *protocol.DockerRuntimeStatus
@@ -232,6 +233,7 @@ func (a *Agent) buildProfilesLocked(cfgs []config.ProfileConfig) error {
 func (a *Agent) Run(ctx context.Context) error {
 	reapExecInheritedChildren(a.logger)
 	a.runCtx = ctx
+	a.restoreCachedHubSubsystems(ctx)
 	a.startThreatSensorLoop(ctx)
 
 	a.profMu.Lock()
@@ -1401,6 +1403,7 @@ func (a *Agent) handleSelfUninstall(cmdID string) {
 	if dataDir != "" && dataDir != "/" {
 		_ = os.RemoveAll(filepath.Join(dataDir, "cookies"))
 		_ = os.Remove(filepath.Join(dataDir, "synced_profiles.json"))
+		_ = os.Remove(filepath.Join(dataDir, "cached_hub_config.json"))
 		if exePath != "" && strings.HasPrefix(exePath, dataDir) {
 			_ = os.Remove(exePath)
 		}
