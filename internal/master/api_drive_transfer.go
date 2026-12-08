@@ -21,7 +21,7 @@ import (
 const (
 	crossDriveMaxItems     = 500
 	crossDriveMaxDepth     = 12
-	crossDriveMaxFileBytes = 256 << 20 // 256 MiB per file safety cap
+	crossDriveMaxFileBytes = 4 << 30 // 4 GiB per file streaming cap
 )
 
 type crossDriveFS interface {
@@ -582,6 +582,32 @@ func (s *Server) handleDriveTransfer(w http.ResponseWriter, r *http.Request) {
 				if dstRelDir != "" {
 					dstRel = dstRelDir + "/" + targetName
 				}
+
+				// Fast local shortcut: same-machine copy via Agent native disk Copy RPC (zero network relay!)
+				if srcMount.Kind == "node" && dstMount.Kind == "node" && srcMount.NodeID == dstMount.NodeID {
+					job.mu.Lock()
+					job.CurrentItem = targetName
+					job.mu.Unlock()
+					if dstRelDir != "" {
+						_ = dstFS.Mkdir(ctx, dstRelDir)
+					}
+					cResp, cErr := s.hub.SendRPC(ctx, dstMount.NodeID, protocol.RPCRequestPayload{
+						Service: "drive",
+						Method:  "copy",
+						Params:  map[string]string{"src": srcRel, "dst": dstRel},
+					})
+					if cErr != nil {
+						errs = append(errs, fmt.Sprintf("%s: %s", baseName, cErr.Error()))
+					} else if !cResp.OK {
+						errs = append(errs, fmt.Sprintf("%s: %s", baseName, cResp.Error))
+					} else {
+						job.mu.Lock()
+						job.DoneFiles++
+						job.mu.Unlock()
+					}
+					continue
+				}
+
 				if err := copyCrossEntryRecursive(ctx, srcFS, dstFS, srcRel, dstRel, it.IsDir, 0, job); err != nil {
 					errs = append(errs, fmt.Sprintf("%s: %s", baseName, err.Error()))
 				}

@@ -1,12 +1,15 @@
 package drive
 
 import (
+	"bytes"
 	"context"
-	"os"
-	"path/filepath"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -231,5 +234,77 @@ func TestAgentWebDAVProxyChineseMountName(t *testing.T) {
 	body4, _ := base64.StdEncoding.DecodeString(r4.BodyB64)
 	if r4.Status != http.StatusOK || string(body4) != "hello-seattle-disk" {
 		t.Fatalf("GET expected 200 hello-seattle-disk, got %d: %q", r4.Status, string(body4))
+	}
+}
+
+func TestGoogleDriveResumableChunkedUpload(t *testing.T) {
+	cases := []struct {
+		name         string
+		payload      []byte
+		declaredSize int64
+		chunkSize    int
+		wantChunks   int
+	}{
+		{
+			name:         "non-boundary known size",
+			payload:      bytes.Repeat([]byte("0123456789abcdef"), 100), // 1600 bytes
+			declaredSize: 1600,
+			chunkSize:    512,
+			wantChunks:   4, // 512 + 512 + 512 + 64
+		},
+		{
+			name:         "exact chunk boundary unknown size",
+			payload:      bytes.Repeat([]byte("ABCD"), 256), // 1024 bytes
+			declaredSize: -1,
+			chunkSize:    512,
+			wantChunks:   2, // 512 + 512
+		},
+		{
+			name:         "empty file",
+			payload:      nil,
+			declaredSize: 0,
+			chunkSize:    512,
+			wantChunks:   1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var received bytes.Buffer
+			chunkCalls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut {
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				chunkCalls++
+				cr := r.Header.Get("Content-Range")
+				chunk, _ := io.ReadAll(r.Body)
+				received.Write(chunk)
+				if strings.HasSuffix(cr, "/*") {
+					w.WriteHeader(308)
+					return
+				}
+				// Final chunk if declared total equals received length, else intermediate 308
+				if received.Len() < len(tc.payload) {
+					w.WriteHeader(308)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"id":"gd_file_1"}`))
+			}))
+			defer srv.Close()
+
+			err := streamGoogleDriveResumable(context.Background(), srv.Client(), srv.URL+"/upload", bytes.NewReader(tc.payload), tc.declaredSize, tc.chunkSize)
+			if err != nil {
+				t.Fatalf("streamGoogleDriveResumable: %v", err)
+			}
+			if chunkCalls != tc.wantChunks {
+				t.Fatalf("chunk calls: got %d, want %d", chunkCalls, tc.wantChunks)
+			}
+			if !bytes.Equal(received.Bytes(), tc.payload) {
+				t.Fatalf("payload mismatch: got %d bytes, want %d bytes", received.Len(), len(tc.payload))
+			}
+		})
 	}
 }

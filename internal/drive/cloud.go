@@ -409,8 +409,9 @@ func (p *externalWebDAVProvider) Quota(ctx context.Context) (CloudQuota, error) 
 // ==================== 2. Google Drive Provider (API v3) ====================
 
 type googleDriveProvider struct {
-	cfg    CloudMountConfig
-	client *http.Client
+	cfg          CloudMountConfig
+	client       *http.Client
+	streamClient *http.Client
 }
 
 func newGoogleDriveProvider(cfg CloudMountConfig) (*googleDriveProvider, error) {
@@ -420,7 +421,16 @@ func newGoogleDriveProvider(cfg CloudMountConfig) (*googleDriveProvider, error) 
 	if strings.TrimSpace(cfg.RootFolderID) == "" {
 		cfg.RootFolderID = "root"
 	}
-	return &googleDriveProvider{cfg: cfg, client: &http.Client{Timeout: 45 * time.Second}}, nil
+	return &googleDriveProvider{
+		cfg:    cfg,
+		client: &http.Client{Timeout: 45 * time.Second},
+		streamClient: &http.Client{
+			Transport: &http.Transport{
+				ResponseHeaderTimeout: 60 * time.Second,
+			},
+			Timeout: 0, // controlled by request context so multi-GB downloads/uploads never time out prematurely
+		},
+	}, nil
 }
 
 func (g *googleDriveProvider) token(ctx context.Context) (string, error) {
@@ -550,7 +560,7 @@ func (g *googleDriveProvider) Download(ctx context.Context, relPath string) (io.
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(id)+"?alt=media", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := g.client.Do(req)
+	resp, err := g.streamClient.Do(req)
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -561,6 +571,11 @@ func (g *googleDriveProvider) Download(ctx context.Context, relPath string) (io.
 	}
 	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
 }
+
+const (
+	gdriveSimpleUploadMax  = 4 << 20 // 4 MiB: single-request fast path
+	gdriveResumableChunkSz = 8 << 20 // 8 MiB: exact multiple of 256 KiB required by Google Drive API
+)
 
 func (g *googleDriveProvider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
 	tok, err := g.token(ctx)
@@ -577,45 +592,185 @@ func (g *googleDriveProvider) Upload(ctx context.Context, relPath string, body i
 	if err != nil {
 		return err
 	}
-	raw, err := io.ReadAll(io.LimitReader(body, 40<<20))
-	if err != nil {
-		return err
+
+	existingID := ""
+	if eid, isDir, rErr := g.resolveItem(ctx, tok, clean); rErr == nil && !isDir {
+		existingID = eid
 	}
-	// If file already exists, update content; else create multipart metadata+media
-	if existingID, isDir, rErr := g.resolveItem(ctx, tok, clean); rErr == nil && !isDir {
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+url.PathEscape(existingID)+"?uploadType=media", bytes.NewReader(raw))
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("Content-Type", "application/octet-stream")
-		resp, err := g.client.Do(req)
+
+	// Fast single-request path for small files (<= 4 MiB)
+	if size >= 0 && size <= gdriveSimpleUploadMax {
+		raw, err := io.ReadAll(io.LimitReader(body, gdriveSimpleUploadMax+1))
 		if err != nil {
 			return err
 		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode >= 300 {
-			er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			return fmt.Errorf("Google Drive update failed (%d): %s", resp.StatusCode, string(er))
+		if int64(len(raw)) <= gdriveSimpleUploadMax {
+			if existingID != "" {
+				req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+url.PathEscape(existingID)+"?uploadType=media", bytes.NewReader(raw))
+				req.Header.Set("Authorization", "Bearer "+tok)
+				req.Header.Set("Content-Type", "application/octet-stream")
+				resp, err := g.streamClient.Do(req)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = resp.Body.Close() }()
+				if resp.StatusCode >= 300 {
+					er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+					return fmt.Errorf("Google Drive update failed (%d): %s", resp.StatusCode, string(er))
+				}
+				return nil
+			}
+			boundary := "omnipulse_gd_boundary"
+			metaBytes, _ := json.Marshal(map[string]any{"name": name, "parents": []string{parentID}})
+			var mb bytes.Buffer
+			fmt.Fprintf(&mb, "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n--%s\r\nContent-Type: application/octet-stream\r\n\r\n", boundary, metaBytes, boundary)
+			mb.Write(raw)
+			fmt.Fprintf(&mb, "\r\n--%s--", boundary)
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", &mb)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header.Set("Content-Type", "multipart/related; boundary="+boundary)
+			resp, err := g.streamClient.Do(req)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode >= 300 {
+				er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+				return fmt.Errorf("Google Drive upload failed (%d): %s", resp.StatusCode, string(er))
+			}
+			return nil
 		}
-		return nil
+		// Exceeded declared small size; prepend already-read bytes and stream via resumable upload
+		body = io.MultiReader(bytes.NewReader(raw), body)
+		size = -1
 	}
-	boundary := "omnipulse_gd_boundary"
-	metaBytes, _ := json.Marshal(map[string]any{"name": name, "parents": []string{parentID}})
-	var mb bytes.Buffer
-	fmt.Fprintf(&mb, "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n--%s\r\nContent-Type: application/octet-stream\r\n\r\n", boundary, metaBytes, boundary)
-	mb.Write(raw)
-	fmt.Fprintf(&mb, "\r\n--%s--", boundary)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", &mb)
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Content-Type", "multipart/related; boundary="+boundary)
-	resp, err := g.client.Do(req)
+
+	// Resumable chunked streaming upload (supports multi-GB files with fixed 8 MiB RAM buffer)
+	var initMethod, initURL string
+	var metaBytes []byte
+	if existingID != "" {
+		initMethod = http.MethodPatch
+		initURL = "https://www.googleapis.com/upload/drive/v3/files/" + url.PathEscape(existingID) + "?uploadType=resumable"
+		metaBytes = []byte("{}")
+	} else {
+		initMethod = http.MethodPost
+		initURL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
+		metaBytes, _ = json.Marshal(map[string]any{"name": name, "parents": []string{parentID}})
+	}
+	initReq, _ := http.NewRequestWithContext(ctx, initMethod, initURL, bytes.NewReader(metaBytes))
+	initReq.Header.Set("Authorization", "Bearer "+tok)
+	initReq.Header.Set("Content-Type", "application/json; charset=UTF-8")
+	initReq.Header.Set("X-Upload-Content-Type", "application/octet-stream")
+	if size >= 0 {
+		initReq.Header.Set("X-Upload-Content-Length", strconv.FormatInt(size, 10))
+	}
+	initResp, err := g.client.Do(initReq)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 {
-		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("Google Drive upload failed (%d): %s", resp.StatusCode, string(er))
+	uploadURI := strings.TrimSpace(initResp.Header.Get("Location"))
+	if initResp.StatusCode >= 300 || uploadURI == "" {
+		er, _ := io.ReadAll(io.LimitReader(initResp.Body, 512))
+		_ = initResp.Body.Close()
+		return fmt.Errorf("Google Drive resumable init failed (%d): %s", initResp.StatusCode, string(er))
 	}
-	return nil
+	_ = initResp.Body.Close()
+
+	return streamGoogleDriveResumable(ctx, g.streamClient, uploadURI, body, size, gdriveResumableChunkSz)
+}
+
+func streamGoogleDriveResumable(ctx context.Context, client *http.Client, uploadURI string, body io.Reader, declaredSize int64, chunkSize int) error {
+	if chunkSize <= 0 {
+		chunkSize = gdriveResumableChunkSz
+	}
+	buf := make([]byte, chunkSize)
+	var offset int64
+	var pendingByte [1]byte
+	hasPending := false
+
+	for {
+		n := 0
+		if hasPending {
+			buf[0] = pendingByte[0]
+			n = 1
+			hasPending = false
+		}
+		var readErr error
+		for n < chunkSize {
+			nr, rErr := body.Read(buf[n:])
+			n += nr
+			if rErr != nil {
+				readErr = rErr
+				break
+			}
+		}
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
+
+		isFinal := readErr == io.EOF
+		if !isFinal {
+			// Peek 1 byte ahead to detect exact EOF on a chunk boundary so final Content-Range includes exact total size
+			pn, pErr := body.Read(pendingByte[:])
+			if pn > 0 {
+				hasPending = true
+			} else if pErr == io.EOF {
+				isFinal = true
+			} else if pErr != nil {
+				return pErr
+			}
+		}
+
+		var contentRange string
+		if n == 0 && offset == 0 {
+			contentRange = "bytes */0"
+			isFinal = true
+		} else {
+			end := offset + int64(n) - 1
+			if isFinal {
+				total := offset + int64(n)
+				contentRange = fmt.Sprintf("bytes %d-%d/%d", offset, end, total)
+			} else if declaredSize > 0 {
+				contentRange = fmt.Sprintf("bytes %d-%d/%d", offset, end, declaredSize)
+			} else {
+				contentRange = fmt.Sprintf("bytes %d-%d/*", offset, end)
+			}
+		}
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURI, bytes.NewReader(buf[:n]))
+		if err != nil {
+			return err
+		}
+		req.ContentLength = int64(n)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Content-Range", contentRange)
+
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		if isFinal {
+			if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
+				_ = resp.Body.Close()
+				return nil
+			}
+			er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			_ = resp.Body.Close()
+			return fmt.Errorf("Google Drive resumable finish failed (%d): %s", resp.StatusCode, string(er))
+		}
+		if resp.StatusCode == http.StatusPermanentRedirect || resp.StatusCode == 308 {
+			_ = resp.Body.Close()
+			offset += int64(n)
+			continue
+		}
+		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
+			_ = resp.Body.Close()
+			return nil
+		}
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		return fmt.Errorf("Google Drive resumable chunk failed (%d): %s", resp.StatusCode, string(er))
+	}
 }
 
 func (g *googleDriveProvider) Mkdir(ctx context.Context, relPath string) error {

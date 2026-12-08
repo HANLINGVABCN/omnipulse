@@ -26,8 +26,8 @@ import (
 )
 
 const (
-	cloudMaxTextEditBytes = 2 << 20   // 2 MiB
-	cloudMaxUploadBytes   = 256 << 20 // 256 MiB per chunked upload session
+	cloudMaxTextEditBytes = 2 << 20 // 2 MiB
+	cloudMaxUploadBytes   = 2 << 30 // 2 GiB per chunked upload session
 	cloudUploadIdleTTL    = 2 * time.Hour
 )
 
