@@ -82,6 +82,33 @@ esac
 
 mkdir -p "${BASE_DIR}/configs" "${BASE_DIR}/data" "${BASE_DIR}/dist"
 
+merge_checksums() {
+  local src="$1"
+  local dst="$2"
+  local tmp="${dst}.new"
+  if [ -f "$dst" ]; then
+    awk '
+      FNR == NR {
+        if (NF >= 2) {
+          f = $2; sub(/^\*/, "", f)
+          seen[f] = 1
+          print
+        }
+        next
+      }
+      NF >= 2 {
+        f = $2; sub(/^\*/, "", f)
+        if (!(f in seen)) {
+          print
+        }
+      }
+    ' "$src" "$dst" > "$tmp"
+  else
+    cp -f "$src" "$tmp"
+  fi
+  mv -f "$tmp" "$dst"
+}
+
 # 1. 优先检测本地已有二进制文件（当前目录 dist/、脚本同级 dist/ 或 /opt/omnipulse/dist/）
 LOCAL_DIST=""
 if [ "$FORCE_REMOTE" -eq 0 ]; then
@@ -107,8 +134,7 @@ if [ -n "$LOCAL_DIST" ]; then
       fi
     done
     if [ -f "${LOCAL_DIST}/checksums.sha256" ]; then
-      cp -f "${LOCAL_DIST}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256.new"
-      mv -f "${BASE_DIR}/dist/checksums.sha256.new" "${BASE_DIR}/dist/checksums.sha256"
+      merge_checksums "${LOCAL_DIST}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256"
     fi
   fi
 else
@@ -152,8 +178,7 @@ else
   mv -f "${BASE_DIR}/dist/omnipulse-linux-amd64.new" "${BASE_DIR}/dist/omnipulse-linux-amd64"
   install -m 0755 "${TMP_DIR}/omnipulse-linux-arm64" "${BASE_DIR}/dist/omnipulse-linux-arm64.new"
   mv -f "${BASE_DIR}/dist/omnipulse-linux-arm64.new" "${BASE_DIR}/dist/omnipulse-linux-arm64"
-  cp -f "${TMP_DIR}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256.new"
-  mv -f "${BASE_DIR}/dist/checksums.sha256.new" "${BASE_DIR}/dist/checksums.sha256"
+  merge_checksums "${TMP_DIR}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256"
 fi
 
 install -m 0755 "${BASE_DIR}/dist/omnipulse-linux-${ARCH}" "${BIN_PATH}.new"
