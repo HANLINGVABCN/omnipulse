@@ -338,6 +338,7 @@ type AccessGuard struct {
 	devBanMap   map[string]*GuardBan
 	fwMemIPs    map[string]bool
 	fwMemCIDRs  []netip.Prefix
+	dynNodeIPs  map[string]bool
 	failBuckets map[string]*failBucket
 	adminIPs    map[string]time.Time
 	lastHitLog  map[string]time.Time
@@ -358,6 +359,7 @@ func NewAccessGuard(store GuardStore) *AccessGuard {
 		policy:      DefaultGuardPolicy(),
 		ipBanMap:    make(map[string]*GuardBan),
 		devBanMap:   make(map[string]*GuardBan),
+		dynNodeIPs:  make(map[string]bool),
 		fwMemIPs:    make(map[string]bool),
 		failBuckets: make(map[string]*failBucket),
 		adminIPs:    make(map[string]time.Time),
@@ -659,6 +661,9 @@ func (g *AccessGuard) IsWhitelisted(ip string) bool {
 	a = a.Unmap()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
+	if g.dynNodeIPs[a.String()] {
+		return true
+	}
 	for _, pref := range g.wlPrefixes {
 		if pref.Contains(a) {
 			return true
@@ -716,6 +721,12 @@ func (g *AccessGuard) CheckRequest(r *http.Request) (allowed bool, reason string
 		return true, "", client
 	}
 	if g.IsWhitelisted(client.IP) {
+		return true, "", client
+	}
+	g.mu.RLock()
+	earlyBypassFn := g.strictBypassFn
+	g.mu.RUnlock()
+	if earlyBypassFn != nil && earlyBypassFn(r, client.IP) {
 		return true, "", client
 	}
 
@@ -1626,6 +1637,41 @@ func (g *AccessGuard) SetFirewallMemoryBlacklist(cidrs []string) {
 	g.fwMemIPs = ips
 	g.fwMemCIDRs = prefs
 	g.mu.Unlock()
+}
+
+// FirewallMemoryCount returns the total number of firewall blacklist entries enforced in memory.
+func (g *AccessGuard) FirewallMemoryCount() int {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return len(g.fwMemIPs) + len(g.fwMemCIDRs)
+}
+
+// SetDynamicNodeIPs sets the in-memory set of managed cluster node IPs that are
+// always treated as whitelisted by Web Access Guard (matching nftables @mesh_nodes).
+func (g *AccessGuard) SetDynamicNodeIPs(ips []string) {
+	next := make(map[string]bool, len(ips))
+	for _, raw := range ips {
+		s := strings.TrimSpace(raw)
+		if idx := strings.IndexByte(s, '/'); idx >= 0 {
+			s = s[:idx]
+		}
+		if a, err := netip.ParseAddr(s); err == nil {
+			a = a.Unmap()
+			if !a.IsUnspecified() {
+				next[a.String()] = true
+			}
+		}
+	}
+	g.mu.Lock()
+	g.dynNodeIPs = next
+	g.mu.Unlock()
+}
+
+// DynamicNodeIPCount returns the number of managed cluster node IPs currently auto-whitelisted.
+func (g *AccessGuard) DynamicNodeIPCount() int {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return len(g.dynNodeIPs)
 }
 
 func (g *AccessGuard) SyncBanFromFirewallNoReload(cidr, reason string, ttlMin int, permanent bool) {

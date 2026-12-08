@@ -210,6 +210,7 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 		}
 		guard.SyncBanFromFirewall(entry.CIDR, "防火墙联防联动："+entry.Reason, ttlMin, perm)
 	})
+	hub.SetOnNodesChangedFunc(func() { s.refreshGuardDynamicNodeIPs() })
 	hub.SetExtractClientIPFunc(func(r *http.Request) string { return guard.ExtractClient(r).IP })
 	guard.SetStrictWhitelistBypass(func(r *http.Request, ip string) bool {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -1947,8 +1948,52 @@ func int64SliceEqual(a, b []int64) bool {
 	return true
 }
 
+func (s *Server) refreshGuardDynamicNodeIPs() {
+	if s.guard == nil || s.store == nil {
+		return
+	}
+	seen := make(map[string]struct{})
+	ips := make([]string, 0, 16)
+	addIP := func(raw string) {
+		ip := canonicalIP(raw)
+		if ip == "" {
+			return
+		}
+		if _, ok := seen[ip]; ok {
+			return
+		}
+		seen[ip] = struct{}{}
+		ips = append(ips, ip)
+	}
+	if nodes, err := s.store.ListNodes(s.cfg.TenantID, ""); err == nil {
+		for _, n := range nodes {
+			addIP(n.PublicIPv4)
+			addIP(n.PublicIPv6)
+			for _, dip := range n.DetectedIPs {
+				addIP(dip)
+			}
+		}
+	}
+	if meshList, err := s.store.ListMeshNodes(); err == nil {
+		for _, m := range meshList {
+			addIP(m.MeshIP)
+		}
+	}
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if ipn, ok := a.(*net.IPNet); ok && ipn.IP != nil && !ipn.IP.IsLoopback() && !ipn.IP.IsUnspecified() {
+				addIP(ipn.IP.String())
+			}
+		}
+	}
+	s.guard.SetDynamicNodeIPs(ips)
+}
+
 func (s *Server) refreshGuardFirewallMemory() {
 	if s.guard == nil || s.store == nil { return }
+	if purged, err := s.store.PurgeOrphanFirewallGuardBans(); err == nil && purged > 0 {
+		_ = s.guard.Reload()
+	}
 	fwBL, _, err := s.store.ListFirewallBlacklist(true)
 	if err != nil { return }
 	cidrs := make([]string, 0, len(fwBL))
@@ -1990,6 +2035,8 @@ func (s *Server) initialSyncSecurityAndFirewall() {
 	s.store.NormalizeFirewallBlacklistReasons()
 	_, _ = s.store.SyncGuardBansPermanentFromFirewall()
 	_ = s.store.PurgeBulkFirewallGuardBans()
+	_, _ = s.store.PurgeOrphanFirewallGuardBans()
+	s.refreshGuardDynamicNodeIPs()
 	if fwWL, err := s.store.ListFirewallWhitelist(""); err == nil {
 		for _, w := range fwWL {
 			if w.Scope == "global" || w.Scope == "" {

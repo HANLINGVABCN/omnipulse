@@ -72,6 +72,7 @@ type Hub struct {
 	reportLocFn      func() *time.Location
 	protectedCIDRsFn func() []string
 	onClusterBanFn    func(entry protocol.BlacklistEntry)
+	onNodesChangedFn  func()
 	extractClientIPFn func(r *http.Request) string
 
 	spSyncMu      sync.Mutex

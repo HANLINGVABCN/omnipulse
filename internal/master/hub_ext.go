@@ -330,6 +330,12 @@ func (h *Hub) SetOnClusterBanFunc(fn func(entry protocol.BlacklistEntry)) {
 	h.mu.Unlock()
 }
 
+func (h *Hub) SetOnNodesChangedFunc(fn func()) {
+	h.mu.Lock()
+	h.onNodesChangedFn = fn
+	h.mu.Unlock()
+}
+
 func (h *Hub) handleThreatEvent(ev protocol.ThreatEventPayload) {
 	diff, action := h.correlator.ProcessThreatEvent(ev, h.protectedCIDRs())
 	if h.logger != nil {
@@ -365,6 +371,12 @@ func (h *Hub) BroadcastBlacklistDiff(diff protocol.BlacklistDiffPayload) {
 }
 
 func (h *Hub) BroadcastMeshWhitelist() {
+	h.mu.RLock()
+	onNodesChanged := h.onNodesChangedFn
+	h.mu.RUnlock()
+	if onNodesChanged != nil {
+		onNodesChanged()
+	}
 	policies, err := h.store.ListFirewallPolicies()
 	if err != nil {
 		return

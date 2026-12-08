@@ -41,15 +41,17 @@ func (s *Server) handleSecurityOverview(w http.ResponseWriter, r *http.Request) 
 	s.rtMu.RUnlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"stats":          s.guard.Stats(),
-		"policy":         s.guard.Policy(),
-		"current_client": client,
-		"current_is_wl":  s.guard.IsWhitelisted(client.IP),
-		"bans":           bans,
-		"whitelist":      wl,
-		"recent_events":  events,
-		"totp_enabled":   totpOn,
-		"session_epoch":  epoch,
+		"stats":                 s.guard.Stats(),
+		"policy":                s.guard.Policy(),
+		"current_client":        client,
+		"current_is_wl":         s.guard.IsWhitelisted(client.IP),
+		"bans":                  bans,
+		"whitelist":             wl,
+		"recent_events":         events,
+		"totp_enabled":          totpOn,
+		"session_epoch":         epoch,
+		"fw_blacklist_synced":   s.guard.FirewallMemoryCount(),
+		"dynamic_node_wl_count": s.guard.DynamicNodeIPCount(),
 	})
 }
 

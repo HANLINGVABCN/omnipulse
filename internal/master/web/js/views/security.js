@@ -1,4 +1,4 @@
-import { api, closeModal, esc, showModal, syncRoutePath, toast } from '../api.js?v=65';
+import { api, closeModal, esc, showModal, syncRoutePath, toast } from '../api.js?v=66';
 
 let activeTab = 'policy';
 let secContainer = null;
@@ -454,10 +454,17 @@ let evPageSize = 50;
 
 function renderBansTab(host, data) {
   const allBans = Array.isArray(data.bans) ? data.bans : [];
+  const fwSynced = Number(data.fw_blacklist_synced || 0);
+  const dynNodeCnt = Number(data.dynamic_node_wl_count || 0);
   const selectedIds = new Set();
 
   host.innerHTML = `
     <div class="compact-panel">
+      ${(fwSynced > 0 || dynNodeCnt > 0) ? `
+      <div style="padding:7px 12px;font-size:12px;color:var(--ui-muted);border-bottom:1px solid var(--ui-border);background:color-mix(in srgb,var(--ui-accent) 4%,transparent);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+        <span>🛡️ 已实时联动拦截防火墙全局黑名单 <strong class="mono" style="color:var(--ui-text)">${fwSynced}</strong> 条（威胁订阅与批量导入在内存中直接生效，下表仅展示 Web 防护与精选联动记录）</span>
+        ${dynNodeCnt > 0 ? `<span class="mono" style="color:var(--ui-ok)">✓ ${dynNodeCnt} 个已接入节点 IP 自动免疫</span>` : ''}
+      </div>` : ''}
       <div class="compact-toolbar" style="flex-wrap:wrap;gap:6px">
         <div class="btn-row" style="flex-wrap:wrap;flex:1">
           <input id="banSearchInput" class="input" style="max-width:210px;height:28px;padding:4px 8px;font-size:12px" placeholder="搜索 IP / CIDR / 设备 / 原因..." value="${esc(banSearch)}">

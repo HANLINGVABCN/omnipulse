@@ -311,6 +311,23 @@ func (s *Store) PurgeBulkFirewallGuardBans() error {
 	return err
 }
 
+// PurgeOrphanFirewallGuardBans deletes firewall-mirrored IP rows from security_bans
+// whose matching IP/CIDR no longer exists in firewall_blacklist, preventing stale ghost 403s.
+func (s *Store) PurgeOrphanFirewallGuardBans() (int, error) {
+	res, err := s.db.Exec(
+		`DELETE FROM security_bans
+		 WHERE source = 'firewall' AND kind = 'ip'
+		   AND value NOT IN (SELECT cidr FROM firewall_blacklist)
+		   AND (value || '/32') NOT IN (SELECT cidr FROM firewall_blacklist)
+		   AND (CASE WHEN value LIKE '%/32' THEN substr(value, 1, length(value)-3) ELSE value END) NOT IN (SELECT cidr FROM firewall_blacklist)`,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // SyncGuardBansPermanentFromFirewall upgrades any temporary IP rows in security_bans whose
 // matching CIDR in firewall_blacklist is already permanent (expires_at IS NULL). Single SQL query.
 func (s *Store) SyncGuardBansPermanentFromFirewall() (int, error) {

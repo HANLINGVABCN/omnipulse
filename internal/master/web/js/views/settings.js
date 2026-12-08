@@ -1,7 +1,7 @@
-import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=65';
-import { renderQRSvg } from '../qrcode.js?v=65';
-import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=65';
-import { renderSecurityView } from './security.js?v=65';
+import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=66';
+import { renderQRSvg } from '../qrcode.js?v=66';
+import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=66';
+import { renderSecurityView } from './security.js?v=66';
 
 const VALID_TABS = ['theme', 'account', 'access', 'security'];
 let activeTab = 'theme';
