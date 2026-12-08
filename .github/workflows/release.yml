@@ -10,6 +10,11 @@ on:
         description: "Release tag to build and publish (e.g. v1.0.1)"
         required: true
         type: string
+      rebuild_terminal_engine:
+        description: "Force rebuild terminal-engine even if unchanged"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -24,25 +29,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: terminal-engine/package-lock.json
-
-      - name: Install musl cross-compile toolchains
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-
       - name: Resolve version
         id: ver
         run: |
@@ -55,13 +41,69 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
+      - name: Check whether terminal-engine can be reused from previous release
+        id: te
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          FORCE_REBUILD: ${{ inputs.rebuild_terminal_engine == true }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [ "$FORCE_REBUILD" = "true" ]; then
+            echo "Force rebuild requested."
+            echo "reuse=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          PREV_TAG="$(git tag --sort=-v:refname | grep -Fxv "$TAG" | head -n 1 || true)"
+          if [ -n "$PREV_TAG" ] && git diff --quiet "$PREV_TAG" HEAD -- terminal-engine/; then
+            echo "terminal-engine/ unchanged since ${PREV_TAG}; trying to reuse shellpilot binaries..."
+            if gh release download "$PREV_TAG" -p 'shellpilot-linux-amd64' -p 'shellpilot-linux-arm64' -D dist --clobber 2>/dev/null \
+               && [ -s dist/shellpilot-linux-amd64 ] && [ -s dist/shellpilot-linux-arm64 ]; then
+              chmod +x dist/shellpilot-linux-amd64 dist/shellpilot-linux-arm64
+              echo "Reused shellpilot binaries from ${PREV_TAG} (skipping Rust/Node build)."
+              echo "reuse=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "terminal-engine/ changed or no reusable release found; building from source."
+          echo "reuse=false" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: Run Go unit verification
         run: go vet ./... && go test -count=1 ./...
 
       - name: Build OmniPulse static binaries (amd64 & arm64)
         run: make build-all VERSION="${{ steps.ver.outputs.version }}"
 
+      - name: Setup Node.js
+        if: steps.te.outputs.reuse != 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: terminal-engine/package-lock.json
+
+      - name: Cache Rust build artifacts
+        if: steps.te.outputs.reuse != 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: terminal-engine/server-rs
+
+      - name: Install musl cross-compile toolchains
+        if: steps.te.outputs.reuse != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+
       - name: Build Terminal Engine UI & static binaries (amd64 & arm64)
+        if: steps.te.outputs.reuse != 'true'
         run: |
           cd terminal-engine
           npm ci
@@ -74,6 +116,9 @@ jobs:
           cd ../..
           cp terminal-engine/server-rs/target/x86_64-unknown-linux-musl/release/shellpilot-server dist/shellpilot-linux-amd64
           cp terminal-engine/server-rs/target/aarch64-unknown-linux-musl/release/shellpilot-server dist/shellpilot-linux-arm64
+
+      - name: Generate combined checksums.sha256
+        run: |
           cd dist
           sha256sum omnipulse-linux-amd64 omnipulse-linux-arm64 shellpilot-linux-amd64 shellpilot-linux-arm64 > checksums.sha256
           ls -lh

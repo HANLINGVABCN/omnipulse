@@ -72,6 +72,11 @@ jobs:
           cache: npm
           cache-dependency-path: terminal-engine/package-lock.json
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: terminal-engine/server-rs
+
       - name: Build Terminal Engine Web UI
         working-directory: terminal-engine
         run: |
