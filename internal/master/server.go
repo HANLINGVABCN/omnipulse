@@ -337,11 +337,19 @@ func (s *Server) TriggerAgentsSelfUpdate(nodeID string) (sent int, failed []stri
 	if err != nil {
 		return 0, nil, err
 	}
+	targetVer := strings.TrimSpace(cmd.Params["target_version"])
 	for _, n := range nodes {
 		if n.NodeType == "proxy" {
 			continue
 		}
+		if targetVer != "" && strings.TrimSpace(n.AgentVersion) == targetVer {
+			continue
+		}
 		if sErr := s.hub.SendCommand(n.ID, cmd); sErr != nil {
+			// Node is likely still reconnecting right after a Master upgrade; queue OTA for automatic delivery on connect.
+			if n.Status != "pending" {
+				s.hub.QueueSelfUpdate(n.ID, cmd)
+			}
 			failed = append(failed, n.ID)
 		} else {
 			sent++

@@ -42,11 +42,15 @@ func (a *agentConn) writeJSON(raw []byte) error {
 
 type nodeLiveActivity struct {
 	hbNodeTasks    []string
-	hbProfileTasks map[string][]string
-	hbSawTask      map[string]bool
-	pendingUntil   map[string]time.Time
-	updatingTarget string
-	updatingUntil  time.Time
+	hbProfileTasks  map[string][]string
+	hbSawTask       map[string]bool
+	pendingUntil    map[string]time.Time
+	updatingTarget  string
+	updatingUntil   time.Time
+	updatingCmd     *protocol.CommandPayload
+	updatingSentAt  time.Time
+	updatingAcked   bool
+	updatingRetries int
 }
 
 // Hub manages outbound WebSocket sessions from Edge Agents, per-node secret auth,
@@ -159,8 +163,91 @@ func (h *Hub) markCommandStarted(nodeID string, cmd protocol.CommandPayload) {
 		la.pendingUntil["ip_maintenance"] = now.Add(4 * time.Minute)
 		la.hbSawTask["ip_maintenance"] = false
 	case protocol.CmdSelfUpdate:
-		la.updatingTarget = strings.TrimSpace(cmd.Params["target_version"])
-		la.updatingUntil = now.Add(4 * time.Minute)
+		target := strings.TrimSpace(cmd.Params["target_version"])
+		isSameTarget := la.updatingTarget == target && la.updatingCmd != nil
+		cmdCopy := cmd
+		la.updatingTarget = target
+		la.updatingUntil = now.Add(2 * time.Minute)
+		la.updatingCmd = &cmdCopy
+		la.updatingSentAt = now
+		la.updatingAcked = false
+		if !isSameTarget {
+			la.updatingRetries = 0
+		}
+	}
+}
+
+// QueueSelfUpdate records a pending OTA self-update for a currently offline/reconnecting agent
+// so it is automatically dispatched the moment the agent connects.
+func (h *Hub) QueueSelfUpdate(nodeID string, cmd protocol.CommandPayload) {
+	now := time.Now()
+	target := strings.TrimSpace(cmd.Params["target_version"])
+	if target == "" {
+		return
+	}
+	cmdCopy := cmd
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	la := h.liveLocked(nodeID)
+	la.updatingTarget = target
+	la.updatingUntil = now.Add(3 * time.Minute)
+	la.updatingCmd = &cmdCopy
+	la.updatingSentAt = time.Time{} // queued, not yet transmitted
+	la.updatingAcked = false
+	la.updatingRetries = 0
+}
+
+func clearUpdatingLocked(la *nodeLiveActivity) {
+	la.updatingTarget = ""
+	la.updatingUntil = time.Time{}
+	la.updatingCmd = nil
+	la.updatingSentAt = time.Time{}
+	la.updatingAcked = false
+	la.updatingRetries = 0
+}
+
+// maybeRetryPendingOTA re-dispatches an unacknowledged or queued CmdSelfUpdate after an agent (re)connects.
+func (h *Hub) maybeRetryPendingOTA(nodeID string, delay time.Duration) {
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	now := time.Now()
+	var cmdToSend *protocol.CommandPayload
+	var retryNum int
+
+	h.mu.Lock()
+	if _, online := h.conns[nodeID]; online {
+		if la, ok := h.liveTasks[nodeID]; ok && la.updatingCmd != nil && !la.updatingAcked {
+			if now.After(la.updatingUntil) {
+				clearUpdatingLocked(la)
+			} else if la.updatingSentAt.IsZero() {
+				// Queued while offline -> first real transmission
+				cp := *la.updatingCmd
+				cmdToSend = &cp
+				retryNum = 0
+			} else if la.updatingRetries < 3 {
+				la.updatingRetries++
+				retryNum = la.updatingRetries
+				cp := *la.updatingCmd
+				cmdToSend = &cp
+			} else {
+				clearUpdatingLocked(la)
+			}
+		}
+	}
+	h.mu.Unlock()
+
+	if cmdToSend == nil {
+		return
+	}
+	if err := h.SendCommand(nodeID, *cmdToSend); err != nil {
+		if h.logger != nil {
+			h.logger.Warn("pending OTA dispatch on reconnect failed", "node_id", nodeID, "retry", retryNum, "error", err)
+		}
+		return
+	}
+	if h.logger != nil {
+		h.logger.Info("dispatched pending OTA self-update on agent reconnect", "node_id", nodeID, "target", cmdToSend.Params["target_version"], "retry", retryNum)
 	}
 }
 
@@ -201,12 +288,39 @@ func (h *Hub) updateLiveFromHeartbeat(hb protocol.HeartbeatPayload) {
 		}
 	}
 
-	// Clear OTA updating flag only once the agent has restarted and reported the target version!
+	// Clear OTA updating flag once the agent restarts on the target version,
+	// or auto-retry if the agent keeps heartbeating on an old version without ever ACKing the OTA command.
+	var retryCmd *protocol.CommandPayload
+	var retryNum int
 	if la.updatingTarget != "" {
 		if (hb.AgentVersion == la.updatingTarget && !activeSet["updating"]) || now.After(la.updatingUntil) {
-			la.updatingTarget = ""
-			la.updatingUntil = time.Time{}
+			clearUpdatingLocked(la)
+		} else if !activeSet["updating"] && !la.updatingAcked && la.updatingCmd != nil && !la.updatingSentAt.IsZero() {
+			if now.Sub(la.updatingSentAt) >= 12*time.Second {
+				if la.updatingRetries < 3 {
+					la.updatingRetries++
+					la.updatingSentAt = now
+					retryNum = la.updatingRetries
+					cp := *la.updatingCmd
+					retryCmd = &cp
+				} else if now.Sub(la.updatingSentAt) >= 20*time.Second {
+					clearUpdatingLocked(la)
+				}
+			}
 		}
+	}
+	if retryCmd != nil {
+		go func(id string, c protocol.CommandPayload, attempt int) {
+			if err := h.SendCommand(id, c); err != nil {
+				if h.logger != nil {
+					h.logger.Warn("heartbeat OTA auto-retry failed", "node_id", id, "retry", attempt, "error", err)
+				}
+				return
+			}
+			if h.logger != nil {
+				h.logger.Info("auto-retried unacknowledged OTA self-update after old-version heartbeat", "node_id", id, "target", c.Params["target_version"], "retry", attempt)
+			}
+		}(hb.NodeID, *retryCmd, retryNum)
 	}
 }
 
@@ -433,6 +547,7 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	if h.isPendingFirstTakeover(nodeID) {
 		go h.activateFirstFirewallTakeover(nodeID)
 	}
+	go h.maybeRetryPendingOTA(nodeID, 1500*time.Millisecond)
 
 	defer func() {
 		removed := false
@@ -568,13 +683,20 @@ func (h *Hub) handleMessage(nodeID string, data []byte) {
 		var ack protocol.CommandAckPayload
 		if err := json.Unmarshal(env.Payload, &ack); err == nil {
 			h.logger.Info("command ack received", "node_id", nodeID, "cmd_id", ack.CommandID, "ok", ack.OK, "msg", ack.Message)
-			if !ack.OK {
-				low := strings.ToLower(ack.Message)
+			low := strings.ToLower(ack.Message)
+			if ack.OK {
+				if strings.Contains(low, "ota") && strings.Contains(low, "restarting") {
+					h.mu.Lock()
+					if la, ok := h.liveTasks[nodeID]; ok && la.updatingTarget != "" {
+						la.updatingAcked = true
+					}
+					h.mu.Unlock()
+				}
+			} else {
 				if strings.Contains(low, "ota") || strings.Contains(low, "sha256") || strings.Contains(low, "download") || strings.Contains(low, "executable") {
 					h.mu.Lock()
 					if la, ok := h.liveTasks[nodeID]; ok {
-						la.updatingTarget = ""
-						la.updatingUntil = time.Time{}
+						clearUpdatingLocked(la)
 					}
 					h.mu.Unlock()
 				}
