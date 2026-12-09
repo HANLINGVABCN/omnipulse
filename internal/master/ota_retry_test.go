@@ -8,7 +8,7 @@ import (
 )
 
 func TestHubOTAReconnectQueueAndHeartbeatRetryRecovery(t *testing.T) {
-	srv := newTestMaster(t)
+	srv, _, _ := newTestMaster(t)
 	h := srv.hub
 	nodeID := "node-ota-retry-test"
 	targetVer := "1.0.23-test"
