@@ -9,7 +9,7 @@ import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79'
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=79';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=79';
 import { setDriveShelfVisible } from './drive-shelf.js?v=79';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=79';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=80';
 import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
 
 const VIEW_TITLES = {
@@ -140,11 +140,17 @@ function stopPolling() {
 async function ensureAuthAlive(maxAgeMs = 15000) {
   if (maxAgeMs > 0 && Date.now() - lastAuthCheckAt < maxAgeMs) return true;
   try {
-    const st = await api('/api/auth/status', { skipAuth: true });
+    const st = await api('/api/auth/status', { skipAuth: true, skipNavAbort: true, timeoutMs: 5000 });
     if (st && st.authenticated) { lastAuthCheckAt = Date.now(); return true; }
-  } catch {}
-  markUnauthenticated();
-  return false;
+    if (st && st.authenticated === false) {
+      markUnauthenticated();
+      return false;
+    }
+    return true;
+  } catch {
+    // Transient network / 502 error during Master OTA restart: never wipe session or pop up login modal
+    return true;
+  }
 }
 
 function showLogin(needTotp = false, errMsg = '') {
@@ -873,16 +879,38 @@ async function main() {
     showLogin(false, '');
   };
 
-  try {
-    const st = await api('/api/auth/status', { skipAuth: true });
-    if (st && st.authenticated) {
-      await bootAfterAuth();
-    } else {
-      showLogin(false, '');
+  const probeAuthAndBoot = async (attempt = 0) => {
+    try {
+      const st = await api('/api/auth/status', { skipAuth: true, skipNavAbort: true, timeoutMs: 4500 });
+      if (st && st.authenticated) {
+        await bootAfterAuth();
+        return;
+      }
+      if (st && st.authenticated === false) {
+        showLogin(false, '');
+        return;
+      }
+    } catch {
+      // Transient 502/503/network error (e.g. Master restarting right after OTA upgrade)
     }
-  } catch {
-    showLogin(false, '');
-  }
+    const maxRetries = 15;
+    if (paneDynamic) {
+      paneDynamic.classList.remove('hidden');
+      paneDynamic.innerHTML = `
+        <div class="view-error-card">
+          <div class="vec-title">${attempt < maxRetries ? '🔄 中枢正在重启或网络重连中…' : '⚠️ 暂时无法连接到中枢'}</div>
+          <div class="vec-msg">${attempt < maxRetries ? `正在自动重连（第 ${attempt + 1}/${maxRetries} 次），恢复后将保持当前登录状态自动进入控制台` : '中枢可能仍在启动或当前网络不可达，点击下方按钮重试'}</div>
+          <button type="button" class="btn primary sm" id="btnRetryBootAuth">立即重试</button>
+        </div>
+      `;
+      const retryBtn = paneDynamic.querySelector('#btnRetryBootAuth');
+      if (retryBtn) retryBtn.onclick = () => probeAuthAndBoot(0);
+    }
+    if (attempt < maxRetries) {
+      setTimeout(() => probeAuthAndBoot(attempt + 1), 1500);
+    }
+  };
+  await probeAuthAndBoot(0);
 }
 
 main();

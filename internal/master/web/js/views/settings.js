@@ -199,15 +199,15 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
       toast(`✓ 中枢已安装 ${res.target_tag || tag}，正在重启生效，稍后自动刷新...`, 'ok');
       scheduleFollowUpRefresh('settings-master-upgrade', async () => {
         try {
-          const st = await api('/api/ota/status');
+          const st = await api('/api/ota/status', { skipNavAbort: true, timeoutMs: 4000 });
           if (st && st.master_version && st.master_version !== prevVer) {
             toast(`✓ 中枢已成功升级至 v${st.master_version}，正在刷新页面...`, 'ok');
-            setTimeout(() => window.location.reload(), 800);
+            setTimeout(() => window.location.reload(), 600);
             return true;
           }
         } catch {}
         return false;
-      }, [3000, 5500, 8500, 12000, 16000, 22000]);
+      }, [1500, 3000, 4800, 7000, 9500, 12500, 16000, 20000, 26000]);
     } catch (e) {
       toast(`中枢升级失败：${e.message}`, 'err');
       if (btn) { btn.disabled = false; btn.textContent = tag ? `🚀 升级中枢 (${tag})` : '🚀 升级中枢'; }
