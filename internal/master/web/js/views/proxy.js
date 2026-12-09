@@ -3,6 +3,37 @@ import { renderQRSvg } from '../qrcode.js?v=71';
 
 let selectedNodeID = '';
 
+function getProxyViewMode() {
+  try {
+    return localStorage.getItem('op_proxy_view_mode') === 'card' ? 'card' : 'list';
+  } catch {
+    return 'list';
+  }
+}
+
+function setProxyViewMode(mode) {
+  try {
+    localStorage.setItem('op_proxy_view_mode', mode === 'card' ? 'card' : 'list');
+  } catch {}
+}
+
+function showQRModal(title, port, uri) {
+  if (!uri) return;
+  const card = showModal(`
+    <h3>📱 ${esc(title)}${port ? ` · 端口 <span class="mono">${esc(port)}</span>` : ''}</h3>
+    <div style="display:flex;justify-content:center;padding:8px 0">
+      <div class="qr-box" style="padding:12px;background:#fff;border-radius:10px">${renderQRSvg(uri, 232)}</div>
+    </div>
+    <div class="code-box" style="font-size:11.5px;max-height:96px;overflow-y:auto;word-break:break-all">${esc(uri)}</div>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button type="button" class="btn" id="qrModalClose">关闭</button>
+      <button type="button" class="btn primary" id="qrModalCopy">📋 复制分享链接</button>
+    </div>
+  `);
+  card.querySelector('#qrModalClose').onclick = closeModal;
+  card.querySelector('#qrModalCopy').onclick = () => copyText(uri);
+}
+
 export function setProxySelectedNode(nodeID) {
   selectedNodeID = nodeID || '';
 }
@@ -552,6 +583,236 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   const missingStrictProxyPorts = fwStrict ? Object.values(inbs).filter(r => r && r.enabled && r.listen_port > 0 && !isPortCovered(strictExemptPorts, r.listen_port, '')).map(r => r.listen_port) : [];
   const iph = nodeData.ip_health || null;
   const prt = nodeData.proxy_runtime || null;
+  const viewMode = getProxyViewMode();
+
+  const renderWarpFormFields = () => `
+    <div class="proxy-row-2">
+      <div class="proxy-field">
+        <label><span>分流模式</span><span class="proxy-field-tag">推荐智能</span></label>
+        <select class="input proxy-mini-input" id="warpModeSel" ${locked ? 'disabled' : ''}>
+          <option value="ai_media" ${warpMode === 'ai_media' ? 'selected' : ''}>智能解锁 AI / 流媒体</option>
+          <option value="global" ${warpMode === 'global' ? 'selected' : ''}>全局走 WARP</option>
+        </select>
+      </div>
+      <div class="proxy-field">
+        <label><span>接入点 Endpoint</span><span class="proxy-field-tag">默认即可</span></label>
+        <input class="input mono proxy-mini-input" id="warpEndpointIn" value="${esc(warp.endpoint || '162.159.192.1:2408')}" placeholder="162.159.192.1:2408" ${locked ? 'disabled' : ''}>
+      </div>
+    </div>
+    <div class="proxy-hint">
+      ${warp.configured
+        ? `✓ 凭证已就绪 · IPv4 <code class="mono">${esc(warp.address_v4 || '172.16.0.2/32')}</code>${warp.address_v6 ? ` · IPv6 <code class="mono">${esc(warp.address_v6)}</code>` : ''}`
+        : '💡 智能解锁仅让 OpenAI / Claude / Gemini / Google / Netflix 等走 WARP，其他直连不降速；直接开开关即可自动免费申请。'}
+    </div>
+    <details class="proxy-adv-box">
+      <summary>高级选项（自定义域名 / 导入 warp_wg.json）</summary>
+      <div class="proxy-adv-body">
+        <div class="proxy-field">
+          <label><span>附加走 WARP 的域名</span><span class="proxy-field-tag">逗号分隔</span></label>
+          <input class="input mono proxy-mini-input" id="warpDomainsIn" value="${esc(warpCustomStr)}" placeholder="reddit.com, midjourney.com" ${locked ? 'disabled' : ''}>
+        </div>
+        <div class="proxy-field">
+          <label><span>手动导入 JSON 凭证</span><span class="proxy-field-tag">可选</span></label>
+          <textarea class="input mono" id="warpImportIn" rows="2" style="font-size:11.5px" placeholder='粘贴 warp_wg.json 内容' ${locked ? 'disabled' : ''}></textarea>
+          <div style="display:flex;justify-content:flex-end;margin-top:4px">
+            <button type="button" class="btn sm" id="btnWarpImport" ${locked ? 'disabled' : ''}>导入凭证</button>
+          </div>
+        </div>
+      </div>
+    </details>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px">
+      <button type="button" class="btn sm ${warp.configured ? '' : 'primary'}" id="btnWarpRegister" ${locked ? 'disabled' : ''}>${warp.configured ? '重新申请凭证' : '⚡ 一键申请免费 WARP'}</button>
+      <div class="btn-row">
+        ${warp.configured ? `<button type="button" class="btn sm primary" id="btnWarpSave" ${locked ? 'disabled' : ''}>保存配置</button>` : ''}
+        ${warp.configured ? `<button type="button" class="btn sm danger" id="btnWarpClear" ${locked ? 'disabled' : ''}>清除</button>` : ''}
+      </div>
+    </div>
+  `;
+
+  const protocolsHTML = viewMode === 'list' ? `
+    <div class="proxy-list">
+      ${(cat.protocols || []).map(p => {
+        const rec = inbs[p.id];
+        const spec = parsedSpecs[p.id] || {};
+        const isOn = !!(rec && rec.enabled);
+        const curPort = (rec && rec.listen_port) ? rec.listen_port : '';
+        const transport = (p.transport || 'tcp').toLowerCase();
+        const fwOpened = curPort && (fwStrict ? isPortCovered(strictExemptPorts, curPort, transport) : isPortCovered(pubPorts, curPort, transport));
+
+        return `
+          <div class="proxy-list-row ${isOn ? 'is-on' : ''}" data-proto-card="${esc(p.id)}">
+            <div class="proxy-list-main">
+              <div class="proxy-list-left">
+                <label class="switch" style="flex-shrink:0">
+                  <input type="checkbox" class="proto-toggle" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${isOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+                  <span class="slider"></span>
+                </label>
+                <div class="proxy-list-meta">
+                  <div class="proxy-title-row">
+                    <span class="card-title">${esc(p.name)}</span>
+                    ${getProtoBadge(p.id)}
+                    <span class="badge mono" style="font-size:10.5px">${esc(fmtTransport(transport))}</span>
+                  </div>
+                  <div class="proxy-list-summary">
+                    ${isOn ? `
+                      <span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>
+                      ${spec.sni ? `<span>· SNI <code class="mono">${esc(spec.sni)}</code></span>` : ''}
+                      ${spec.cert_trusted ? `<span class="badge ok">🔒 真证书</span>` : ''}
+                      ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR</span>` : ''}
+                      ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '白名单未放行' : '待放行'}</span>`) : ''}
+                    ` : `
+                      <span>${esc(getProtoPlainDesc(p))}</span>
+                    `}
+                  </div>
+                </div>
+              </div>
+
+              <div class="proxy-list-actions">
+                ${isOn ? `
+                  <button type="button" class="proxy-qr-thumb proto-qr-zoom" data-uri="${esc(rec.share_uri)}" data-title="${esc(p.name)}" data-port="${esc(rec.listen_port)}" title="点击放大二维码">
+                    ${renderQRSvg(rec.share_uri, 34)}
+                  </button>
+                  <button type="button" class="btn sm primary proto-copy" data-uri="${esc(rec.share_uri)}">复制链接</button>
+                ` : `
+                  <button type="button" class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${locked ? 'disabled' : ''}>检测并开启</button>
+                `}
+                <button type="button" class="btn sm proxy-row-expand-btn" data-drawer="proto:${esc(p.id)}">⚙️ 配置</button>
+              </div>
+            </div>
+
+            <div class="proxy-list-drawer hidden" data-drawer-panel="proto:${esc(p.id)}">
+              ${renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked)}
+              ${isOn ? `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--ui-border)">
+                  <div class="code-box" style="flex:1;min-width:200px;font-size:11px;max-height:56px;overflow-y:auto;margin:0">${esc(rec.share_uri)}</div>
+                  <div class="btn-row">
+                    <button type="button" class="btn sm primary proto-apply-cfg" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" title="保存端口与协议参数（保留现有 UUID / 密码 / 密钥）" ${locked ? 'disabled' : ''}>保存配置</button>
+                    <button type="button" class="btn sm proto-regen" data-proto="${esc(p.id)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
+                  </div>
+                </div>
+              ` : `
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span class="proxy-hint" style="margin:0">开启前自动检测 ${esc(fmtTransport(transport))} 端口与防火墙</span>
+                  <button type="button" class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${locked ? 'disabled' : ''}>检测并开启</button>
+                </div>
+              `}
+            </div>
+          </div>
+        `;
+      }).join('')}
+
+      <div class="proxy-list-row ${warpOn ? 'is-warp-on' : ''}" id="warpCard">
+        <div class="proxy-list-main">
+          <div class="proxy-list-left">
+            <label class="switch" style="flex-shrink:0" title="${warp.configured ? '开启或关闭 WARP 出口' : '打开将自动申请免费 WARP 凭证并启用'}">
+              <input type="checkbox" id="warpToggle" ${warpOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+              <span class="slider"></span>
+            </label>
+            <div class="proxy-list-meta">
+              <div class="proxy-title-row">
+                <span class="card-title">Cloudflare WARP 出口</span>
+                ${warpOn
+                  ? `<span class="badge ok">${warpMode === 'global' ? '全局生效' : '智能解锁'}</span>`
+                  : (warp.configured ? `<span class="badge">凭证就绪</span>` : `<span class="badge">出站解锁</span>`)}
+                <span class="badge mono" style="font-size:10.5px">WG</span>
+              </div>
+              <div class="proxy-list-summary">
+                ${warpOn
+                  ? `<span>${warpMode === 'global' ? '全局走 WARP' : '智能解锁 AI / 流媒体'}</span><span>· <code class="mono">${esc(warp.address_v4 || '172.16.0.2/32')}</code></span><span>· ${esc(warp.endpoint || '162.159.192.1:2408')}</span>`
+                  : `<span>套一层 CF 干净出口，专治 Google 送中、AI 拒访与流媒体锁区</span>`}
+              </div>
+            </div>
+          </div>
+          <div class="proxy-list-actions">
+            ${!warp.configured ? `<button type="button" class="btn sm primary" id="btnWarpQuickReg" ${locked ? 'disabled' : ''}>⚡ 一键申请</button>` : ''}
+            <button type="button" class="btn sm proxy-row-expand-btn" data-drawer="warp">⚙️ 配置</button>
+          </div>
+        </div>
+        <div class="proxy-list-drawer hidden" data-drawer-panel="warp">
+          ${renderWarpFormFields()}
+        </div>
+      </div>
+    </div>
+  ` : `
+    <div class="proxy-proto-grid">
+      ${(cat.protocols || []).map(p => {
+        const rec = inbs[p.id];
+        const spec = parsedSpecs[p.id] || {};
+        const isOn = !!(rec && rec.enabled);
+        const curPort = (rec && rec.listen_port) ? rec.listen_port : '';
+        const transport = (p.transport || 'tcp').toLowerCase();
+        const fwOpened = curPort && (fwStrict ? isPortCovered(strictExemptPorts, curPort, transport) : isPortCovered(pubPorts, curPort, transport));
+
+        return `
+          <div class="card proxy-card" style="${isOn ? 'border-color:var(--ui-border-hi)' : ''}" data-proto-card="${esc(p.id)}">
+            <div class="card-head">
+              <div style="min-width:0">
+                <div class="proxy-title-row">
+                  <span class="card-title">${esc(p.name)}</span>
+                  ${getProtoBadge(p.id)}
+                  <span class="badge mono" style="font-size:10.5px">${esc(fmtTransport(transport))}</span>
+                </div>
+                <div class="proxy-sub">${esc(getProtoPlainDesc(p))}</div>
+              </div>
+              <label class="switch" style="flex-shrink:0">
+                <input type="checkbox" class="proto-toggle" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${isOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            ${renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked)}
+
+            ${isOn ? `
+              <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--ui-border)">
+                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;flex-wrap:wrap;gap:6px">
+                  <span style="display:flex;align-items:center;flex-wrap:wrap;gap:5px">
+                    <span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>
+                    ${spec.cert_trusted ? `<span class="badge ok">🔒 真证书</span>` : ''}
+                    ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR</span>` : ''}
+                    ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '白名单未放行' : '待放行'}</span>`) : ''}
+                  </span>
+                  <div class="btn-row">
+                    <button class="btn sm primary proto-copy" data-uri="${esc(rec.share_uri)}">复制链接</button>
+                    <button class="btn sm proto-apply-cfg" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" title="保存端口与协议参数（保留现有 UUID / 密码 / 密钥）" ${locked ? 'disabled' : ''}>保存配置</button>
+                    <button class="btn sm proto-regen" data-proto="${esc(p.id)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
+                  </div>
+                </div>
+                <div class="code-box" style="font-size:11px;max-height:74px;overflow-y:auto">${esc(rec.share_uri)}</div>
+                <div style="display:flex;justify-content:center">
+                  <div class="qr-box clickable proto-qr-zoom" data-uri="${esc(rec.share_uri)}" data-title="${esc(p.name)}" data-port="${esc(rec.listen_port)}" title="点击放大二维码">${renderQRSvg(rec.share_uri, 132)}</div>
+                </div>
+              </div>
+            ` : `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;padding-top:6px">
+                <span class="proxy-hint" style="margin:0">开启前自动检测 ${esc(fmtTransport(transport))} 端口与防火墙</span>
+                <button class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" style="flex-shrink:0" ${locked ? 'disabled' : ''}>检测并开启</button>
+              </div>
+            `}
+          </div>
+        `;
+      }).join('')}
+
+      <div class="card proxy-card" style="${warpOn ? 'border-color:color-mix(in srgb, var(--ui-ok) 55%, var(--ui-border))' : ''}" id="warpCard">
+        <div class="card-head">
+          <div style="min-width:0">
+            <div class="proxy-title-row">
+              <span class="card-title">Cloudflare WARP 出口</span>
+              ${warpOn
+                ? `<span class="badge ok">${warpMode === 'global' ? '全局生效' : '智能解锁'}</span>`
+                : (warp.configured ? `<span class="badge">凭证就绪</span>` : `<span class="badge">出站解锁</span>`)}
+              <span class="badge mono" style="font-size:10.5px">WG</span>
+            </div>
+            <div class="proxy-sub">套一层 CF 干净出口，专治 Google 送中、AI 拒访与流媒体锁区</div>
+          </div>
+          <label class="switch" style="flex-shrink:0" title="${warp.configured ? '开启或关闭 WARP 出口' : '打开将自动申请免费 WARP 凭证并启用'}">
+            <input type="checkbox" id="warpToggle" ${warpOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+            <span class="slider"></span>
+          </label>
+        </div>
+        ${renderWarpFormFields()}
+      </div>
+    </div>
+  `;
 
   container.innerHTML = `
     <div class="breadcrumb-bar">
@@ -564,6 +825,10 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
         </div>
       </div>
       <div class="btn-row">
+        <div class="view-seg" role="group" aria-label="视图切换">
+          <button type="button" class="view-seg-btn ${viewMode === 'list' ? 'active' : ''}" data-proxy-mode="list" title="列表视图（一行一个，点击二维码放大）">☰ 列表</button>
+          <button type="button" class="view-seg-btn ${viewMode === 'card' ? 'active' : ''}" data-proxy-mode="card" title="卡片视图（展开全部表单与二维码）">⊞ 卡片</button>
+        </div>
         <span class="badge mono">${esc(nodeData.public_ipv4 || nodeData.public_ipv6 || '无公网IP')}</span>
         ${fwTakeover ? `<span class="badge ${fwStrict ? 'warn' : 'ok'}">🛡️ ${fwStrict ? '严格白名单（端口由你手动管）' : '防火墙已接管'}</span>` : `<span class="badge">防火墙未接管</span>`}
         <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(nodeID)}/overview">📊 节点详情</a>
@@ -621,129 +886,40 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       </div>
     ` : ''}
 
-    <div class="proxy-proto-grid">
-      ${(cat.protocols || []).map(p => {
-        const rec = inbs[p.id];
-        const spec = parsedSpecs[p.id] || {};
-        const isOn = !!(rec && rec.enabled);
-        const curPort = (rec && rec.listen_port) ? rec.listen_port : '';
-        const transport = (p.transport || 'tcp').toLowerCase();
-        const fwOpened = curPort && (fwStrict ? isPortCovered(strictExemptPorts, curPort, transport) : isPortCovered(pubPorts, curPort, transport));
-
-        return `
-          <div class="card proxy-card" style="${isOn ? 'border-color:var(--ui-border-hi)' : ''}" data-proto-card="${esc(p.id)}">
-            <div class="card-head">
-              <div style="min-width:0">
-                <div class="proxy-title-row">
-                  <span class="card-title">${esc(p.name)}</span>
-                  ${getProtoBadge(p.id)}
-                  <span class="badge mono" style="font-size:10.5px">${esc(fmtTransport(transport))}</span>
-                </div>
-                <div class="proxy-sub">${esc(getProtoPlainDesc(p))}</div>
-              </div>
-              <label class="switch" style="flex-shrink:0">
-                <input type="checkbox" class="proto-toggle" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${isOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
-                <span class="slider"></span>
-              </label>
-            </div>
-
-            ${renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked)}
-
-            ${isOn ? `
-              <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--ui-border)">
-                <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;flex-wrap:wrap;gap:6px">
-                  <span style="display:flex;align-items:center;flex-wrap:wrap;gap:5px">
-                    <span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>
-                    ${spec.cert_trusted ? `<span class="badge ok">🔒 真证书</span>` : ''}
-                    ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR</span>` : ''}
-                    ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '白名单未放行' : '待放行'}</span>`) : ''}
-                  </span>
-                  <div class="btn-row">
-                    <button class="btn sm primary proto-copy" data-uri="${esc(rec.share_uri)}">复制链接</button>
-                    <button class="btn sm proto-apply-cfg" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" title="保存端口与协议参数（保留现有 UUID / 密码 / 密钥）" ${locked ? 'disabled' : ''}>保存配置</button>
-                    <button class="btn sm proto-regen" data-proto="${esc(p.id)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
-                  </div>
-                </div>
-                <div class="code-box" style="font-size:11px;max-height:74px;overflow-y:auto">${esc(rec.share_uri)}</div>
-                <div style="display:flex;justify-content:center">
-                  <div class="qr-box">${renderQRSvg(rec.share_uri, 132)}</div>
-                </div>
-              </div>
-            ` : `
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;padding-top:6px">
-                <span class="proxy-hint" style="margin:0">开启前自动检测 ${esc(fmtTransport(transport))} 端口与防火墙</span>
-                <button class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" style="flex-shrink:0" ${locked ? 'disabled' : ''}>检测并开启</button>
-              </div>
-            `}
-          </div>
-        `;
-      }).join('')}
-
-      <div class="card proxy-card" style="${warpOn ? 'border-color:color-mix(in srgb, var(--ui-ok) 55%, var(--ui-border))' : ''}" id="warpCard">
-        <div class="card-head">
-          <div style="min-width:0">
-            <div class="proxy-title-row">
-              <span class="card-title">Cloudflare WARP 出口</span>
-              ${warpOn
-                ? `<span class="badge ok">${warpMode === 'global' ? '全局生效' : '智能解锁'}</span>`
-                : (warp.configured ? `<span class="badge">凭证就绪</span>` : `<span class="badge">出站解锁</span>`)}
-              <span class="badge mono" style="font-size:10.5px">WG</span>
-            </div>
-            <div class="proxy-sub">套一层 CF 干净出口，专治 Google 送中、AI 拒访与流媒体锁区</div>
-          </div>
-          <label class="switch" style="flex-shrink:0" title="${warp.configured ? '开启或关闭 WARP 出口' : '打开将自动申请免费 WARP 凭证并启用'}">
-            <input type="checkbox" id="warpToggle" ${warpOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
-            <span class="slider"></span>
-          </label>
-        </div>
-
-        <div class="proxy-row-2">
-          <div class="proxy-field">
-            <label><span>分流模式</span><span class="proxy-field-tag">推荐智能</span></label>
-            <select class="input proxy-mini-input" id="warpModeSel" ${locked ? 'disabled' : ''}>
-              <option value="ai_media" ${warpMode === 'ai_media' ? 'selected' : ''}>智能解锁 AI / 流媒体</option>
-              <option value="global" ${warpMode === 'global' ? 'selected' : ''}>全局走 WARP</option>
-            </select>
-          </div>
-          <div class="proxy-field">
-            <label><span>接入点 Endpoint</span><span class="proxy-field-tag">默认即可</span></label>
-            <input class="input mono proxy-mini-input" id="warpEndpointIn" value="${esc(warp.endpoint || '162.159.192.1:2408')}" placeholder="162.159.192.1:2408" ${locked ? 'disabled' : ''}>
-          </div>
-        </div>
-
-        <div class="proxy-hint">
-          ${warp.configured
-            ? `✓ 凭证已就绪 · IPv4 <code class="mono">${esc(warp.address_v4 || '172.16.0.2/32')}</code>${warp.address_v6 ? ` · IPv6 <code class="mono">${esc(warp.address_v6)}</code>` : ''}`
-            : '💡 智能解锁仅让 OpenAI / Claude / Gemini / Google / Netflix 等走 WARP，其他直连不降速；直接开开关即可自动免费申请。'}
-        </div>
-
-        <details class="proxy-adv-box">
-          <summary>高级选项（自定义域名 / 导入 warp_wg.json）</summary>
-          <div class="proxy-adv-body">
-            <div class="proxy-field">
-              <label><span>附加走 WARP 的域名</span><span class="proxy-field-tag">逗号分隔</span></label>
-              <input class="input mono proxy-mini-input" id="warpDomainsIn" value="${esc(warpCustomStr)}" placeholder="reddit.com, midjourney.com" ${locked ? 'disabled' : ''}>
-            </div>
-            <div class="proxy-field">
-              <label><span>手动导入 JSON 凭证</span><span class="proxy-field-tag">可选</span></label>
-              <textarea class="input mono" id="warpImportIn" rows="2" style="font-size:11.5px" placeholder='粘贴 warp_wg.json 内容' ${locked ? 'disabled' : ''}></textarea>
-              <div style="display:flex;justify-content:flex-end;margin-top:4px">
-                <button type="button" class="btn sm" id="btnWarpImport" ${locked ? 'disabled' : ''}>导入凭证</button>
-              </div>
-            </div>
-          </div>
-        </details>
-
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px">
-          <button type="button" class="btn sm ${warp.configured ? '' : 'primary'}" id="btnWarpRegister" ${locked ? 'disabled' : ''}>${warp.configured ? '重新申请凭证' : '⚡ 一键申请免费 WARP'}</button>
-          <div class="btn-row">
-            ${warp.configured ? `<button type="button" class="btn sm primary" id="btnWarpSave" ${locked ? 'disabled' : ''}>保存配置</button>` : ''}
-            ${warp.configured ? `<button type="button" class="btn sm danger" id="btnWarpClear" ${locked ? 'disabled' : ''}>清除</button>` : ''}
-          </div>
-        </div>
-      </div>
-    </div>
+    ${protocolsHTML}
   `;
+
+  // View mode toggle (list / card)
+  container.querySelectorAll('[data-proxy-mode]').forEach(btn => {
+    btn.onclick = () => {
+      const next = btn.dataset.proxyMode;
+      if (next !== viewMode) {
+        setProxyViewMode(next);
+        renderProxyNodeDetail(container, nodeID, ctx);
+      }
+    };
+  });
+
+  // Expandable config drawers in list view
+  container.querySelectorAll('.proxy-row-expand-btn').forEach(btn => {
+    btn.onclick = () => {
+      const panel = container.querySelector(`.proxy-list-drawer[data-drawer-panel="${btn.dataset.drawer}"]`);
+      if (!panel) return;
+      const opening = panel.classList.contains('hidden');
+      panel.classList.toggle('hidden', !opening);
+      btn.classList.toggle('active', opening);
+    };
+  });
+
+  // Clickable QR thumbnail / QR box zoom modal
+  container.querySelectorAll('.proto-qr-zoom').forEach(el => {
+    el.onclick = () => showQRModal(el.dataset.title || '代理节点', el.dataset.port || '', el.dataset.uri || '');
+  });
+
+  const btnWarpQuickReg = document.getElementById('btnWarpQuickReg');
+  if (btnWarpQuickReg) {
+    btnWarpQuickReg.onclick = () => document.getElementById('btnWarpRegister')?.click();
+  }
 
   // WARP egress controls
   const parseCustomDomains = () => {
