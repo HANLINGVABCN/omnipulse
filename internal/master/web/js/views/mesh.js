@@ -224,7 +224,9 @@ function renderMeshOverview(container, data, nodes) {
                 <td>
                   <a class="row-link" data-nav href="/mesh/${encodeURIComponent(n.node_id)}">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.node_id)}</a>
                   <div class="muted mono" style="font-size:11px">
-                    ${esc(n.public_ipv4 || n.public_ipv6 || n.node_id)}${n.public_ipv4 && n.public_ipv6 ? ` / ${esc(n.public_ipv6)}` : ''} · 端口 ${n.listen_port || 11010}
+                    ${n.entry_diff_egress
+                      ? `<span style="color:var(--ui-ok)">入口 ${esc(n.entry_endpoint || '-')}</span> · 出口 ${esc(n.public_ipv4 || n.public_ipv6 || '-')}`
+                      : `${esc(n.entry_endpoint || ((n.public_ipv4 || n.public_ipv6) ? `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}` : n.node_id))}`}
                     ${nonRoot ? ' · <span style="color:var(--ui-warn)">非 root（需 TUN 权限）</span>' : ''}
                   </div>
                 </td>
@@ -319,7 +321,47 @@ function renderMeshEndpointCell(nodeObj) {
   const v4 = nodeObj.public_ipv4 || '';
   const v6 = nodeObj.public_ipv6 || '';
   const port = nodeObj.listen_port || 11010;
+  const entryEP = nodeObj.entry_endpoint || '';
+  const entryHost = nodeObj.entry_host || '';
+  const src = nodeObj.entry_source || '';
+  const reachable = nodeObj.entry_reachable;
+  const diff = !!nodeObj.entry_diff_egress;
+
   const lines = [];
+  if (diff && entryEP) {
+    const badgeCls = reachable === true ? 'ok' : (reachable === false ? 'warn' : (src === 'manual' ? 'accent' : ''));
+    const srcTip = src === 'manual' ? '手动指定入口' : (src === 'probe_v6' ? '自动探测 IPv6 入口可达' : '自动识别入口');
+    lines.push(
+      `<div class="mono" style="font-size:11.5px;display:flex;align-items:center;gap:4px;max-width:255px" title="${esc(srcTip + '：' + entryEP)}">` +
+        `<span class="badge ${badgeCls}" style="padding:1px 5px;font-size:10px;flex-shrink:0">入口</span>` +
+        `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(entryEP)}</span>` +
+      `</div>`
+    );
+    const egressParts = [];
+    if (v4 && v4.toLowerCase() !== entryHost.toLowerCase()) egressParts.push(v4);
+    if (v6 && v6.toLowerCase() !== entryHost.toLowerCase()) egressParts.push(v6);
+    if (!egressParts.length && (v4 || v6)) egressParts.push(v4 || v6);
+    const egressTxt = egressParts.join(' / ');
+    lines.push(
+      `<div class="mono muted" style="font-size:11px;display:flex;align-items:center;gap:4px;margin-top:2px;max-width:255px" title="${esc('探针出口 IP：' + egressTxt)}">` +
+        `<span class="badge" style="padding:1px 5px;font-size:10px;flex-shrink:0;opacity:0.8">出口</span>` +
+        `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(egressTxt)}</span>` +
+      `</div>`
+    );
+    return lines.join('');
+  }
+
+  if (entryEP) {
+    const warnBadge = (nodeObj.role === 'relay' && reachable === false)
+      ? `<span class="badge warn" style="padding:1px 5px;font-size:10px;margin-left:4px" title="中枢探测该入口端口不可达，建议检查防火墙或手动填写真实入口地址">不可达</span>`
+      : '';
+    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(entryEP)}">${esc(entryEP)}${warnBadge}</div>`);
+    if (v6 && v6.toLowerCase() !== entryHost.toLowerCase()) {
+      lines.push(`<div class="mono muted" style="font-size:11px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v6)}">[${esc(v6)}]:${port}</div>`);
+    }
+    return lines.join('');
+  }
+
   if (v4) lines.push(`<div class="mono" style="font-size:12px">${esc(v4)}:${port}</div>`);
   if (v6) lines.push(`<div class="mono muted" style="font-size:11px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v6)}">[${esc(v6)}]:${port}</div>`);
   if (!v4 && !v6) lines.push(`<div class="muted mono" style="font-size:11.5px">无公网 IP · 端口 ${port}</div>`);
@@ -391,9 +433,11 @@ function renderMeshNodeDetail(container, data, n) {
           <div class="muted mono" style="${cardSubStyle}" title="${esc(data.network_name || 'omnipulse-net')}">${esc(data.network_name || 'omnipulse-net')} · 🔒 私有</div>
         </div>
         <div class="stat-card" style="padding:12px 14px">
-          <div class="stat-label">节点角色与端口</div>
-          <div style="${cardValStyle}">${n.role === 'relay' ? '中继网关' : '普通节点'} <span class="mono" style="color:var(--ui-accent)">:${n.listen_port || 11010}</span></div>
-          <div class="muted mono" style="${cardSubStyle}" title="${esc(n.public_ipv4 || n.public_ipv6 || '')}">${esc(n.public_ipv4 || n.public_ipv6 || '无公网 IP')}</div>
+          <div class="stat-label">节点角色与入口</div>
+          <div style="${cardValStyle}">${n.role === 'relay' ? '中继网关' : '普通节点'} <span class="mono" style="color:var(--ui-accent)">:${n.entry_port || n.listen_port || 11010}</span></div>
+          ${n.entry_diff_egress
+            ? `<div class="muted mono" style="${cardSubStyle}" title="入口 ${esc(n.entry_endpoint || '')} · 出口 ${esc(n.public_ipv4 || n.public_ipv6 || '')}">入口 ${esc(n.entry_endpoint || '-')} · 出口 ${esc(n.public_ipv4 || n.public_ipv6 || '-')}</div>`
+            : `<div class="muted mono" style="${cardSubStyle}" title="${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '')}">${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '无公网 IP')}</div>`}
         </div>
         <div class="stat-card" style="padding:12px 14px">
           <div class="stat-label">全网中继网关</div>
@@ -444,6 +488,10 @@ function renderMeshNodeDetail(container, data, n) {
         <div class="form-row">
           <label>EasyTier 监听端口 (TCP/UDP)</label>
           <input id="mdListenPort" class="input mono" type="number" min="1" max="65535" value="${n.listen_port || 11010}" ${locked ? 'disabled' : ''}>
+        </div>
+        <div class="form-row" style="grid-column:1 / -1">
+          <label>中继入口地址（留空自动探测可达 IPv4/IPv6 入口；支持填入口 IP、IPv6、域名或 NAT 映射 <code>host:port</code>）</label>
+          <input id="mdCustomEndpoint" class="input mono" value="${esc(n.custom_endpoint || '')}" placeholder="留空自动识别（当前生效：${esc(n.entry_endpoint || '无公网地址')}）" ${locked ? 'disabled' : ''}>
         </div>
       </div>
 
@@ -701,6 +749,7 @@ function renderMeshNodeDetail(container, data, n) {
           mesh_ip: submitIP,
           role: document.getElementById('mdRole').value,
           listen_port: Number(document.getElementById('mdListenPort').value) || 11010,
+          custom_endpoint: (document.getElementById('mdCustomEndpoint')?.value || '').trim(),
         },
       });
       toast('单机 EasyTier 配置已保存并推送生效，正在自动刷新连通状态...', 'ok');

@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS kv_settings (
 	}
 	_, _ = s.db.Exec(`ALTER TABLE mesh_nodes ADD COLUMN ip_mode TEXT NOT NULL DEFAULT 'ipam'`)
 	_, _ = s.db.Exec(`ALTER TABLE mesh_nodes ADD COLUMN forwards_json TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = s.db.Exec(`ALTER TABLE mesh_nodes ADD COLUMN custom_endpoint TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE firewall_policies ADD COLUMN strict_exempt_ports_json TEXT NOT NULL DEFAULT '[]'`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fw_bl_expires ON firewall_blacklist(expires_at)`)
 	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_fw_bl_reason ON firewall_blacklist(reason)`)
@@ -280,8 +281,9 @@ type MeshNodeRecord struct {
 	IPMode         string                  `json:"ip_mode"` // ipam | dhcp | manual
 	MeshIP         string                  `json:"mesh_ip"`
 	Role           string                  `json:"role"`
-	ListenPort     int                     `json:"listen_port"`
-	PublicEndpoint string                  `json:"public_endpoint"`
+	ListenPort     int                            `json:"listen_port"`
+	PublicEndpoint string                         `json:"public_endpoint"`
+	CustomEndpoint string                         `json:"custom_endpoint,omitempty"`
 	Status         string                         `json:"status"`
 	Peers          []protocol.MeshPeerInfo        `json:"peers,omitempty"`
 	PortForwards   []protocol.MeshPortForwardRule `json:"port_forwards,omitempty"`
@@ -307,8 +309,8 @@ func (s *Store) UpsertMeshNode(r MeshNodeRecord) error {
 	}
 	peersRaw, _ := json.Marshal(r.Peers)
 	_, err := s.db.Exec(`
-		INSERT INTO mesh_nodes (node_id, enabled, ip_mode, mesh_ip, role, listen_port, public_endpoint, status, peers_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO mesh_nodes (node_id, enabled, ip_mode, mesh_ip, role, listen_port, public_endpoint, custom_endpoint, status, peers_json, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id) DO UPDATE SET
 			enabled=excluded.enabled,
 			ip_mode=excluded.ip_mode,
@@ -316,10 +318,11 @@ func (s *Store) UpsertMeshNode(r MeshNodeRecord) error {
 			role=excluded.role,
 			listen_port=excluded.listen_port,
 			public_endpoint=CASE WHEN excluded.public_endpoint != '' THEN excluded.public_endpoint ELSE mesh_nodes.public_endpoint END,
+			custom_endpoint=excluded.custom_endpoint,
 			status=excluded.status,
 			peers_json=excluded.peers_json,
 			updated_at=excluded.updated_at`,
-		r.NodeID, en, r.IPMode, r.MeshIP, r.Role, r.ListenPort, r.PublicEndpoint, r.Status, string(peersRaw), time.Now().UTC())
+		r.NodeID, en, r.IPMode, r.MeshIP, r.Role, r.ListenPort, r.PublicEndpoint, strings.TrimSpace(r.CustomEndpoint), r.Status, string(peersRaw), time.Now().UTC())
 	return err
 }
 
@@ -371,11 +374,11 @@ func (s *Store) UpdateMeshNodeForwards(nodeID string, forwards []protocol.MeshPo
 }
 
 func (s *Store) GetMeshNode(nodeID string) (*MeshNodeRecord, error) {
-	row := s.db.QueryRow(`SELECT node_id, enabled, ip_mode, mesh_ip, role, listen_port, public_endpoint, status, peers_json, forwards_json, updated_at FROM mesh_nodes WHERE node_id=?`, nodeID)
+	row := s.db.QueryRow(`SELECT node_id, enabled, ip_mode, mesh_ip, role, listen_port, public_endpoint, COALESCE(custom_endpoint,''), status, peers_json, forwards_json, updated_at FROM mesh_nodes WHERE node_id=?`, nodeID)
 	var r MeshNodeRecord
 	var en int
 	var peersRaw, fwdsRaw string
-	if err := row.Scan(&r.NodeID, &en, &r.IPMode, &r.MeshIP, &r.Role, &r.ListenPort, &r.PublicEndpoint, &r.Status, &peersRaw, &fwdsRaw, &r.UpdatedAt); err != nil {
+	if err := row.Scan(&r.NodeID, &en, &r.IPMode, &r.MeshIP, &r.Role, &r.ListenPort, &r.PublicEndpoint, &r.CustomEndpoint, &r.Status, &peersRaw, &fwdsRaw, &r.UpdatedAt); err != nil {
 		return nil, err
 	}
 	r.Enabled = en != 0
@@ -388,7 +391,7 @@ func (s *Store) GetMeshNode(nodeID string) (*MeshNodeRecord, error) {
 }
 
 func (s *Store) ListMeshNodes() ([]MeshNodeRecord, error) {
-	rows, err := s.db.Query(`SELECT node_id, enabled, ip_mode, mesh_ip, role, listen_port, public_endpoint, status, peers_json, forwards_json, updated_at FROM mesh_nodes ORDER BY mesh_ip ASC`)
+	rows, err := s.db.Query(`SELECT node_id, enabled, ip_mode, mesh_ip, role, listen_port, public_endpoint, COALESCE(custom_endpoint,''), status, peers_json, forwards_json, updated_at FROM mesh_nodes ORDER BY mesh_ip ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +401,7 @@ func (s *Store) ListMeshNodes() ([]MeshNodeRecord, error) {
 		var r MeshNodeRecord
 		var en int
 		var peersRaw, fwdsRaw string
-		if err := rows.Scan(&r.NodeID, &en, &r.IPMode, &r.MeshIP, &r.Role, &r.ListenPort, &r.PublicEndpoint, &r.Status, &peersRaw, &fwdsRaw, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.NodeID, &en, &r.IPMode, &r.MeshIP, &r.Role, &r.ListenPort, &r.PublicEndpoint, &r.CustomEndpoint, &r.Status, &peersRaw, &fwdsRaw, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		r.Enabled = en != 0

@@ -447,39 +447,26 @@ func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
 	}
 	allMesh, _ := h.store.ListMeshNodes()
 	nodes, _ := h.store.ListNodes(h.cfg.TenantID, "")
-	liveByID := make(map[string]bool, len(nodes))
-	pubByID := make(map[string]string, len(nodes))
+	nodeByID := make(map[string]storage.NodeRecord, len(nodes))
 	for _, n := range nodes {
-		liveByID[n.ID] = true
-		if n.PublicIPv4 != "" {
-			pubByID[n.ID] = n.PublicIPv4
-		}
+		nodeByID[n.ID] = n
 	}
-	selfPubIP := strings.TrimSpace(mn.PublicEndpoint)
-	if selfPubIP == "" {
-		selfPubIP = pubByID[nodeID]
-	}
+	selfNode := nodeByID[nodeID]
+	selfEP := ResolveMeshNodeEndpoint(selfNode, *mn, false)
 	var relays []string
 	seenRelays := make(map[string]bool)
 	for _, peer := range allMesh {
-		if peer.NodeID == nodeID || !liveByID[peer.NodeID] || !peer.Enabled || peer.Role != "relay" {
+		peerNode, live := nodeByID[peer.NodeID]
+		if peer.NodeID == nodeID || !live || !peer.Enabled || peer.Role != "relay" {
 			continue
 		}
-		ep := strings.TrimSpace(pubByID[peer.NodeID])
-		if ep == "" {
-			ep = strings.TrimSpace(peer.PublicEndpoint)
-		}
-		if ep == "" || (selfPubIP != "" && ep == selfPubIP) {
+		ep := ResolveMeshNodeEndpoint(peerNode, peer, true)
+		if ep.RelayURI == "" || (selfEP.RelayURI != "" && ep.RelayURI == selfEP.RelayURI) {
 			continue
 		}
-		port := peer.ListenPort
-		if port <= 0 {
-			port = 11010
-		}
-		addr := fmt.Sprintf("tcp://%s:%d", ep, port)
-		if !seenRelays[addr] {
-			seenRelays[addr] = true
-			relays = append(relays, addr)
+		if !seenRelays[ep.RelayURI] {
+			seenRelays[ep.RelayURI] = true
+			relays = append(relays, ep.RelayURI)
 		}
 	}
 	netName := h.cfg.Mesh.NetworkName

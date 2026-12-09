@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/config"
@@ -394,32 +395,58 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		meshMap[m.NodeID] = m
 	}
 	type item struct {
-		NodeID        string                   `json:"node_id"`
-		Alias         string                   `json:"alias"`
-		NodeStatus    string                   `json:"node_status"`
-		ProtectedLock bool                     `json:"protected_lock"`
-		PublicIPv4    string                   `json:"public_ipv4"`
-		PublicIPv6    string                   `json:"public_ipv6,omitempty"`
-		Enabled       bool                     `json:"enabled"`
-		IPMode        string                   `json:"ip_mode"`
-		MeshIP        string                   `json:"mesh_ip"`
-		Role          string                   `json:"role"`
-		ListenPort    int                      `json:"listen_port"`
-		Status        string                   `json:"status"`
+		NodeID          string                           `json:"node_id"`
+		Alias           string                           `json:"alias"`
+		NodeStatus      string                           `json:"node_status"`
+		ProtectedLock   bool                             `json:"protected_lock"`
+		PublicIPv4      string                           `json:"public_ipv4"`
+		PublicIPv6      string                           `json:"public_ipv6,omitempty"`
+		CustomEndpoint  string                           `json:"custom_endpoint,omitempty"`
+		EntryHost       string                           `json:"entry_host,omitempty"`
+		EntryPort       int                              `json:"entry_port,omitempty"`
+		EntryEndpoint   string                           `json:"entry_endpoint,omitempty"`
+		RelayURI        string                           `json:"relay_uri,omitempty"`
+		EntrySource     string                           `json:"entry_source,omitempty"`
+		EntryReachable  *bool                            `json:"entry_reachable,omitempty"`
+		EntryDiffEgress bool                             `json:"entry_diff_egress"`
+		Enabled         bool                             `json:"enabled"`
+		IPMode          string                           `json:"ip_mode"`
+		MeshIP          string                           `json:"mesh_ip"`
+		Role            string                           `json:"role"`
+		ListenPort      int                              `json:"listen_port"`
+		Status          string                           `json:"status"`
 		SelfPeer        *protocol.MeshPeerInfo           `json:"self_peer,omitempty"`
 		Peers           []protocol.MeshPeerInfo          `json:"peers,omitempty"`
 		PortForwards    []protocol.MeshPortForwardRule   `json:"port_forwards,omitempty"`
 		ForwardStatuses []protocol.MeshPortForwardStatus `json:"forward_statuses,omitempty"`
-		PrivilegeTier string                   `json:"privilege_tier,omitempty"`
-		SysMetrics    *protocol.SysMetrics     `json:"sys_metrics,omitempty"`
-		LastErr       string                   `json:"last_err,omitempty"`
+		PrivilegeTier   string                           `json:"privilege_tier,omitempty"`
+		SysMetrics      *protocol.SysMetrics             `json:"sys_metrics,omitempty"`
+		LastErr         string                           `json:"last_err,omitempty"`
 	}
-	items := make([]item, 0)
+	var agentNodes []storage.NodeRecord
 	for _, n := range nodes {
-		if n.NodeType == "proxy" {
-			continue
+		if n.NodeType != "proxy" {
+			agentNodes = append(agentNodes, n)
 		}
+	}
+	resolvedEPs := make([]ResolvedMeshEndpoint, len(agentNodes))
+	var epWG sync.WaitGroup
+	for i, n := range agentNodes {
 		m := meshMap[n.ID]
+		epWG.Add(1)
+		go func(idx int, nr storage.NodeRecord, mr storage.MeshNodeRecord) {
+			defer epWG.Done()
+			// Probe enabled online nodes in parallel (cached 90s) so entry vs egress mismatch is detected automatically.
+			allowProbe := mr.Enabled && nr.Status == "online"
+			resolvedEPs[idx] = ResolveMeshNodeEndpoint(nr, mr, allowProbe)
+		}(i, n, m)
+	}
+	epWG.Wait()
+
+	items := make([]item, 0, len(agentNodes))
+	for i, n := range agentNodes {
+		m := meshMap[n.ID]
+		ep := resolvedEPs[i]
 		role := m.Role
 		if role == "" {
 			role = "peer"
@@ -442,7 +469,11 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item{
 			NodeID: n.ID, Alias: n.Alias, NodeStatus: n.Status, ProtectedLock: n.ProtectedLock,
-			PublicIPv4: n.PublicIPv4, PublicIPv6: n.PublicIPv6, Enabled: m.Enabled, IPMode: ipMode, MeshIP: m.MeshIP, Role: role,
+			PublicIPv4: n.PublicIPv4, PublicIPv6: n.PublicIPv6,
+			CustomEndpoint: m.CustomEndpoint, EntryHost: ep.EntryHost, EntryPort: ep.EntryPort,
+			EntryEndpoint: ep.EntryAddr, RelayURI: ep.RelayURI, EntrySource: ep.EntrySource,
+			EntryReachable: ep.EntryReachable, EntryDiffEgress: ep.EntryDiffEgress,
+			Enabled: m.Enabled, IPMode: ipMode, MeshIP: m.MeshIP, Role: role,
 			ListenPort: m.ListenPort, Status: st, SelfPeer: selfPeer, Peers: m.Peers,
 			PortForwards: m.PortForwards, ForwardStatuses: fwdStatuses,
 			PrivilegeTier: n.PrivilegeTier, SysMetrics: n.SysMetrics,
@@ -666,10 +697,11 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 
 	case "config":
 		var req struct {
-			IPMode     string `json:"ip_mode"`
-			MeshIP     string `json:"mesh_ip"`
-			ListenPort int    `json:"listen_port"`
-			Role       string `json:"role"`
+			IPMode         string  `json:"ip_mode"`
+			MeshIP         string  `json:"mesh_ip"`
+			ListenPort     int     `json:"listen_port"`
+			Role           string  `json:"role"`
+			CustomEndpoint *string `json:"custom_endpoint"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -687,6 +719,8 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 				ListenPort: s.cfg.Mesh.DefaultListenPort, PublicEndpoint: node.PublicIPv4,
 			}
 		}
+		prevRole := mn.Role
+		prevCustom := mn.CustomEndpoint
 		mode := strings.TrimSpace(req.IPMode)
 		if mode != "ipam" && mode != "dhcp" && mode != "manual" {
 			mode = mn.IPMode
@@ -715,13 +749,28 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 		if req.Role == "peer" || req.Role == "relay" {
 			mn.Role = req.Role
 		}
+		if req.CustomEndpoint != nil {
+			rawEP := strings.TrimSpace(*req.CustomEndpoint)
+			if rawEP == "" {
+				mn.CustomEndpoint = ""
+			} else {
+				_, _, norm, pErr := ParseMeshEndpoint(rawEP, mn.ListenPort)
+				if pErr != nil {
+					http.Error(w, pErr.Error(), http.StatusBadRequest)
+					return
+				}
+				mn.CustomEndpoint = norm
+			}
+		}
 		if err := s.store.UpsertMeshNode(*mn); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		InvalidateMeshEndpointProbe(nodeID)
+		InvalidateMeshEndpointProbe(nodeID + ":manual")
 		if mn.Enabled {
 			_ = s.hub.PushMeshNode(nodeID)
-			if mn.Role == "relay" {
+			if mn.Role == "relay" || prevRole == "relay" || mn.CustomEndpoint != prevCustom {
 				go s.hub.PushAllEnabledMeshNodes()
 			}
 		}
