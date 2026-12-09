@@ -339,6 +339,7 @@ type AccessGuard struct {
 	fwMemIPs    map[string]bool
 	fwMemCIDRs  []netip.Prefix
 	dynNodeIPs  map[string]bool
+	dynWLIPs    map[string]bool
 	failBuckets map[string]*failBucket
 	adminIPs    map[string]time.Time
 	lastHitLog  map[string]time.Time
@@ -360,6 +361,7 @@ func NewAccessGuard(store GuardStore) *AccessGuard {
 		ipBanMap:    make(map[string]*GuardBan),
 		devBanMap:   make(map[string]*GuardBan),
 		dynNodeIPs:  make(map[string]bool),
+		dynWLIPs:    make(map[string]bool),
 		fwMemIPs:    make(map[string]bool),
 		failBuckets: make(map[string]*failBucket),
 		adminIPs:    make(map[string]time.Time),
@@ -661,7 +663,7 @@ func (g *AccessGuard) IsWhitelisted(ip string) bool {
 	a = a.Unmap()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	if g.dynNodeIPs[a.String()] {
+	if g.dynNodeIPs[a.String()] || g.dynWLIPs[a.String()] {
 		return true
 	}
 	for _, pref := range g.wlPrefixes {
@@ -697,9 +699,12 @@ func (g *AccessGuard) ProtectedCIDRs() []string {
 	cutoff := now.Add(-24 * time.Hour)
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	out := make([]string, 0, len(g.whitelist)+len(g.adminIPs))
+	out := make([]string, 0, len(g.whitelist)+len(g.dynWLIPs)+len(g.adminIPs))
 	for _, w := range g.whitelist {
 		out = append(out, w.CIDR)
+	}
+	for ip := range g.dynWLIPs {
+		out = append(out, ip)
 	}
 	for ip, t := range g.adminIPs {
 		if t.After(cutoff) {
@@ -714,7 +719,7 @@ func (g *AccessGuard) CheckRequest(r *http.Request) (allowed bool, reason string
 	g.mu.RLock()
 	enabled := g.policy.Enabled
 	strictWL := g.policy.StrictWhitelist
-	hasWL := len(g.wlPrefixes) > 0
+	hasWL := len(g.wlPrefixes) > 0 || len(g.dynWLIPs) > 0
 	devEnabled := g.policy.DeviceBanEnabled
 	g.mu.RUnlock()
 	if !enabled {
@@ -1665,6 +1670,71 @@ func (g *AccessGuard) SetDynamicNodeIPs(ips []string) {
 	g.mu.Lock()
 	g.dynNodeIPs = next
 	g.mu.Unlock()
+}
+
+// SetDynamicWhitelistIPs sets the in-memory set of dynamically resolved DDNS and temporary 2FA-knock IPs
+// treated as whitelisted by Web Access Guard without polluting permanent static security_whitelist rows.
+func (g *AccessGuard) SetDynamicWhitelistIPs(ips []string) {
+	next := make(map[string]bool, len(ips))
+	for _, raw := range ips {
+		s := strings.TrimSpace(raw)
+		if idx := strings.IndexByte(s, '/'); idx >= 0 {
+			s = s[:idx]
+		}
+		if a, err := netip.ParseAddr(s); err == nil {
+			a = a.Unmap()
+			if !a.IsUnspecified() {
+				next[a.String()] = true
+			}
+		}
+	}
+	g.mu.Lock()
+	g.dynWLIPs = next
+	g.mu.Unlock()
+}
+
+// IsBanned reports whether the given client IP or device is currently blocked by any ban rule
+// (used by stealth 2FA knock to ensure banned attackers can never knock).
+func (g *AccessGuard) IsBanned(client ClientInfo) bool {
+	if g.IsWhitelisted(client.IP) {
+		return false
+	}
+	now := time.Now().UTC()
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if !g.policy.Enabled {
+		return false
+	}
+	if b, ok := g.ipBanMap[client.IP]; ok && (b.Permanent || b.ExpiresAt == nil || now.Before(*b.ExpiresAt)) {
+		return true
+	}
+	if a, err := netip.ParseAddr(client.IP); err == nil {
+		a = a.Unmap()
+		for _, cb := range g.cidrBans {
+			if cb.pref.Contains(a) && (cb.ban.Permanent || cb.ban.ExpiresAt == nil || now.Before(*cb.ban.ExpiresAt)) {
+				return true
+			}
+		}
+	}
+	if g.fwMemIPs[client.IP] {
+		return true
+	}
+	if len(g.fwMemCIDRs) > 0 {
+		if a, err := netip.ParseAddr(client.IP); err == nil {
+			a = a.Unmap()
+			for _, pref := range g.fwMemCIDRs {
+				if pref.Contains(a) {
+					return true
+				}
+			}
+		}
+	}
+	if g.policy.DeviceBanEnabled && client.DeviceID != "" {
+		if b, ok := g.devBanMap[client.DeviceID]; ok && (b.Permanent || b.ExpiresAt == nil || now.Before(*b.ExpiresAt)) {
+			return true
+		}
+	}
+	return false
 }
 
 // DynamicNodeIPCount returns the number of managed cluster node IPs currently auto-whitelisted.

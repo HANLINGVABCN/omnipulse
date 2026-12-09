@@ -675,10 +675,7 @@ func (h *Hub) buildFirewallAgentConfig(nodeID string, requireConfirm bool) *prot
 		}
 	}
 	wl, _ := h.store.ListFirewallWhitelist(nodeID)
-	var userWL []string
-	for _, w := range wl {
-		userWL = append(userWL, w.CIDR)
-	}
+	userWL := storage.ExpandWhitelistCIDRs(wl, time.Now().UTC())
 	userWL = append(userWL, h.cfg.Firewall.ProtectedCIDRs...)
 
 	bl, maxVer, _ := h.store.ListFirewallBlacklist(true)

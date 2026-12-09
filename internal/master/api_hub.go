@@ -41,6 +41,8 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/firewall/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallOverview)))
 	s.mux.HandleFunc("/api/firewall/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallNodeAction)))
 	s.mux.HandleFunc("/api/firewall/whitelist", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallWhitelist)))
+	s.mux.HandleFunc("/api/firewall/whitelist/refresh-ddns", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallWhitelistRefreshDDNS)))
+	s.mux.HandleFunc("/api/firewall/knock-config", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallKnockConfig)))
 	s.mux.HandleFunc("/api/firewall/blacklist", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBlacklist)))
 	s.mux.HandleFunc("/api/firewall/events", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallEvents)))
 	s.mux.HandleFunc("/api/firewall/events/batch", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallEventsBatch)))
@@ -1263,13 +1265,53 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "cidr required", http.StatusBadRequest)
 			return
 		}
-		if err := s.store.AddFirewallWhitelist(req.Scope, strings.TrimSpace(req.CIDR), req.Remark, req.IsProtected); err != nil {
+		rawVal := strings.TrimSpace(req.CIDR)
+		if domain, isDDNS := IsDDNSDomain(rawVal); isDDNS {
+			remark := strings.TrimSpace(req.Remark)
+			if remark == "" {
+				remark = "DDNS 动态域名白名单"
+			}
+			if err := s.store.AddFirewallWhitelistEx(req.Scope, domain, remark, req.IsProtected, "ddns", nil); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			// Immediately resolve the newly added DDNS domain so it takes effect right away
+			s.ResolveWhitelistDDNSNow(r.Context())
+			s.refreshGuardDynamicWhitelist()
+			s.hub.BroadcastMeshWhitelist()
+			wl, _ := s.store.ListFirewallWhitelist("")
+			var resolvedIPs []string
+			var lastErr string
+			for _, item := range wl {
+				if item.CIDR == domain && (item.Scope == req.Scope || (req.Scope == "" && item.Scope == "global")) {
+					resolvedIPs = item.ResolvedIPs
+					lastErr = item.LastError
+					break
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"entry_type":   "ddns",
+				"domain":       domain,
+				"resolved_ips": resolvedIPs,
+				"last_error":   lastErr,
+			})
+			return
+		}
+		norm, err := security.NormalizeIPOrCIDR(rawVal)
+		if err != nil {
+			http.Error(w, "请输入有效的 IP、CIDR 网段或 DDNS 域名（如 home.example.com）", http.StatusBadRequest)
+			return
+		}
+		if err := s.store.AddFirewallWhitelistEx(req.Scope, norm, req.Remark, req.IsProtected, "static", nil); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if (req.Scope == "" || req.Scope == "global") && s.guard != nil { s.guard.SyncWhitelistFromFirewall("add", strings.TrimSpace(req.CIDR), req.Remark) }
+		if (req.Scope == "" || req.Scope == "global") && s.guard != nil {
+			s.guard.SyncWhitelistFromFirewall("add", norm, req.Remark)
+		}
 		s.hub.BroadcastMeshWhitelist()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entry_type": "static", "cidr": norm})
 	case http.MethodDelete:
 		id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 		if id <= 0 {
@@ -1278,7 +1320,13 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 		}
 		rec, recErr := s.store.GetFirewallWhitelistByID(id)
 		_ = s.store.RemoveFirewallWhitelist(id)
-		if recErr == nil && (rec.Scope == "" || rec.Scope == "global") && s.guard != nil { s.guard.SyncWhitelistFromFirewall("remove", rec.CIDR, "") }
+		if recErr == nil && (rec.Scope == "" || rec.Scope == "global") && s.guard != nil {
+			if rec.EntryType == "" || rec.EntryType == "static" {
+				s.guard.SyncWhitelistFromFirewall("remove", rec.CIDR, "")
+			} else {
+				s.refreshGuardDynamicWhitelist()
+			}
+		}
 		s.hub.BroadcastMeshWhitelist()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:

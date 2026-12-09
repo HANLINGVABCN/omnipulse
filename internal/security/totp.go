@@ -57,11 +57,26 @@ func ComputeTOTPAt(secret string, at time.Time) (string, error) {
 
 // VerifyTOTP checks a 6-digit TOTP code with +/- 1 step (30s) clock skew tolerance.
 func VerifyTOTP(secret, code string, now time.Time) bool {
+	return verifyTOTPWithOffsets(secret, code, now, []int64{-30, 0, 30})
+}
+
+// VerifyTOTPPastAndCurrent checks a 6-digit TOTP code strictly against the previous (-30s)
+// and current (0s) 30-second windows (never accepting future windows).
+func VerifyTOTPPastAndCurrent(secret, code string, now time.Time) bool {
+	return verifyTOTPWithOffsets(secret, code, now, []int64{-30, 0})
+}
+
+func verifyTOTPWithOffsets(secret, code string, now time.Time, offsets []int64) bool {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 {
 		return false
 	}
-	for _, offset := range []int64{-30, 0, 30} {
+	for i := 0; i < 6; i++ {
+		if code[i] < '0' || code[i] > '9' {
+			return false
+		}
+	}
+	for _, offset := range offsets {
 		expected, err := ComputeTOTPAt(secret, now.Add(time.Duration(offset)*time.Second))
 		if err != nil {
 			return false

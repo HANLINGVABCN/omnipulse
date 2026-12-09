@@ -153,6 +153,11 @@ CREATE TABLE IF NOT EXISTS kv_settings (
 	_, _ = s.db.Exec(`ALTER TABLE drive_mounts ADD COLUMN webdav_auth_mode TEXT NOT NULL DEFAULT 'system'`)
 	_, _ = s.db.Exec(`ALTER TABLE drive_mounts ADD COLUMN webdav_username TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE drive_mounts ADD COLUMN webdav_password_hash TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE firewall_whitelist ADD COLUMN entry_type TEXT NOT NULL DEFAULT 'static'`)
+	_, _ = s.db.Exec(`ALTER TABLE firewall_whitelist ADD COLUMN resolved_ips TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE firewall_whitelist ADD COLUMN resolved_at DATETIME`)
+	_, _ = s.db.Exec(`ALTER TABLE firewall_whitelist ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`ALTER TABLE firewall_whitelist ADD COLUMN expires_at DATETIME`)
 	return s.initSecuritySchema()
 }
 
@@ -531,28 +536,158 @@ func (s *Store) ListFirewallPolicies() ([]FirewallPolicyRecord, error) {
 }
 
 type FirewallWhitelistRecord struct {
-	ID          int64     `json:"id"`
-	Scope       string    `json:"scope"`
-	CIDR        string    `json:"cidr"`
-	Remark      string    `json:"remark"`
-	IsProtected bool      `json:"is_protected"`
-	CreatedAt   time.Time `json:"created_at"`
+	ID          int64      `json:"id"`
+	Scope       string     `json:"scope"`
+	CIDR        string     `json:"cidr"`
+	Remark      string     `json:"remark"`
+	IsProtected bool       `json:"is_protected"`
+	EntryType   string     `json:"entry_type"`             // "static" | "ddns" | "knock"
+	ResolvedIPs []string   `json:"resolved_ips,omitempty"` // Concrete IPs resolved for DDNS entries
+	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
+	LastError   string     `json:"last_error,omitempty"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+func splitCSVStrings(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ExpandWhitelistCIDRs flattens static, knock, and DDNS-resolved whitelist records into concrete IP/CIDR strings,
+// automatically skipping expired entries and unresolved domain names.
+func ExpandWhitelistCIDRs(records []FirewallWhitelistRecord, now time.Time) []string {
+	seen := make(map[string]bool, len(records))
+	out := make([]string, 0, len(records))
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, w := range records {
+		if w.ExpiresAt != nil && !now.Before(*w.ExpiresAt) {
+			continue
+		}
+		if w.EntryType == "ddns" {
+			for _, ip := range w.ResolvedIPs {
+				add(ip)
+			}
+			continue
+		}
+		add(w.CIDR)
+	}
+	return out
 }
 
 func (s *Store) AddFirewallWhitelist(scope, cidr, remark string, isProtected bool) error {
+	return s.AddFirewallWhitelistEx(scope, cidr, remark, isProtected, "static", nil)
+}
+
+func (s *Store) AddFirewallWhitelistEx(scope, cidr, remark string, isProtected bool, entryType string, expiresAt *time.Time) error {
 	if scope == "" {
 		scope = "global"
+	}
+	if entryType == "" {
+		entryType = "static"
 	}
 	p := 0
 	if isProtected {
 		p = 1
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO firewall_whitelist (scope, cidr, remark, is_protected)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT(scope, cidr) DO UPDATE SET remark=excluded.remark, is_protected=excluded.is_protected`,
-		scope, cidr, remark, p)
+		INSERT INTO firewall_whitelist (scope, cidr, remark, is_protected, entry_type, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(scope, cidr) DO UPDATE SET
+			remark=excluded.remark,
+			is_protected=excluded.is_protected,
+			entry_type=excluded.entry_type,
+			expires_at=excluded.expires_at`,
+		scope, cidr, remark, p, entryType, expiresAt)
 	return err
+}
+
+func (s *Store) UpdateFirewallWhitelistDDNS(id int64, resolvedIPs []string, resolvedAt *time.Time, lastErr string) error {
+	joined := strings.Join(resolvedIPs, ",")
+	_, err := s.db.Exec(`
+		UPDATE firewall_whitelist
+		SET resolved_ips=?, resolved_at=?, last_error=?
+		WHERE id=?`,
+		joined, resolvedAt, strings.TrimSpace(lastErr), id)
+	return err
+}
+
+func (s *Store) PurgeExpiredFirewallWhitelist(now time.Time) ([]string, error) {
+	rows, err := s.db.Query(`SELECT id, cidr FROM firewall_whitelist WHERE expires_at IS NOT NULL AND expires_at <= ?`, now.UTC())
+	if err != nil {
+		return nil, err
+	}
+	type pair struct {
+		id   int64
+		cidr string
+	}
+	var expired []pair
+	for rows.Next() {
+		var it pair
+		if err := rows.Scan(&it.id, &it.cidr); err == nil {
+			expired = append(expired, it)
+		}
+	}
+	_ = rows.Close()
+	if len(expired) == 0 {
+		return nil, nil
+	}
+	removed := make([]string, 0, len(expired))
+	for _, it := range expired {
+		if _, err := s.db.Exec(`DELETE FROM firewall_whitelist WHERE id=?`, it.id); err == nil {
+			removed = append(removed, it.cidr)
+		}
+	}
+	return removed, nil
+}
+
+func (s *Store) PruneKnockWhitelist(keepMax int) ([]string, error) {
+	if keepMax < 1 {
+		keepMax = 1
+	}
+	rows, err := s.db.Query(`SELECT id, cidr FROM firewall_whitelist WHERE entry_type='knock' ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	type pair struct {
+		id   int64
+		cidr string
+	}
+	var list []pair
+	for rows.Next() {
+		var it pair
+		if err := rows.Scan(&it.id, &it.cidr); err == nil {
+			list = append(list, it)
+		}
+	}
+	_ = rows.Close()
+	if len(list) <= keepMax {
+		return nil, nil
+	}
+	var removed []string
+	for _, it := range list[keepMax:] {
+		if _, err := s.db.Exec(`DELETE FROM firewall_whitelist WHERE id=?`, it.id); err == nil {
+			removed = append(removed, it.cidr)
+		}
+	}
+	return removed, nil
 }
 
 func (s *Store) RemoveFirewallWhitelist(id int64) error {
@@ -563,10 +698,11 @@ func (s *Store) RemoveFirewallWhitelist(id int64) error {
 func (s *Store) ListFirewallWhitelist(scope string) ([]FirewallWhitelistRecord, error) {
 	var rows *sql.Rows
 	var err error
+	const cols = `id, scope, cidr, remark, is_protected, COALESCE(entry_type,'static'), COALESCE(resolved_ips,''), resolved_at, COALESCE(last_error,''), expires_at, created_at`
 	if scope == "" {
-		rows, err = s.db.Query(`SELECT id, scope, cidr, remark, is_protected, created_at FROM firewall_whitelist ORDER BY id DESC`)
+		rows, err = s.db.Query(`SELECT ` + cols + ` FROM firewall_whitelist ORDER BY id DESC`)
 	} else {
-		rows, err = s.db.Query(`SELECT id, scope, cidr, remark, is_protected, created_at FROM firewall_whitelist WHERE scope='global' OR scope=? ORDER BY id DESC`, scope)
+		rows, err = s.db.Query(`SELECT `+cols+` FROM firewall_whitelist WHERE scope='global' OR scope=? ORDER BY id DESC`, scope)
 	}
 	if err != nil {
 		return nil, err
@@ -576,10 +712,24 @@ func (s *Store) ListFirewallWhitelist(scope string) ([]FirewallWhitelistRecord, 
 	for rows.Next() {
 		var r FirewallWhitelistRecord
 		var p int
-		if err := rows.Scan(&r.ID, &r.Scope, &r.CIDR, &r.Remark, &p, &r.CreatedAt); err != nil {
+		var resCSV string
+		var resAt, expAt sql.NullTime
+		if err := rows.Scan(&r.ID, &r.Scope, &r.CIDR, &r.Remark, &p, &r.EntryType, &resCSV, &resAt, &r.LastError, &expAt, &r.CreatedAt); err != nil {
 			return nil, err
 		}
 		r.IsProtected = p != 0
+		if r.EntryType == "" {
+			r.EntryType = "static"
+		}
+		r.ResolvedIPs = splitCSVStrings(resCSV)
+		if resAt.Valid {
+			t := resAt.Time
+			r.ResolvedAt = &t
+		}
+		if expAt.Valid {
+			t := expAt.Time
+			r.ExpiresAt = &t
+		}
 		out = append(out, r)
 	}
 	return out, nil
@@ -1232,9 +1382,23 @@ func (s *Store) GetKV(key string) (string, bool, error) {
 func (s *Store) GetFirewallWhitelistByID(id int64) (FirewallWhitelistRecord, error) {
 	var r FirewallWhitelistRecord
 	var p int
-	err := s.db.QueryRow(`SELECT id, scope, cidr, remark, is_protected, created_at FROM firewall_whitelist WHERE id=?`, id).
-		Scan(&r.ID, &r.Scope, &r.CIDR, &r.Remark, &p, &r.CreatedAt)
+	var resCSV string
+	var resAt, expAt sql.NullTime
+	err := s.db.QueryRow(`SELECT id, scope, cidr, remark, is_protected, COALESCE(entry_type,'static'), COALESCE(resolved_ips,''), resolved_at, COALESCE(last_error,''), expires_at, created_at FROM firewall_whitelist WHERE id=?`, id).
+		Scan(&r.ID, &r.Scope, &r.CIDR, &r.Remark, &p, &r.EntryType, &resCSV, &resAt, &r.LastError, &expAt, &r.CreatedAt)
 	r.IsProtected = p != 0
+	if r.EntryType == "" {
+		r.EntryType = "static"
+	}
+	r.ResolvedIPs = splitCSVStrings(resCSV)
+	if resAt.Valid {
+		t := resAt.Time
+		r.ResolvedAt = &t
+	}
+	if expAt.Valid {
+		t := expAt.Time
+		r.ExpiresAt = &t
+	}
 	return r, err
 }
 

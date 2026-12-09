@@ -118,6 +118,12 @@ type Server struct {
 
 	transferMu   sync.Mutex
 	transferJobs map[string]*driveTransferJob
+
+	knockMu            sync.Mutex
+	knockUsedCodes     map[string]time.Time
+	knockGlobalFails   []time.Time
+	knockCooldownUntil time.Time
+	ddnsLookupIP       func(ctx context.Context, host string) ([]net.IP, error)
 }
 
 func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logger) *Server {
@@ -575,6 +581,9 @@ func (s *Server) Handler() http.Handler {
 
 		// Global Access Guard: IP/CIDR & Device blacklist + Strict Whitelist + bad-UA, scanner/trap, CC flood, and 404 enum defense
 		if s.guard != nil && r.URL.Path != "/ws/agent" && r.URL.Path != "/healthz" {
+			if s.tryHandleStealthKnock(w, r) {
+				return
+			}
 			allowed, _, client := s.guard.CheckRequest(r)
 			if !allowed {
 				s.rejectBlockedRequest(w, r)
@@ -1903,6 +1912,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	go s.hub.RunLivenessLoop(ctx)
 	go s.RunDailyReportScheduler(ctx)
 	go s.RunSiteCertAutoRenewLoop(ctx)
+	go s.RunDynamicWhitelistLoop(ctx)
 
 	s.rtMu.Lock()
 	s.restartTelegramLocked()
@@ -2054,11 +2064,12 @@ func (s *Server) initialSyncSecurityAndFirewall() {
 	s.refreshGuardDynamicNodeIPs()
 	if fwWL, err := s.store.ListFirewallWhitelist(""); err == nil {
 		for _, w := range fwWL {
-			if w.Scope == "global" || w.Scope == "" {
+			if (w.Scope == "global" || w.Scope == "") && (w.EntryType == "" || w.EntryType == "static") {
 				s.guard.SyncWhitelistFromFirewallNoReload("add", w.CIDR, w.Remark)
 			}
 		}
 	}
+	s.refreshGuardDynamicWhitelist()
 	if secWL, err := s.store.ListGuardWhitelist(); err == nil {
 		for _, w := range secWL { _ = s.store.AddFirewallWhitelist("global", w.CIDR, w.Remark, true) }
 	}
