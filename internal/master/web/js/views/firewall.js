@@ -468,26 +468,38 @@ async function renderGlobalWhitelistPage(container) {
       }
     };
   }
+  const knockEnabledEl = document.getElementById('knockEnabled');
+  const persistKnockCfg = async (fromToggle = false) => {
+    const enabled = !!knockEnabledEl?.checked;
+    const path_slug = (slugInput ? slugInput.value.trim() : '') || 'knock';
+    const ttl_hours = ttlPreset && ttlPreset.value === 'custom'
+      ? Math.max(0, Number(ttlCustom?.value || 0))
+      : Number(ttlPreset?.value ?? 24);
+    const max_keep_ips = Math.max(1, Math.min(10, Number(document.getElementById('knockMaxKeep')?.value || 1)));
+    try {
+      await api('/api/firewall/knock-config', {
+        method: 'POST',
+        json: { enabled, path_slug, ttl_hours, max_keep_ips },
+      });
+      if (fromToggle) {
+        toast(enabled ? '2FA 隐身敲门已启用并保存' : '2FA 隐身敲门已关闭', enabled ? 'ok' : 'info');
+      } else if (!enabled) {
+        toast('敲门参数已保存（当前仍为未启用，请打开右上角开关生效）', 'warn');
+      } else {
+        toast('2FA 隐身敲门设置已保存', 'ok');
+      }
+      renderFirewallView(container);
+    } catch (err) {
+      if (fromToggle && knockEnabledEl) knockEnabledEl.checked = !enabled;
+      toast(err.message, 'err');
+    }
+  };
+  if (knockEnabledEl) {
+    knockEnabledEl.onchange = () => persistKnockCfg(true);
+  }
   const saveKnockBtn = document.getElementById('btnSaveKnockCfg');
   if (saveKnockBtn) {
-    saveKnockBtn.onclick = async () => {
-      const enabled = !!document.getElementById('knockEnabled')?.checked;
-      const path_slug = (slugInput ? slugInput.value.trim() : '') || 'knock';
-      const ttl_hours = ttlPreset && ttlPreset.value === 'custom'
-        ? Math.max(0, Number(ttlCustom?.value || 0))
-        : Number(ttlPreset?.value ?? 24);
-      const max_keep_ips = Math.max(1, Math.min(10, Number(document.getElementById('knockMaxKeep')?.value || 1)));
-      try {
-        await api('/api/firewall/knock-config', {
-          method: 'POST',
-          json: { enabled, path_slug, ttl_hours, max_keep_ips },
-        });
-        toast('2FA 隐身敲门设置已保存', 'ok');
-        renderFirewallView(container);
-      } catch (err) {
-        toast(err.message, 'err');
-      }
-    };
+    saveKnockBtn.onclick = () => persistKnockCfg(false);
   }
   const refreshDDNSBtn = document.getElementById('btnRefreshDDNS');
   if (refreshDDNSBtn) {

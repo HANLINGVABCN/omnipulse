@@ -433,6 +433,26 @@ func isSixDigits(s string) bool {
 	return true
 }
 
+// isLinkPreviewBot identifies chat/social link preview crawlers (e.g. TelegramBot, Slackbot)
+// so pasting a knock link in a chat app never lets the preview bot steal the one-time 2FA code
+// or whitelist the chat provider's server IP.
+func isLinkPreviewBot(ua string) bool {
+	low := strings.ToLower(strings.TrimSpace(ua))
+	if low == "" {
+		return false
+	}
+	for _, sig := range []string{
+		"telegrambot", "twitterbot", "slackbot", "discordbot",
+		"whatsapp", "facebookexternalhit", "facebot", "linkedinbot",
+		"bingpreview", "skypeuripreview", "kakaotalk-scrap", "line-poker", "viber",
+	} {
+		if strings.Contains(low, sig) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) recordKnockGlobalFailLocked(now time.Time) {
 	cutoff := now.Add(-knockGlobalFailWindow)
 	kept := s.knockGlobalFails[:0]
@@ -502,6 +522,10 @@ func (s *Server) tryHandleStealthKnock(w http.ResponseWriter, r *http.Request) b
 	if client.IP == "" {
 		return false
 	}
+	// Never let link-preview crawlers (e.g. TelegramBot) consume one-time 2FA codes or whitelist their own IPs
+	if isLinkPreviewBot(client.UserAgent) {
+		return false
+	}
 	// Blacklisted IPs/devices can NEVER knock
 	if s.guard.IsBanned(client) {
 		return false
@@ -552,15 +576,22 @@ func (s *Server) tryHandleStealthKnock(w http.ResponseWriter, r *http.Request) b
 		exp = &t
 	}
 	remark := fmt.Sprintf("2FA 隐身敲门（%s）", formatKnockTTLText(cfg.TTLHours))
-	if err := s.store.AddFirewallWhitelistEx("global", client.IP, remark, true, "knock", exp); err != nil {
+	preservedStatic, err := s.store.UpsertKnockWhitelist(client.IP, remark, exp)
+	if err != nil {
 		return false
 	}
-	_, _ = s.store.PruneKnockWhitelist(cfg.MaxKeepIPs)
-	s.refreshGuardDynamicWhitelist()
-	if s.hub != nil {
-		s.hub.BroadcastMeshWhitelist()
+	if !preservedStatic {
+		_, _ = s.store.PruneKnockWhitelist(cfg.MaxKeepIPs)
+		s.refreshGuardDynamicWhitelist()
+		if s.hub != nil {
+			s.hub.BroadcastMeshWhitelist()
+		}
 	}
 
+	detail := fmt.Sprintf("2FA 隐身敲门加白成功（%s）", formatKnockTTLText(cfg.TTLHours))
+	if preservedStatic {
+		detail = "2FA 隐身敲门校验通过（当前 IP 已在永久静态白名单中，已保持永久有效未覆盖）"
+	}
 	s.guard.RecordEvent(security.GuardEvent{
 		IP:          client.IP,
 		DeviceID:    client.DeviceID,
@@ -571,22 +602,30 @@ func (s *Server) tryHandleStealthKnock(w http.ResponseWriter, r *http.Request) b
 		Category:    "2fa",
 		Severity:    "info",
 		Action:      "allowed",
-		Detail:      fmt.Sprintf("2FA 隐身敲门加白成功（%s）", formatKnockTTLText(cfg.TTLHours)),
+		Detail:      detail,
 		CreatedAt:   now,
 	})
 
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	if strings.Contains(r.Header.Get("Accept"), "application/json") {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"ip":         client.IP,
-			"ttl_hours":  cfg.TTLHours,
-			"expires_at": exp,
-		})
+		resp := map[string]any{
+			"ok":               true,
+			"ip":               client.IP,
+			"preserved_static": preservedStatic,
+		}
+		if !preservedStatic {
+			resp["ttl_hours"] = cfg.TTLHours
+			resp["expires_at"] = exp
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return true
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = fmt.Fprintf(w, "OK · 已将 %s 加入全集群白名单（%s），全网防火墙已同步放行。\n", client.IP, formatKnockTTLText(cfg.TTLHours))
+	if preservedStatic {
+		_, _ = fmt.Fprintf(w, "OK · 当前 IP %s 已在永久静态白名单中（已保留永久有效，未被覆盖为临时记录）。\n", client.IP)
+	} else {
+		_, _ = fmt.Fprintf(w, "OK · 已将 %s 加入全集群白名单（%s），全网防火墙已同步放行。\n", client.IP, formatKnockTTLText(cfg.TTLHours))
+	}
 	return true
 }

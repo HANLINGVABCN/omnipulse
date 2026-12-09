@@ -183,6 +183,16 @@ func TestStealth2FAKnockZeroOracleAndTTL(t *testing.T) {
 		t.Fatalf("banned IP must never be allowed to knock")
 	}
 
+	// 4b. Link-preview bot (e.g. TelegramBot) with VALID code MUST be ignored without consuming the one-time code
+	tgReq := httptest.NewRequest(http.MethodGet, "/api/mygate/"+curCode, nil)
+	tgReq.RemoteAddr = "149.154.161.205:4000"
+	tgReq.Header.Set("User-Agent", "TelegramBot (like TwitterBot)")
+	tgRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(tgRec, tgReq)
+	if tgRec.Code == http.StatusOK || srv.guard.IsWhitelisted("149.154.161.205") {
+		t.Fatalf("TelegramBot preview must never succeed or whitelist its IP: code=%d", tgRec.Code)
+	}
+
 	// 5. Valid current (0s) code from non-whitelisted residential IP -> 200 OK & immediately whitelisted!
 	okReq := httptest.NewRequest(http.MethodGet, "/api/mygate/"+curCode, nil)
 	okReq.RemoteAddr = "203.0.113.50:4000"
@@ -231,5 +241,33 @@ func TestStealth2FAKnockZeroOracleAndTTL(t *testing.T) {
 	}
 	if srv.guard.IsWhitelisted("203.0.113.88") {
 		t.Fatalf("expired knock IP must not remain whitelisted")
+	}
+
+	// 9. Knocking from an already permanent static whitelisted IP MUST preserve static entry (no overwrite/expiry)
+	if err := srv.store.AddFirewallWhitelist("global", "198.51.100.10", "permanent office", true); err != nil {
+		t.Fatalf("add static whitelist: %v", err)
+	}
+	srv.knockMu.Lock()
+	srv.knockUsedCodes = make(map[string]time.Time)
+	srv.knockMu.Unlock()
+	stReq := httptest.NewRequest(http.MethodGet, "/api/mygate/"+curCode, nil)
+	stReq.RemoteAddr = "198.51.100.10:4000"
+	stRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(stRec, stReq)
+	if stRec.Code != http.StatusOK || !strings.Contains(stRec.Body.String(), "永久静态白名单") {
+		t.Fatalf("expected 200 preserving static whitelist, got code=%d body=%s", stRec.Code, stRec.Body.String())
+	}
+	wl, _ := srv.store.ListFirewallWhitelist("global")
+	foundStatic := false
+	for _, w := range wl {
+		if w.CIDR == "198.51.100.10" {
+			foundStatic = true
+			if w.EntryType != "static" || w.ExpiresAt != nil || w.Remark != "permanent office" {
+				t.Fatalf("static whitelist entry was overwritten by knock: %+v", w)
+			}
+		}
+	}
+	if !foundStatic {
+		t.Fatalf("static whitelist entry 198.51.100.10 disappeared after knock")
 	}
 }

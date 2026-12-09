@@ -619,6 +619,27 @@ func (s *Store) AddFirewallWhitelistEx(scope, cidr, remark string, isProtected b
 	return err
 }
 
+// UpsertKnockWhitelist inserts or renews a temporary 2FA knock whitelist entry without
+// ever downgrading an existing permanent non-knock global whitelist entry for the same IP.
+func (s *Store) UpsertKnockWhitelist(ip, remark string, expiresAt *time.Time) (preservedStatic bool, err error) {
+	cleanIP := strings.TrimSpace(ip)
+	if cleanIP == "" {
+		return false, fmt.Errorf("empty ip")
+	}
+	var existingType string
+	qErr := s.db.QueryRow(
+		`SELECT COALESCE(entry_type, 'static') FROM firewall_whitelist WHERE scope='global' AND cidr=? LIMIT 1`,
+		cleanIP,
+	).Scan(&existingType)
+	if qErr == nil && existingType != "knock" {
+		return true, nil
+	}
+	if qErr != nil && qErr != sql.ErrNoRows {
+		return false, qErr
+	}
+	return false, s.AddFirewallWhitelistEx("global", cleanIP, remark, true, "knock", expiresAt)
+}
+
 func (s *Store) UpdateFirewallWhitelistDDNS(id int64, resolvedIPs []string, resolvedAt *time.Time, lastErr string) error {
 	joined := strings.Join(resolvedIPs, ",")
 	_, err := s.db.Exec(`
