@@ -246,6 +246,28 @@
     } else if (e.data.type === 'omnipulse-shelf-hover-suppress') {
       shelfPointerActive = !!e.data.suppressed;
       document.documentElement.classList.toggle('op-shelf-suppress-hover', shelfPointerActive || activeIframeDrag);
+    } else if (e.data.type === 'omnipulse-shelf-collect-selected') {
+      const items = collectSelectedItems();
+      try {
+        window.parent.postMessage({
+          type: 'omnipulse-shelf-collected',
+          mountId: MOUNT_ID,
+          mountName: MOUNT_NAME,
+          items,
+        }, window.location.origin);
+      } catch {}
+    } else if (e.data.type === 'omnipulse-shelf-query-current-dir') {
+      const fm = window.__OP_FM;
+      const curPath = (fm && typeof fm.getCurPath === 'function') ? (fm.getCurPath() || '/') : '/';
+      try {
+        window.parent.postMessage({
+          type: 'omnipulse-shelf-current-dir',
+          reqId: e.data.reqId || '',
+          mountId: MOUNT_ID,
+          mountName: MOUNT_NAME,
+          destDir: curPath,
+        }, window.location.origin);
+      } catch {}
     }
   });
 
@@ -333,12 +355,54 @@
   }
 
   let suppressNextClickUntil = 0;
+  let suppressNextCtxUntil = 0;
   document.addEventListener('click', (e) => {
     if (Date.now() < suppressNextClickUntil) {
       e.preventDefault();
       e.stopPropagation();
     }
   }, true);
+  document.addEventListener('contextmenu', (e) => {
+    if (activeIframeDrag || Date.now() < suppressNextCtxUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  function mapPathsToShelfItems(selPaths) {
+    const fm = window.__OP_FM;
+    const allFiles = (fm && typeof fm.getFiles === 'function') ? (fm.getFiles() || []) : [];
+    return (selPaths || []).map((p) => {
+      const meta = allFiles.find((f) => f && f.path === p);
+      const name = (meta && meta.name) || p.split('/').filter(Boolean).pop() || p;
+      return {
+        mount_id: MOUNT_ID,
+        mount_name: MOUNT_NAME,
+        kind: DRIVE_KIND,
+        path: p,
+        name,
+        is_dir: !!(meta && meta.isDir),
+        size: (meta && meta.size) || 0,
+      };
+    }).filter((it) => it.path && it.path !== '/');
+  }
+
+  function collectSelectedItems() {
+    if (!MOUNT_ID) return [];
+    const fm = window.__OP_FM;
+    const selPaths = (fm && typeof fm.getSelected === 'function') ? fm.getSelected() : [];
+    return mapPathsToShelfItems(selPaths);
+  }
+
+  function buildItemsForPressedPath(pressedPath) {
+    const fm = window.__OP_FM;
+    let selPaths = (fm && typeof fm.getSelected === 'function') ? fm.getSelected() : [];
+    if (!selPaths.includes(pressedPath)) {
+      if (fm && typeof fm.selectOnly === 'function') fm.selectOnly(pressedPath);
+      selPaths = [pressedPath];
+    }
+    return mapPathsToShelfItems(selPaths);
+  }
 
   document.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || !MOUNT_ID) return;
@@ -355,26 +419,7 @@
       if (!dragging) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 7) return;
         dragging = true;
-        const fm = window.__OP_FM;
-        const allFiles = (fm && typeof fm.getFiles === 'function') ? (fm.getFiles() || []) : [];
-        let selPaths = (fm && typeof fm.getSelected === 'function') ? fm.getSelected() : [];
-        if (!selPaths.includes(pressedPath)) {
-          if (fm && typeof fm.selectOnly === 'function') fm.selectOnly(pressedPath);
-          selPaths = [pressedPath];
-        }
-        const items = selPaths.map((p) => {
-          const meta = allFiles.find((f) => f && f.path === p);
-          const name = (meta && meta.name) || p.split('/').filter(Boolean).pop() || p;
-          return {
-            mount_id: MOUNT_ID,
-            mount_name: MOUNT_NAME,
-            kind: DRIVE_KIND,
-            path: p,
-            name,
-            is_dir: !!(meta && meta.isDir),
-            size: (meta && meta.size) || 0,
-          };
-        }).filter((it) => it.path && it.path !== '/');
+        const items = buildItemsForPressedPath(pressedPath);
         if (!items.length) {
           cleanup();
           return;
@@ -442,6 +487,126 @@
     window.addEventListener('blur', onCancel);
     window.addEventListener('keydown', onKey, true);
   });
+
+  // Mobile touch long-press (300ms) drag from file list into floating shelf
+  // Quick vertical swipes continue scrolling the list natively without interruption.
+  document.addEventListener('touchstart', (e) => {
+    if (!MOUNT_ID || e.touches.length !== 1) return;
+    if (e.target.closest('button, input, textarea, select, a, .ctx-menu, .modal')) return;
+    const itemEl = e.target.closest('#fileList .file-item');
+    if (!itemEl || !itemEl.dataset.path) return;
+
+    const pressedPath = itemEl.dataset.path;
+    const t0 = e.touches[0];
+    const startX = t0.clientX;
+    const startY = t0.clientY;
+    let lastX = startX;
+    let lastY = startY;
+    let dragging = false;
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      window.removeEventListener('touchmove', onTouchMove, true);
+      window.removeEventListener('touchend', onTouchEnd, true);
+      window.removeEventListener('touchcancel', onTouchCancel, true);
+      document.body.style.userSelect = '';
+      activeIframeDrag = false;
+    };
+
+    const startTouchDrag = () => {
+      timer = null;
+      const items = buildItemsForPressedPath(pressedPath);
+      if (!items.length) {
+        cleanup();
+        return;
+      }
+      dragging = true;
+      activeIframeDrag = true;
+      suppressNextClickUntil = Date.now() + 700;
+      suppressNextCtxUntil = Date.now() + 900;
+      document.body.style.userSelect = 'none';
+      document.documentElement.classList.add('op-shelf-suppress-hover');
+      try {
+        if (navigator.vibrate) navigator.vibrate(24);
+      } catch {}
+      try {
+        window.parent.postMessage({
+          type: 'omnipulse-shelf-drag-start',
+          items,
+          clientX: lastX,
+          clientY: lastY,
+          isTouch: true,
+        }, window.location.origin);
+      } catch {}
+    };
+
+    timer = setTimeout(startTouchDrag, 300);
+
+    const onTouchMove = (ev) => {
+      if (!ev.touches || ev.touches.length !== 1) {
+        onTouchCancel();
+        return;
+      }
+      const t = ev.touches[0];
+      lastX = t.clientX;
+      lastY = t.clientY;
+      if (!dragging) {
+        if (Math.hypot(lastX - startX, lastY - startY) > 10) {
+          // User is scrolling the list — abort long-press immediately
+          cleanup();
+        }
+        return;
+      }
+      ev.preventDefault();
+      try {
+        window.parent.postMessage({
+          type: 'omnipulse-shelf-drag-move',
+          clientX: lastX,
+          clientY: lastY,
+          isTouch: true,
+        }, window.location.origin);
+      } catch {}
+    };
+
+    const onTouchEnd = (ev) => {
+      const wasDragging = dragging;
+      const ct = (ev.changedTouches && ev.changedTouches[0]) || null;
+      if (ct) {
+        lastX = ct.clientX;
+        lastY = ct.clientY;
+      }
+      cleanup();
+      if (!wasDragging) return;
+      ev.preventDefault();
+      suppressNextClickUntil = Date.now() + 450;
+      suppressNextCtxUntil = Date.now() + 500;
+      try {
+        window.parent.postMessage({
+          type: 'omnipulse-shelf-drag-end',
+          clientX: lastX,
+          clientY: lastY,
+          isTouch: true,
+        }, window.location.origin);
+      } catch {}
+    };
+
+    const onTouchCancel = () => {
+      const wasDragging = dragging;
+      cleanup();
+      if (!wasDragging) return;
+      try {
+        window.parent.postMessage({ type: 'omnipulse-shelf-drag-cancel' }, window.location.origin);
+      } catch {}
+    };
+
+    window.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    window.addEventListener('touchend', onTouchEnd, { capture: true, passive: false });
+    window.addEventListener('touchcancel', onTouchCancel, true);
+  }, { passive: true });
 
   window.addEventListener('DOMContentLoaded', () => {
     wireHeaderControls();

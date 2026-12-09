@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/security"
@@ -105,6 +107,72 @@ type CloudEntry struct {
 type CloudQuota struct {
 	Used  uint64 `json:"used"`
 	Total uint64 `json:"total"`
+}
+
+// CloudDownloadResult represents a streamed download response with optional HTTP Range metadata.
+type CloudDownloadResult struct {
+	Body         io.ReadCloser
+	ContentType  string
+	Size         int64  // Content-Length of this response, or -1 if unknown
+	StatusCode   int    // 200 OK, 206 Partial Content, or 416 Range Not Satisfiable
+	ContentRange string // e.g. "bytes 0-1048575/12345678"
+	AcceptRanges string // e.g. "bytes"
+	ETag         string
+	LastModified string
+}
+
+// RangeCloudProvider is optionally implemented by CloudProviders supporting RFC 7233 HTTP Range downloads.
+type RangeCloudProvider interface {
+	DownloadRange(ctx context.Context, relPath string, rangeHeader string) (*CloudDownloadResult, error)
+}
+
+// DownloadCloud downloads a file from a CloudProvider, transparently forwarding HTTP Range headers when supported.
+func DownloadCloud(ctx context.Context, p CloudProvider, relPath string, rangeHeader string) (*CloudDownloadResult, error) {
+	if rp, ok := p.(RangeCloudProvider); ok {
+		return rp.DownloadRange(ctx, relPath, strings.TrimSpace(rangeHeader))
+	}
+	rc, ct, sz, err := p.Download(ctx, relPath)
+	if err != nil {
+		return nil, err
+	}
+	return &CloudDownloadResult{
+		Body:         rc,
+		ContentType:  ct,
+		Size:         sz,
+		StatusCode:   http.StatusOK,
+		AcceptRanges: "none",
+	}, nil
+}
+
+func cloudDownloadResultFromResp(resp *http.Response, providerName string) (*CloudDownloadResult, error) {
+	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = resp.Body.Close()
+		return &CloudDownloadResult{
+			Body:         io.NopCloser(bytes.NewReader(nil)),
+			StatusCode:   http.StatusRequestedRangeNotSatisfiable,
+			ContentRange: resp.Header.Get("Content-Range"),
+			AcceptRanges: "bytes",
+		}, nil
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%s download failed (%d): %s", providerName, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	acceptRanges := resp.Header.Get("Accept-Ranges")
+	if acceptRanges == "" {
+		acceptRanges = "bytes"
+	}
+	return &CloudDownloadResult{
+		Body:         resp.Body,
+		ContentType:  resp.Header.Get("Content-Type"),
+		Size:         resp.ContentLength,
+		StatusCode:   resp.StatusCode,
+		ContentRange: resp.Header.Get("Content-Range"),
+		AcceptRanges: acceptRanges,
+		ETag:         resp.Header.Get("ETag"),
+		LastModified: resp.Header.Get("Last-Modified"),
+	}, nil
 }
 
 type CloudProvider interface {
@@ -309,16 +377,23 @@ func (p *externalWebDAVProvider) List(ctx context.Context, relPath string) ([]Cl
 }
 
 func (p *externalWebDAVProvider) Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error) {
-	resp, err := p.do(ctx, http.MethodGet, p.targetURL(relPath, false), nil, nil)
+	res, err := p.DownloadRange(ctx, relPath, "")
 	if err != nil {
 		return nil, "", 0, err
 	}
-	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		_ = resp.Body.Close()
-		return nil, "", 0, fmt.Errorf("WebDAV GET failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	return res.Body, res.ContentType, res.Size, nil
+}
+
+func (p *externalWebDAVProvider) DownloadRange(ctx context.Context, relPath string, rangeHeader string) (*CloudDownloadResult, error) {
+	var hdr map[string]string
+	if rangeHeader != "" {
+		hdr = map[string]string{"Range": rangeHeader}
 	}
-	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
+	resp, err := p.do(ctx, http.MethodGet, p.targetURL(relPath, false), hdr, nil)
+	if err != nil {
+		return nil, err
+	}
+	return cloudDownloadResultFromResp(resp, "WebDAV")
 }
 
 func (p *externalWebDAVProvider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
@@ -550,26 +625,32 @@ func (g *googleDriveProvider) List(ctx context.Context, relPath string) ([]Cloud
 }
 
 func (g *googleDriveProvider) Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error) {
-	tok, err := g.token(ctx)
+	res, err := g.DownloadRange(ctx, relPath, "")
 	if err != nil {
 		return nil, "", 0, err
+	}
+	return res.Body, res.ContentType, res.Size, nil
+}
+
+func (g *googleDriveProvider) DownloadRange(ctx context.Context, relPath string, rangeHeader string) (*CloudDownloadResult, error) {
+	tok, err := g.token(ctx)
+	if err != nil {
+		return nil, err
 	}
 	id, _, err := g.resolveItem(ctx, tok, relPath)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, err
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(id)+"?alt=media", nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
 	resp, err := g.streamClient.Do(req)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, err
 	}
-	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		_ = resp.Body.Close()
-		return nil, "", 0, fmt.Errorf("Google Drive download failed (%d): %s", resp.StatusCode, string(raw))
-	}
-	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
+	return cloudDownloadResultFromResp(resp, "Google Drive")
 }
 
 const (
@@ -911,8 +992,9 @@ func (g *googleDriveProvider) Quota(ctx context.Context) (CloudQuota, error) {
 // ==================== 3. Microsoft OneDrive Provider (Graph v1.0) ====================
 
 type oneDriveProvider struct {
-	cfg    CloudMountConfig
-	client *http.Client
+	cfg          CloudMountConfig
+	client       *http.Client
+	streamClient *http.Client
 }
 
 func newOneDriveProvider(cfg CloudMountConfig) (*oneDriveProvider, error) {
@@ -927,7 +1009,17 @@ func newOneDriveProvider(cfg CloudMountConfig) (*oneDriveProvider, error) {
 		return nil, errors.New("OneDrive Tenant 参数不合法")
 	}
 	cfg.Tenant = tenant
-	return &oneDriveProvider{cfg: cfg, client: &http.Client{Timeout: 45 * time.Second}}, nil
+	return &oneDriveProvider{
+		cfg:    cfg,
+		client: &http.Client{Timeout: 45 * time.Second},
+		streamClient: &http.Client{
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				ResponseHeaderTimeout: 60 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+			},
+		},
+	}, nil
 }
 
 func (o *oneDriveProvider) token(ctx context.Context) (string, error) {
@@ -1032,22 +1124,28 @@ func (o *oneDriveProvider) List(ctx context.Context, relPath string) ([]CloudEnt
 }
 
 func (o *oneDriveProvider) Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error) {
-	tok, err := o.token(ctx)
+	res, err := o.DownloadRange(ctx, relPath, "")
 	if err != nil {
 		return nil, "", 0, err
+	}
+	return res.Body, res.ContentType, res.Size, nil
+}
+
+func (o *oneDriveProvider) DownloadRange(ctx context.Context, relPath string, rangeHeader string) (*CloudDownloadResult, error) {
+	tok, err := o.token(ctx)
+	if err != nil {
+		return nil, err
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, o.itemURL(relPath, "/content"), nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := o.client.Do(req)
+	if rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
+	}
+	resp, err := o.streamClient.Do(req)
 	if err != nil {
-		return nil, "", 0, err
+		return nil, err
 	}
-	if resp.StatusCode >= 300 {
-		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		_ = resp.Body.Close()
-		return nil, "", 0, fmt.Errorf("OneDrive download failed (%d): %s", resp.StatusCode, string(er))
-	}
-	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
+	return cloudDownloadResultFromResp(resp, "OneDrive")
 }
 
 func (o *oneDriveProvider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
@@ -1342,16 +1440,23 @@ func (s *s3Provider) List(ctx context.Context, relPath string) ([]CloudEntry, er
 }
 
 func (s *s3Provider) Download(ctx context.Context, relPath string) (io.ReadCloser, string, int64, error) {
-	resp, err := s.signAndDo(ctx, http.MethodGet, s.objectKey(relPath), nil, nil, nil)
+	res, err := s.DownloadRange(ctx, relPath, "")
 	if err != nil {
 		return nil, "", 0, err
 	}
-	if resp.StatusCode >= 300 {
-		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		_ = resp.Body.Close()
-		return nil, "", 0, fmt.Errorf("S3 get failed (%d): %s", resp.StatusCode, string(er))
+	return res.Body, res.ContentType, res.Size, nil
+}
+
+func (s *s3Provider) DownloadRange(ctx context.Context, relPath string, rangeHeader string) (*CloudDownloadResult, error) {
+	var extra map[string]string
+	if rangeHeader != "" {
+		extra = map[string]string{"Range": rangeHeader}
 	}
-	return resp.Body, resp.Header.Get("Content-Type"), resp.ContentLength, nil
+	resp, err := s.signAndDo(ctx, http.MethodGet, s.objectKey(relPath), nil, nil, extra)
+	if err != nil {
+		return nil, err
+	}
+	return cloudDownloadResultFromResp(resp, "S3")
 }
 
 func (s *s3Provider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
@@ -1419,6 +1524,173 @@ func (s *s3Provider) Quota(ctx context.Context) (CloudQuota, error) {
 
 // ServeCloudWebDAV exposes any CloudProvider (Google Drive, OneDrive, S3, External WebDAV)
 // over standard RFC 4918 WebDAV under /webdav/<mount_name>/.
+type cloudDAVLock struct {
+	Token     string
+	Path      string
+	Depth     string
+	Owner     string
+	Timeout   int
+	ExpiresAt time.Time
+}
+
+type cloudDAVLockManager struct {
+	mu    sync.Mutex
+	locks map[string]cloudDAVLock // token -> lock
+}
+
+var globalCloudDAVLocks = &cloudDAVLockManager{
+	locks: make(map[string]cloudDAVLock),
+}
+
+func (m *cloudDAVLockManager) sweepLocked(now time.Time) {
+	for tok, lk := range m.locks {
+		if now.After(lk.ExpiresAt) {
+			delete(m.locks, tok)
+		}
+	}
+}
+
+func (m *cloudDAVLockManager) createOrRefresh(reqToken, pathKey, depth, owner string, timeoutSec int) cloudDAVLock {
+	if timeoutSec <= 0 || timeoutSec > 1800 {
+		timeoutSec = 1800
+	}
+	if depth != "0" && depth != "infinity" {
+		depth = "infinity"
+	}
+	if strings.TrimSpace(owner) == "" {
+		owner = "OmniPulse"
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweepLocked(now)
+
+	if reqToken != "" {
+		if lk, ok := m.locks[reqToken]; ok {
+			lk.Timeout = timeoutSec
+			lk.ExpiresAt = now.Add(time.Duration(timeoutSec) * time.Second)
+			m.locks[reqToken] = lk
+			return lk
+		}
+	}
+
+	var raw [16]byte
+	_, _ = rand.Read(raw[:])
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	tok := fmt.Sprintf("urn:uuid:%08x-%04x-%04x-%04x-%012x",
+		raw[0:4], raw[4:6], raw[6:8], raw[8:10], raw[10:16])
+	lk := cloudDAVLock{
+		Token:     tok,
+		Path:      pathKey,
+		Depth:     depth,
+		Owner:     owner,
+		Timeout:   timeoutSec,
+		ExpiresAt: now.Add(time.Duration(timeoutSec) * time.Second),
+	}
+	m.locks[tok] = lk
+	return lk
+}
+
+func (m *cloudDAVLockManager) unlock(token string) {
+	token = strings.TrimSpace(strings.Trim(token, "<>"))
+	if token == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.locks, token)
+	m.sweepLocked(time.Now())
+}
+
+func parseDAVTimeoutSeconds(hdr string) int {
+	for _, part := range strings.Split(hdr, ",") {
+		part = strings.TrimSpace(part)
+		if strings.HasPrefix(strings.ToLower(part), "second-") {
+			if n, err := strconv.Atoi(strings.TrimSpace(part[7:])); err == nil && n > 0 {
+				if n > 1800 {
+					return 1800
+				}
+				return n
+			}
+		}
+	}
+	return 1800
+}
+
+func extractDAVIfToken(ifHdr string) string {
+	start := strings.Index(ifHdr, "<")
+	if start < 0 {
+		return ""
+	}
+	end := strings.Index(ifHdr[start+1:], ">")
+	if end <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(ifHdr[start+1 : start+1+end])
+}
+
+func extractDAVDestinationRel(destRaw, prefix string) (string, bool) {
+	destRaw = strings.TrimSpace(destRaw)
+	if destRaw == "" {
+		return "", false
+	}
+	destPath := destRaw
+	if u, uErr := url.Parse(destRaw); uErr == nil {
+		destPath = u.Path
+	}
+	if dec, uErr := url.PathUnescape(destPath); uErr == nil {
+		destPath = dec
+	}
+	return cleanRelPath(strings.TrimPrefix(destPath, prefix)), true
+}
+
+func copyCloudPath(ctx context.Context, p CloudProvider, srcRel, dstRel string, depth string, maxDepth int) error {
+	if maxDepth <= 0 {
+		return errors.New("copy depth limit exceeded")
+	}
+	if srcRel == "" || dstRel == "" || srcRel == dstRel {
+		return errors.New("invalid copy source or destination")
+	}
+	// Try listing as directory first
+	entries, listErr := p.List(ctx, srcRel)
+	if listErr == nil {
+		if err := p.Mkdir(ctx, dstRel); err != nil {
+			return err
+		}
+		if depth == "0" {
+			return nil
+		}
+		for _, it := range entries {
+			childSrc := cleanRelPath(it.Path)
+			childDst := cleanRelPath(dstRel + "/" + it.Name)
+			if it.IsDir {
+				if err := copyCloudPath(ctx, p, childSrc, childDst, "infinity", maxDepth-1); err != nil {
+					return err
+				}
+			} else {
+				rc, _, sz, err := p.Download(ctx, childSrc)
+				if err != nil {
+					return err
+				}
+				upErr := p.Upload(ctx, childDst, rc, sz)
+				_ = rc.Close()
+				if upErr != nil {
+					return upErr
+				}
+			}
+		}
+		return nil
+	}
+	// Single file copy
+	rc, _, sz, err := p.Download(ctx, srcRel)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	return p.Upload(ctx, dstRel, rc, sz)
+}
+
 func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p CloudProvider) {
 	prefix = strings.TrimRight(prefix, "/")
 	encPrefix := "/" + encodePathSegments(strings.TrimPrefix(prefix, "/"))
@@ -1427,8 +1699,8 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 
 	switch r.Method {
 	case http.MethodOptions:
-		w.Header().Set("DAV", "1")
-		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, PROPFIND")
+		w.Header().Set("DAV", "1, 2")
+		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, COPY, PROPFIND, LOCK, UNLOCK")
 		w.Header().Set("MS-Author-Via", "DAV")
 		w.WriteHeader(http.StatusOK)
 		return
@@ -1507,6 +1779,7 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 				}
 			}
 			fmt.Fprintf(&buf, `<D:getlastmodified>%s</D:getlastmodified>`, mod.UTC().Format(http.TimeFormat))
+			buf.WriteString(`<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>`)
 			buf.WriteString(`</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
 		}
 
@@ -1540,21 +1813,43 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		rc, ct, sz, err := p.Download(r.Context(), rel)
+		res, err := DownloadCloud(r.Context(), p, rel, r.Header.Get("Range"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		defer func() { _ = rc.Close() }()
-		if ct != "" {
-			w.Header().Set("Content-Type", ct)
+		defer func() { _ = res.Body.Close() }()
+		if res.AcceptRanges != "" {
+			w.Header().Set("Accept-Ranges", res.AcceptRanges)
+		} else {
+			w.Header().Set("Accept-Ranges", "bytes")
 		}
-		if sz >= 0 {
-			w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
+		if res.ContentType != "" {
+			w.Header().Set("Content-Type", res.ContentType)
 		}
-		w.WriteHeader(http.StatusOK)
+		if res.ContentRange != "" {
+			w.Header().Set("Content-Range", res.ContentRange)
+		}
+		if res.ETag != "" {
+			w.Header().Set("ETag", res.ETag)
+		}
+		if res.LastModified != "" {
+			w.Header().Set("Last-Modified", res.LastModified)
+		}
+		if res.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		if res.Size >= 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))
+		}
+		status := res.StatusCode
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.WriteHeader(status)
 		if r.Method != http.MethodHead {
-			_, _ = io.Copy(w, rc)
+			_, _ = io.Copy(w, res.Body)
 		}
 		return
 
@@ -1595,24 +1890,82 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 		return
 
 	case "MOVE":
-		destRaw := strings.TrimSpace(r.Header.Get("Destination"))
-		if destRaw == "" {
+		newRel, ok := extractDAVDestinationRel(r.Header.Get("Destination"), prefix)
+		if !ok {
 			http.Error(w, "missing Destination", http.StatusBadRequest)
 			return
 		}
-		destPath := destRaw
-		if u, uErr := url.Parse(destRaw); uErr == nil {
-			destPath = u.Path
-		}
-		if dec, uErr := url.PathUnescape(destPath); uErr == nil {
-			destPath = dec
-		}
-		newRel := cleanRelPath(strings.TrimPrefix(destPath, prefix))
 		if err := p.Rename(r.Context(), rel, newRel); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
+		return
+
+	case "COPY":
+		newRel, ok := extractDAVDestinationRel(r.Header.Get("Destination"), prefix)
+		if !ok {
+			http.Error(w, "missing Destination", http.StatusBadRequest)
+			return
+		}
+		depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
+		if depth == "" {
+			depth = "infinity"
+		}
+		if err := copyCloudPath(r.Context(), p, rel, newRel, depth, 16); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		return
+
+	case "LOCK":
+		depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
+		if depth != "0" {
+			depth = "infinity"
+		}
+		timeoutSec := parseDAVTimeoutSeconds(r.Header.Get("Timeout"))
+		owner := ""
+		if r.Body != nil {
+			var lockReq struct {
+				Owner struct {
+					Href string `xml:"href"`
+					Text string `xml:",chardata"`
+				} `xml:"owner"`
+			}
+			rawBody, _ := io.ReadAll(io.LimitReader(r.Body, 16<<10))
+			if len(rawBody) > 0 && xml.Unmarshal(rawBody, &lockReq) == nil {
+				owner = strings.TrimSpace(lockReq.Owner.Href)
+				if owner == "" {
+					owner = strings.TrimSpace(lockReq.Owner.Text)
+				}
+			}
+		}
+		reqTok := extractDAVIfToken(r.Header.Get("If"))
+		lk := globalCloudDAVLocks.createOrRefresh(reqTok, prefix+"/"+rel, depth, owner, timeoutSec)
+
+		var buf bytes.Buffer
+		buf.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>`)
+		buf.WriteString(`<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope>`)
+		fmt.Fprintf(&buf, `<D:depth>%s</D:depth>`, lk.Depth)
+		buf.WriteString(`<D:owner>`)
+		_ = xml.EscapeText(&buf, []byte(lk.Owner))
+		buf.WriteString(`</D:owner>`)
+		fmt.Fprintf(&buf, `<D:timeout>Second-%d</D:timeout>`, lk.Timeout)
+		buf.WriteString(`<D:locktoken><D:href>`)
+		_ = xml.EscapeText(&buf, []byte(lk.Token))
+		buf.WriteString(`</D:href></D:locktoken>`)
+		buf.WriteString(`</D:activelock></D:lockdiscovery></D:prop>`)
+
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.Header().Set("Lock-Token", "<"+lk.Token+">")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+		return
+
+	case "UNLOCK":
+		globalCloudDAVLocks.unlock(r.Header.Get("Lock-Token"))
+		w.WriteHeader(http.StatusNoContent)
 		return
 
 	default:

@@ -483,13 +483,27 @@ func (s *Server) tryServePublicCloudShare(w http.ResponseWriter, r *http.Request
 		http.Error(w, "502 Cloud provider error: "+err.Error(), http.StatusBadGateway)
 		return true
 	}
-	rc, ct, sz, err := prov.Download(r.Context(), rel)
+	res, err := drive.DownloadCloud(r.Context(), prov, rel, r.Header.Get("Range"))
 	if err != nil {
 		http.Error(w, "404 File not found: "+err.Error(), http.StatusNotFound)
 		return true
 	}
-	defer func() { _ = rc.Close() }()
+	defer func() { _ = res.Body.Close() }()
 
+	if res.AcceptRanges != "" {
+		w.Header().Set("Accept-Ranges", res.AcceptRanges)
+	} else {
+		w.Header().Set("Accept-Ranges", "bytes")
+	}
+	if res.ContentRange != "" {
+		w.Header().Set("Content-Range", res.ContentRange)
+	}
+	if res.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return true
+	}
+
+	ct := res.ContentType
 	if fileName == "" {
 		fileName = path.Base(rel)
 	}
@@ -506,14 +520,18 @@ func (s *Server) tryServePublicCloudShare(w http.ResponseWriter, r *http.Request
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safeFN, url.PathEscape(safeFN)))
-	if sz >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
+	if res.Size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))
 	}
-	w.WriteHeader(http.StatusOK)
+	status := res.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
 
 	var written int64
 	if r.Method != http.MethodHead {
-		written, _ = io.Copy(w, rc)
+		written, _ = io.Copy(w, res.Body)
 		// Update access statistics
 		ip := r.RemoteAddr
 		if s.guard != nil {

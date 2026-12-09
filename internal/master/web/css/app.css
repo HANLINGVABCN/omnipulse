@@ -2007,6 +2007,11 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
   transition: transform 0.16s ease, box-shadow 0.16s ease;
 }
 .drive-shelf.hidden { display: none !important; }
+.drive-shelf.shelf-dragging-out {
+  opacity: 0.16;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
 .drive-shelf.shelf-pulse { animation: opShelfPulse 0.34s ease; }
 @keyframes opShelfPulse {
   0% { transform: scale(1); }
@@ -2027,6 +2032,7 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
   color: var(--ui-text);
   font-size: 13px;
   font-weight: 600;
+  touch-action: none;
   transition: border-color 0.15s, background 0.15s, transform 0.15s, box-shadow 0.15s;
 }
 .shelf-pill:hover {
@@ -2088,6 +2094,7 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
   background: var(--ui-surface-2);
   border-bottom: 1px solid var(--ui-border);
   cursor: grab;
+  touch-action: none;
 }
 .shelf-head:active { cursor: grabbing; }
 .shelf-head-left {
@@ -2194,6 +2201,7 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
   flex-shrink: 0;
   color: #fff;
   cursor: pointer;
+  touch-action: none;
 }
 .shelf-item.selected .shelf-item-check {
   background: var(--ui-accent);
@@ -2262,6 +2270,48 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
 .shelf-item-del:hover {
   color: var(--ui-danger);
   background: color-mix(in srgb, var(--ui-danger) 15%, transparent);
+}
+
+.shelf-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--ui-border);
+  background: var(--ui-surface-2);
+}
+.shelf-foot-btn {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.14s, background 0.14s, opacity 0.14s;
+}
+.shelf-foot-btn:hover:not(:disabled) {
+  border-color: var(--ui-accent);
+  background: var(--ui-hover);
+}
+.shelf-foot-btn.primary {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+  color: #fff;
+}
+.shelf-foot-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  background: var(--ui-accent);
+}
+.shelf-foot-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .shelf-transfer-bar {

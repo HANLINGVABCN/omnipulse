@@ -531,13 +531,27 @@ func (s *Server) handleCloudFMDownload(w http.ResponseWriter, r *http.Request, p
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的文件路径"})
 		return
 	}
-	rc, ct, sz, err := prov.Download(r.Context(), rel)
+	res, err := drive.DownloadCloud(r.Context(), prov, rel, r.Header.Get("Range"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	defer func() { _ = rc.Close() }()
+	defer func() { _ = res.Body.Close() }()
 
+	if res.AcceptRanges != "" {
+		w.Header().Set("Accept-Ranges", res.AcceptRanges)
+	} else {
+		w.Header().Set("Accept-Ranges", "bytes")
+	}
+	if res.ContentRange != "" {
+		w.Header().Set("Content-Range", res.ContentRange)
+	}
+	if res.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+
+	ct := res.ContentType
 	base := path.Base(rel)
 	if ct == "" || strings.HasPrefix(strings.ToLower(ct), "application/octet-stream") {
 		if guessed := mime.TypeByExtension(strings.ToLower(path.Ext(base))); guessed != "" {
@@ -556,12 +570,16 @@ func (s *Server) handleCloudFMDownload(w http.ResponseWriter, r *http.Request, p
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disp, safeFN, url.PathEscape(safeFN)))
-	if sz >= 0 {
-		w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
+	if res.Size >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))
 	}
-	w.WriteHeader(http.StatusOK)
+	status := res.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = io.Copy(w, rc)
+		_, _ = io.Copy(w, res.Body)
 	}
 }
 

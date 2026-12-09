@@ -15,9 +15,12 @@ let lastClickedIdx = -1;
 let activeTransfer = null; // { id, status, done_files, total_files, current_item, dest_name, dest_dir, errors }
 
 // Active drag state (either dragging IN from iframe, or dragging OUT from shelf)
-let inboundDrag = null; // { items: [...] }
+let inboundDrag = null; // { items: [...], isTouch?: boolean }
 let outboundDropTarget = null; // { mountId, mountName, destDir, isRootTile }
 let lastHotRootEl = null;
+let pendingPasteReqId = '';
+let pendingPasteItems = null;
+let lastTouchHandledAt = 0;
 
 function itemKey(it) {
   return `${it.mount_id}::${it.path}`;
@@ -86,11 +89,18 @@ function ensureCaptureEl() {
   return captureEl;
 }
 
-function showGhost(text, x, y) {
+function showGhost(text, x, y, isTouch = false) {
   const g = ensureGhostEl();
   g.textContent = text;
-  g.style.left = `${x + 14}px`;
-  g.style.top = `${y + 14}px`;
+  if (isTouch) {
+    const left = Math.max(8, Math.min(window.innerWidth - 220, x - 72));
+    const top = Math.max(8, y - 54);
+    g.style.left = `${left}px`;
+    g.style.top = `${top}px`;
+  } else {
+    g.style.left = `${x + 14}px`;
+    g.style.top = `${y + 14}px`;
+  }
   g.classList.remove('hidden');
 }
 
@@ -157,6 +167,10 @@ function syncShelfSelectionDOM() {
   if (selBadge) {
     selBadge.textContent = selectedKeys.size > 0 ? `已选 ${selectedKeys.size}` : '';
     selBadge.classList.toggle('hidden', selectedKeys.size === 0);
+  }
+  const pasteHereBtn = shelfEl.querySelector('#shelfPasteHere');
+  if (pasteHereBtn) {
+    pasteHereBtn.textContent = selectedKeys.size > 0 ? `📥 复制已选 (${selectedKeys.size})` : '📥 复制到此目录';
   }
 }
 
@@ -229,7 +243,7 @@ function renderShelf() {
         </div>
       </div>
       <div class="shelf-tip">
-        拖入任意机器/云盘的文件或文件夹；在下方按住空白处拖动可框选多选，拖出到任意网盘即可复制（中转篮内容不会自动减少）。
+        桌面直接拖拽；手机长按文件可拖入，长按或横滑下方条目可拖出，也可直接点下方快捷按钮（条目不会自动减少）。
       </div>
       <div class="shelf-body" id="shelfBody">
         ${items.length === 0 ? `
@@ -258,6 +272,10 @@ function renderShelf() {
           `;
         }).join('')}
       </div>
+      <div class="shelf-foot-actions">
+        <button type="button" class="shelf-foot-btn" id="shelfCollectSelected" title="将当前打开网盘里已选中的文件/文件夹收入中转篮">＋ 收入选中</button>
+        <button type="button" class="shelf-foot-btn primary" id="shelfPasteHere" ${items.length === 0 ? 'disabled' : ''} title="将中转篮选中项（未选则全部）复制到当前打开的目录">${selectedKeys.size > 0 ? `📥 复制已选 (${selectedKeys.size})` : '📥 复制到此目录'}</button>
+      </div>
       ${transferHTML}
     </div>
   `;
@@ -268,20 +286,16 @@ function renderShelf() {
 
 function attachWindowRepositionDrag(handleEl, onPureClick) {
   if (!handleEl) return;
-  handleEl.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return;
-    if (e.target.closest('button')) return;
-    e.preventDefault();
-    const startX = e.clientX;
-    const startY = e.clientY;
+
+  const beginDrag = (startX, startY, isTouch) => {
     const initRight = parseFloat(shelfEl.style.right) || 20;
     const initBottom = parseFloat(shelfEl.style.bottom) || 20;
     let moved = false;
 
-    const onMove = (ev) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!moved && Math.hypot(dx, dy) < 6) return;
+    const applyMove = (cx, cy) => {
+      const dx = cx - startX;
+      const dy = cy - startY;
+      if (!moved && Math.hypot(dx, dy) < (isTouch ? 8 : 6)) return false;
       moved = true;
       const rect = shelfEl.getBoundingClientRect();
       const maxRight = Math.max(8, window.innerWidth - rect.width - 8);
@@ -290,19 +304,63 @@ function attachWindowRepositionDrag(handleEl, onPureClick) {
       const nb = Math.max(8, Math.min(initBottom - dy, maxBottom));
       shelfEl.style.right = `${nr}px`;
       shelfEl.style.bottom = `${nb}px`;
+      return true;
     };
-    const onUp = () => {
-      window.removeEventListener('mousemove', onMove, true);
-      window.removeEventListener('mouseup', onUp, true);
+
+    const finish = () => {
       if (moved) {
         savePosition(parseFloat(shelfEl.style.right) || 20, parseFloat(shelfEl.style.bottom) || 20);
       } else if (typeof onPureClick === 'function') {
         onPureClick();
       }
     };
-    window.addEventListener('mousemove', onMove, true);
-    window.addEventListener('mouseup', onUp, true);
+
+    if (!isTouch) {
+      const onMove = (ev) => applyMove(ev.clientX, ev.clientY);
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove, true);
+        window.removeEventListener('mouseup', onUp, true);
+        finish();
+      };
+      window.addEventListener('mousemove', onMove, true);
+      window.addEventListener('mouseup', onUp, true);
+      return;
+    }
+
+    const onTouchMove = (ev) => {
+      if (!ev.touches || ev.touches.length !== 1) return;
+      const t = ev.touches[0];
+      if (applyMove(t.clientX, t.clientY) || moved) {
+        ev.preventDefault();
+      }
+    };
+    const onTouchEnd = (ev) => {
+      window.removeEventListener('touchmove', onTouchMove, true);
+      window.removeEventListener('touchend', onTouchEnd, true);
+      window.removeEventListener('touchcancel', onTouchEnd, true);
+      lastTouchHandledAt = Date.now();
+      if (moved) ev.preventDefault();
+      finish();
+    };
+    window.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    window.addEventListener('touchend', onTouchEnd, { capture: true, passive: false });
+    window.addEventListener('touchcancel', onTouchEnd, true);
+  };
+
+  handleEl.addEventListener('mousedown', (e) => {
+    if (Date.now() - lastTouchHandledAt < 500) return;
+    if (e.button !== 0) return;
+    if (e.target.closest('button')) return;
+    e.preventDefault();
+    beginDrag(e.clientX, e.clientY, false);
   });
+
+  handleEl.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    if (e.target.closest('button')) return;
+    const t = e.touches[0];
+    beginDrag(t.clientX, t.clientY, true);
+  }, { passive: true });
 }
 
 function bindCollapsedEvents() {
@@ -335,6 +393,42 @@ function bindExpandedEvents() {
       syncShelfSelectionDOM();
     };
   }
+  const collectBtn = shelfEl.querySelector('#shelfCollectSelected');
+  if (collectBtn) {
+    collectBtn.onclick = () => {
+      const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+      if (!fr || !fr.contentWindow) {
+        toast('请先打开一台机器或云盘，再点击「收入选中」', 'info');
+        return;
+      }
+      try {
+        fr.contentWindow.postMessage({ type: 'omnipulse-shelf-collect-selected' }, window.location.origin);
+      } catch {}
+    };
+  }
+  const pasteHereBtn = shelfEl.querySelector('#shelfPasteHere');
+  if (pasteHereBtn) {
+    pasteHereBtn.onclick = () => {
+      if (!items.length) return;
+      const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+      if (!fr || !fr.contentWindow) {
+        toast('请先双击打开目标机器或云盘，再点「复制到此目录」（或直接拖到盘卡片上）', 'info');
+        return;
+      }
+      const chosen = selectedKeys.size > 0
+        ? items.filter((it) => selectedKeys.has(itemKey(it)))
+        : [...items];
+      if (!chosen.length) return;
+      pendingPasteReqId = `p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      pendingPasteItems = chosen;
+      try {
+        fr.contentWindow.postMessage({
+          type: 'omnipulse-shelf-query-current-dir',
+          reqId: pendingPasteReqId,
+        }, window.location.origin);
+      } catch {}
+    };
+  }
 
   shelfEl.querySelectorAll('.shelf-item-del[data-del-key]').forEach((btn) => {
     btn.onclick = (e) => {
@@ -347,6 +441,7 @@ function bindExpandedEvents() {
   shelfEl.querySelectorAll('.shelf-item-check[data-check-key]').forEach((cb) => {
     cb.onclick = (e) => {
       e.stopPropagation();
+      if (Date.now() - lastTouchHandledAt < 500) return;
       const k = cb.dataset.checkKey;
       if (selectedKeys.has(k)) selectedKeys.delete(k);
       else selectedKeys.add(k);
@@ -359,6 +454,7 @@ function bindExpandedEvents() {
 
   // Marquee drag-selection inside shelf (hold & drag on blank space or with Alt, or drag across check column)
   body.addEventListener('mousedown', (e) => {
+    if (Date.now() - lastTouchHandledAt < 500) return;
     if (e.button !== 0) return;
     if (e.target.closest('.shelf-item-del')) return;
 
@@ -491,6 +587,195 @@ function bindExpandedEvents() {
     window.addEventListener('mousemove', onMove, true);
     window.addEventListener('mouseup', onUp, true);
   });
+
+  // Mobile touch support inside shelf body:
+  // - Touch & slide on checkbox rail -> smooth multi-select
+  // - Long-press (260ms) or horizontal swipe on item -> drag item(s) OUT to any drive/folder (shelf peeks translucent)
+  // - Quick vertical swipe -> scrolls shelf list naturally
+  // - Tap on item -> toggles selection cleanly
+  body.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    if (e.target.closest('.shelf-item-del')) return;
+
+    const itemEl = e.target.closest('.shelf-item');
+    const onCheckRail = !!e.target.closest('.shelf-item-check');
+    if (!itemEl) return;
+
+    const t0 = e.touches[0];
+    const startX = t0.clientX;
+    const startY = t0.clientY;
+    let lastX = startX;
+    let lastY = startY;
+
+    // Touch slide along checkbox rail -> multi-select sweep
+    if (onCheckRail) {
+      const startKey = itemEl.dataset.key;
+      const targetState = !selectedKeys.has(startKey);
+      let swept = false;
+      const touched = new Set();
+
+      const applyKey = (k) => {
+        if (!k || touched.has(k)) return;
+        touched.add(k);
+        if (targetState) selectedKeys.add(k);
+        else selectedKeys.delete(k);
+        syncShelfSelectionDOM();
+      };
+
+      const onRailMove = (ev) => {
+        if (!ev.touches || ev.touches.length !== 1) return;
+        const t = ev.touches[0];
+        if (!swept && Math.hypot(t.clientX - startX, t.clientY - startY) < 8) return;
+        swept = true;
+        ev.preventDefault();
+        applyKey(startKey);
+        const hit = document.elementFromPoint(t.clientX, t.clientY);
+        const row = hit && hit.closest ? hit.closest('.shelf-item') : null;
+        if (row) applyKey(row.dataset.key);
+      };
+      const onRailEnd = (ev) => {
+        window.removeEventListener('touchmove', onRailMove, true);
+        window.removeEventListener('touchend', onRailEnd, true);
+        window.removeEventListener('touchcancel', onRailEnd, true);
+        lastTouchHandledAt = Date.now();
+        if (swept) {
+          ev.preventDefault();
+        } else {
+          applyKey(startKey);
+        }
+      };
+      window.addEventListener('touchmove', onRailMove, { capture: true, passive: false });
+      window.addEventListener('touchend', onRailEnd, { capture: true, passive: false });
+      window.addEventListener('touchcancel', onRailEnd, true);
+      return;
+    }
+
+    const key = itemEl.dataset.key;
+    const idx = Number(itemEl.dataset.idx);
+    let draggingOut = false;
+    let scrollLocked = false;
+    let dragPayload = [];
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      window.removeEventListener('touchmove', onTouchMove, true);
+      window.removeEventListener('touchend', onTouchEnd, true);
+      window.removeEventListener('touchcancel', onTouchCancel, true);
+      document.body.style.userSelect = '';
+      if (shelfEl) shelfEl.classList.remove('shelf-dragging-out');
+      if (captureEl) captureEl.classList.add('hidden');
+      hideGhost();
+    };
+
+    const activateOutboundTouchDrag = () => {
+      if (draggingOut || scrollLocked) return;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      draggingOut = true;
+      if (!selectedKeys.has(key)) {
+        selectedKeys.clear();
+        selectedKeys.add(key);
+        lastClickedIdx = idx;
+        syncShelfSelectionDOM();
+      }
+      dragPayload = items.filter((it) => selectedKeys.has(itemKey(it)));
+      if (!dragPayload.length) {
+        cleanup();
+        return;
+      }
+      try {
+        if (navigator.vibrate) navigator.vibrate(24);
+      } catch {}
+      document.body.style.userSelect = 'none';
+      if (shelfEl) shelfEl.classList.add('shelf-dragging-out');
+      ensureCaptureEl().classList.remove('hidden');
+      const label = dragPayload.length === 1
+        ? `📤 ${dragPayload[0].is_dir ? '📁' : '📄'} ${dragPayload[0].name}`
+        : `📤 复制 ${dragPayload.length} 个项目`;
+      showGhost(label, lastX, lastY, true);
+      updateOutboundHover(lastX, lastY, dragPayload.length, true);
+    };
+
+    timer = setTimeout(activateOutboundTouchDrag, 260);
+
+    const onTouchMove = (ev) => {
+      if (!ev.touches || ev.touches.length !== 1) {
+        onTouchCancel();
+        return;
+      }
+      const t = ev.touches[0];
+      lastX = t.clientX;
+      lastY = t.clientY;
+      if (!draggingOut) {
+        const dx = lastX - startX;
+        const dy = lastY - startY;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 10) return;
+        // Horizontal drag grabs item out immediately; vertical drag scrolls shelf body
+        if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+          ev.preventDefault();
+          activateOutboundTouchDrag();
+          return;
+        }
+        scrollLocked = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        return;
+      }
+      ev.preventDefault();
+      const label = dragPayload.length === 1
+        ? `📤 ${dragPayload[0].is_dir ? '📁' : '📄'} ${dragPayload[0].name}`
+        : `📤 复制 ${dragPayload.length} 个项目`;
+      showGhost(label, lastX, lastY, true);
+      updateOutboundHover(lastX, lastY, dragPayload.length, true);
+    };
+
+    const onTouchEnd = (ev) => {
+      const wasDragging = draggingOut;
+      const wasScroll = scrollLocked;
+      const ct = (ev.changedTouches && ev.changedTouches[0]) || null;
+      if (ct) {
+        lastX = ct.clientX;
+        lastY = ct.clientY;
+      }
+      const dropTarget = outboundDropTarget;
+      cleanup();
+      clearOutboundHover();
+      lastTouchHandledAt = Date.now();
+
+      if (wasDragging) {
+        ev.preventDefault();
+        if (dropTarget) {
+          startCrossDriveTransfer(dragPayload, dropTarget);
+        }
+        return;
+      }
+      if (!wasScroll && Math.hypot(lastX - startX, lastY - startY) < 10) {
+        // Pure touch tap -> toggle selection cleanly for easy one-finger multi-select
+        if (selectedKeys.has(key)) selectedKeys.delete(key);
+        else selectedKeys.add(key);
+        lastClickedIdx = idx;
+        syncShelfSelectionDOM();
+      }
+    };
+
+    const onTouchCancel = () => {
+      cleanup();
+      clearOutboundHover();
+    };
+
+    window.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    window.addEventListener('touchend', onTouchEnd, { capture: true, passive: false });
+    window.addEventListener('touchcancel', onTouchCancel, true);
+  }, { passive: true });
 }
 
 function isPointOverShelf(x, y, pad = 16) {
@@ -513,8 +798,8 @@ function clearOutboundHover() {
   }
 }
 
-function updateOutboundHover(px, py, count) {
-  if (isPointOverShelf(px, py, 0)) {
+function updateOutboundHover(px, py, count, allowOverShelf = false) {
+  if (!allowOverShelf && isPointOverShelf(px, py, 0)) {
     clearOutboundHover();
     return;
   }
@@ -652,47 +937,77 @@ function handleWindowMessage(e) {
     return;
   }
 
+  if (msg.type === 'omnipulse-shelf-collected') {
+    const collected = Array.isArray(msg.items) ? msg.items : [];
+    if (!collected.length) {
+      toast('当前网盘未选中任何文件或文件夹（单击勾选后再点「收入选中」）', 'info');
+      return;
+    }
+    const added = addItemsToShelf(collected);
+    if (added > 0) toast(`已收入中转篮（+${added} 项）`, 'ok');
+    else toast('所选项目已在中转篮中', 'info');
+    return;
+  }
+
+  if (msg.type === 'omnipulse-shelf-current-dir') {
+    if (!pendingPasteItems || !pendingPasteItems.length) return;
+    if (msg.reqId && pendingPasteReqId && msg.reqId !== pendingPasteReqId) return;
+    const toCopy = pendingPasteItems;
+    pendingPasteItems = null;
+    pendingPasteReqId = '';
+    if (!msg.mountId) return;
+    startCrossDriveTransfer(toCopy, {
+      mountId: msg.mountId,
+      mountName: msg.mountName || msg.mountId,
+      destDir: msg.destDir || '/',
+    });
+    return;
+  }
+
   if (msg.type === 'omnipulse-shelf-drag-start') {
     if (!fr || !Array.isArray(msg.items) || !msg.items.length) return;
-    inboundDrag = { items: msg.items };
+    const isTouch = !!msg.isTouch;
+    inboundDrag = { items: msg.items, isTouch };
     const r = fr.getBoundingClientRect();
     const px = r.left + Number(msg.clientX || 0);
     const py = r.top + Number(msg.clientY || 0);
     const lbl = msg.items.length === 1
       ? `${msg.items[0].is_dir ? '📁' : '📄'} ${msg.items[0].name}`
       : `📦 ${msg.items.length} 个项目`;
-    showGhost(lbl, px, py);
+    showGhost(lbl, px, py, isTouch);
     if (shelfEl) {
       shelfEl.classList.add('shelf-drop-ready');
-      shelfEl.classList.toggle('shelf-drop-hot', isPointOverShelf(px, py, 20));
+      shelfEl.classList.toggle('shelf-drop-hot', isPointOverShelf(px, py, isTouch ? 34 : 20));
     }
     return;
   }
 
   if (msg.type === 'omnipulse-shelf-drag-move') {
     if (!inboundDrag || !fr) return;
+    const isTouch = !!msg.isTouch || !!inboundDrag.isTouch;
     const r = fr.getBoundingClientRect();
     const px = r.left + Number(msg.clientX || 0);
     const py = r.top + Number(msg.clientY || 0);
     const lbl = inboundDrag.items.length === 1
       ? `${inboundDrag.items[0].is_dir ? '📁' : '📄'} ${inboundDrag.items[0].name}`
       : `📦 ${inboundDrag.items.length} 个项目`;
-    showGhost(lbl, px, py);
+    showGhost(lbl, px, py, isTouch);
     if (shelfEl) {
-      shelfEl.classList.toggle('shelf-drop-hot', isPointOverShelf(px, py, 20));
+      shelfEl.classList.toggle('shelf-drop-hot', isPointOverShelf(px, py, isTouch ? 34 : 20));
     }
     return;
   }
 
   if (msg.type === 'omnipulse-shelf-drag-end') {
     if (!inboundDrag || !fr) return;
+    const isTouch = !!msg.isTouch || !!inboundDrag.isTouch;
     const dragged = inboundDrag.items;
     inboundDrag = null;
     hideGhost();
     const r = fr.getBoundingClientRect();
     const px = r.left + Number(msg.clientX || 0);
     const py = r.top + Number(msg.clientY || 0);
-    const hit = isPointOverShelf(px, py, 20);
+    const hit = isPointOverShelf(px, py, isTouch ? 34 : 20);
     if (shelfEl) {
       shelfEl.classList.remove('shelf-drop-ready', 'shelf-drop-hot');
     }

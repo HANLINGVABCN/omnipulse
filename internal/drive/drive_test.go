@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"golang.org/x/net/webdav"
 )
 
 func TestDriveFSAllOperationsAndJail(t *testing.T) {
@@ -306,5 +307,139 @@ func TestGoogleDriveResumableChunkedUpload(t *testing.T) {
 				t.Fatalf("payload mismatch: got %d bytes, want %d bytes", received.Len(), len(tc.payload))
 			}
 		})
+	}
+}
+
+func TestServeCloudWebDAVRangeLockAndCopy(t *testing.T) {
+	prevAllow := AllowPrivateEndpointsForTest
+	AllowPrivateEndpointsForTest = true
+	defer func() { AllowPrivateEndpointsForTest = prevAllow }()
+
+	upDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(upDir, "video.bin"), []byte("0123456789ABCDEF"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(upDir, "album"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upDir, "album", "note.txt"), []byte("hello-copy"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	upSrv := httptest.NewServer(&webdav.Handler{
+		FileSystem: webdav.Dir(upDir),
+		LockSystem: webdav.NewMemLS(),
+	})
+	defer upSrv.Close()
+
+	prov, err := NewCloudProvider("webdav", CloudMountConfig{URL: upSrv.URL})
+	if err != nil {
+		t.Fatalf("NewCloudProvider: %v", err)
+	}
+	prefix := "/gdrive/webdav"
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ServeCloudWebDAV(w, r, prefix, prov)
+	})
+
+	// 1. OPTIONS advertises Class 2 (DAV: 1, 2) + LOCK/UNLOCK/COPY
+	req := httptest.NewRequest(http.MethodOptions, prefix+"/", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("DAV"), "2") {
+		t.Fatalf("OPTIONS failed: code=%d DAV=%q", rec.Code, rec.Header().Get("DAV"))
+	}
+	if !strings.Contains(rec.Header().Get("Allow"), "LOCK") || !strings.Contains(rec.Header().Get("Allow"), "COPY") {
+		t.Fatalf("OPTIONS Allow missing LOCK/COPY: %q", rec.Header().Get("Allow"))
+	}
+
+	// 2. PROPFIND includes supportedlock
+	req = httptest.NewRequest("PROPFIND", prefix+"/", nil)
+	req.Header.Set("Depth", "1")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMultiStatus || !strings.Contains(rec.Body.String(), "<D:supportedlock>") {
+		t.Fatalf("PROPFIND failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 3. GET with valid Range returns 206 Partial Content + exact byte slice
+	req = httptest.NewRequest(http.MethodGet, prefix+"/video.bin", nil)
+	req.Header.Set("Range", "bytes=4-9")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("Range GET: got status %d, want 206", rec.Code)
+	}
+	if rec.Body.String() != "456789" {
+		t.Fatalf("Range GET body: got %q, want %q", rec.Body.String(), "456789")
+	}
+	if rec.Header().Get("Content-Range") != "bytes 4-9/16" {
+		t.Fatalf("Content-Range: got %q, want %q", rec.Header().Get("Content-Range"), "bytes 4-9/16")
+	}
+	if rec.Header().Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("Accept-Ranges: got %q", rec.Header().Get("Accept-Ranges"))
+	}
+
+	// 4. GET with invalid Range returns 416
+	req = httptest.NewRequest(http.MethodGet, prefix+"/video.bin", nil)
+	req.Header.Set("Range", "bytes=999-1000")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("Invalid Range GET: got %d, want 416", rec.Code)
+	}
+
+	// 5. LOCK create + refresh + UNLOCK
+	lockBody := `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner><D:href>hanling</D:href></D:owner></D:lockinfo>`
+	req = httptest.NewRequest("LOCK", prefix+"/video.bin", strings.NewReader(lockBody))
+	req.Header.Set("Timeout", "Second-600")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("LOCK failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	lockTok := rec.Header().Get("Lock-Token")
+	if !strings.HasPrefix(lockTok, "<urn:uuid:") || !strings.Contains(rec.Body.String(), "hanling") {
+		t.Fatalf("LOCK token/body invalid: token=%q body=%s", lockTok, rec.Body.String())
+	}
+	// Refresh lock with If header
+	req = httptest.NewRequest("LOCK", prefix+"/video.bin", nil)
+	req.Header.Set("If", "("+lockTok+")")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Lock-Token") != lockTok {
+		t.Fatalf("LOCK refresh failed: code=%d got=%q want=%q", rec.Code, rec.Header().Get("Lock-Token"), lockTok)
+	}
+	// UNLOCK
+	req = httptest.NewRequest("UNLOCK", prefix+"/video.bin", nil)
+	req.Header.Set("Lock-Token", lockTok)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("UNLOCK failed: code=%d", rec.Code)
+	}
+
+	// 6. COPY single file & directory recursively
+	req = httptest.NewRequest("COPY", prefix+"/video.bin", nil)
+	req.Header.Set("Destination", "https://vps.hanling.me"+prefix+"/video-copy.bin")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("COPY file failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	copied, err := os.ReadFile(filepath.Join(upDir, "video-copy.bin"))
+	if err != nil || string(copied) != "0123456789ABCDEF" {
+		t.Fatalf("COPY file content mismatch: err=%v got=%q", err, string(copied))
+	}
+
+	req = httptest.NewRequest("COPY", prefix+"/album", nil)
+	req.Header.Set("Destination", "https://vps.hanling.me"+prefix+"/album-copy")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("COPY dir failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	dirCopied, err := os.ReadFile(filepath.Join(upDir, "album-copy", "note.txt"))
+	if err != nil || string(dirCopied) != "hello-copy" {
+		t.Fatalf("COPY dir content mismatch: err=%v got=%q", err, string(dirCopied))
 	}
 }
