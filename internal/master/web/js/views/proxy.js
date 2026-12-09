@@ -76,9 +76,13 @@ function isPortCovered(list, port, tr) {
   return hasTCP;
 }
 
+function parseCertDomains(domainsRaw) {
+  if (!domainsRaw) return [];
+  return String(domainsRaw).split(/[,;\s]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+}
+
 function deriveHintSNI(domainsRaw, proto) {
-  if (!domainsRaw) return '';
-  const parts = String(domainsRaw).split(/[,;\s]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  const parts = parseCertDomains(domainsRaw);
   let wildcardBase = '';
   for (const d of parts) {
     if (!d.startsWith('*.')) return d;
@@ -89,49 +93,136 @@ function deriveHintSNI(domainsRaw, proto) {
   return `${subMap[proto] || 'proxy'}.${wildcardBase}`;
 }
 
+function domainMatchesCert(sni, domainsRaw) {
+  const host = (sni || '').trim().toLowerCase();
+  if (!host) return false;
+  const parts = parseCertDomains(domainsRaw);
+  if (parts.length === 0) return true;
+  for (const d of parts) {
+    if (d === host) return true;
+    if (d.startsWith('*.')) {
+      const base = d.slice(2);
+      if (host.endsWith('.' + base) && host.length > base.length + 1) {
+        const prefix = host.slice(0, host.length - base.length - 1);
+        if (!prefix.includes('.')) return true;
+      }
+    }
+  }
+  return false;
+}
+
 function renderCertOptions(siteCerts, selectedID) {
-  const opts = [`<option value="" ${!selectedID ? 'selected' : ''}>自签证书（客户端需跳过校验）</option>`];
+  const opts = [`<option value="" ${!selectedID ? 'selected' : ''}>自签证书（免配置）</option>`];
   for (const c of siteCerts) {
-    const label = c.name && c.name !== c.domains ? `${c.name} (${c.domains})` : (c.domains || c.id);
+    const label = c.name && c.name !== c.domains ? `${c.name} · ${c.domains}` : (c.domains || c.id);
     opts.push(`<option value="${esc(c.id)}" data-domains="${esc(c.domains || '')}" ${selectedID === c.id ? 'selected' : ''}>🔒 ${esc(label)}</option>`);
   }
   return opts.join('');
 }
 
-function renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked) {
+function certPairHintText(certDomains) {
+  if (certDomains) {
+    return `已绑定证书 ${certDomains}：右侧域名须与证书一致，客户端自动校验证书（免跳过校验）`;
+  }
+  return '自签默认伪装 www.bing.com（可改其他正常大站如 www.apple.com，不懂保持默认即可）';
+}
+
+function renderCertDomainPair(proto, spec, siteCerts, locked) {
   const dis = locked ? 'disabled' : '';
-  const portField = `
-    <div class="form-row">
-      <label>监听端口（自选或随机）</label>
-      <div style="display:flex;gap:6px">
-        <input class="input mono proto-port-input" data-proto="${esc(p.id)}" type="number" min="1" max="65535" value="${curPort}" placeholder="${natRange ? esc(natRange) : '留空随机'}" ${dis}>
-        <button type="button" class="btn sm proto-rand-port" data-proto="${esc(p.id)}" title="随机可用端口" ${dis}>🎲</button>
+  const certID = spec.cert_id || '';
+  const selectedCert = certID ? siteCerts.find(c => c.id === certID) : null;
+  const certDomains = selectedCert ? (selectedCert.domains || '') : '';
+  const isTrusted = !!selectedCert;
+  const sniVal = spec.sni || (certDomains ? deriveHintSNI(certDomains, proto) : 'www.bing.com');
+
+  return `
+    <div class="proxy-cert-pair ${isTrusted ? 'is-trusted' : ''}" data-proto="${esc(proto)}">
+      <div class="proxy-pair-head">
+        <span>🔐 证书 ⇄ 对应域名</span>
+        <span class="badge ${isTrusted ? 'ok' : ''} proto-pair-badge" data-proto="${esc(proto)}">${isTrusted ? '✓ 真实证书' : '自签伪装'}</span>
+      </div>
+      <div class="proxy-pair-inputs">
+        <select class="input proxy-mini-input proto-cert-select" data-proto="${esc(proto)}" title="选择自签证书或复用主控证书库中的真实域名证书" ${dis}>
+          ${renderCertOptions(siteCerts, certID)}
+        </select>
+        <span class="proxy-pair-link" title="证书与右侧域名一一绑定">⇄</span>
+        <input class="input mono proxy-mini-input proto-sni-input" data-proto="${esc(proto)}" value="${esc(sniVal)}" placeholder="www.bing.com" title="TLS 握手域名 (SNI)，需与左侧证书匹配" ${dis}>
+      </div>
+      <div class="proxy-hint proto-pair-hint" data-proto="${esc(proto)}">${esc(certPairHintText(certDomains))}</div>
+    </div>
+  `;
+}
+
+function getProtoBadge(protoID) {
+  switch (protoID) {
+    case 'vless_reality': return `<span class="badge ok">新手首选</span>`;
+    case 'hysteria2': return `<span class="badge accent">高速抗丢包</span>`;
+    case 'tuic': return `<span class="badge accent">低延迟 UDP</span>`;
+    case 'ss2022': return `<span class="badge">轻量极速</span>`;
+    case 'vmess_ws': return `<span class="badge">可套 CDN</span>`;
+    case 'trojan': return `<span class="badge">兼容性好</span>`;
+    case 'socks5': return `<span class="badge warn">无加密</span>`;
+    default: return '';
+  }
+}
+
+function getProtoPlainDesc(p) {
+  switch (p.id) {
+    case 'vless_reality': return '不用买域名也不用配证书，抗封锁最稳';
+    case 'hysteria2': return '晚高峰丢包克星，默认温和 BBR 防打爆 NAT';
+    case 'tuic': return '新一代 QUIC 协议，看视频/游戏延迟低';
+    case 'ss2022': return '纯加密高速隧道，无需填任何域名或证书';
+    case 'vmess_ws': return '兼容老客户端，支持套 Cloudflare CDN 中转';
+    case 'trojan': return '标准 HTTPS 伪装，全平台客户端兼容性最好';
+    case 'socks5': return '标准带账号密码的代理入口（无 TLS 加密）';
+    default: return p.description || '';
+  }
+}
+
+function renderPortField(protoID, curPort, natRange, locked) {
+  const dis = locked ? 'disabled' : '';
+  return `
+    <div class="proxy-field">
+      <label>
+        <span>监听端口</span>
+        <span class="proxy-field-tag">${natRange ? esc(natRange) : '留空随机'}</span>
+      </label>
+      <div class="proxy-port-wrap">
+        <input class="input mono proxy-mini-input proto-port-input" data-proto="${esc(protoID)}" type="number" min="1" max="65535" value="${curPort}" placeholder="留空随机" ${dis}>
+        <button type="button" class="btn sm proto-rand-port" data-proto="${esc(protoID)}" title="随机可用端口" ${dis}>🎲</button>
       </div>
     </div>
   `;
+}
+
+function renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked) {
+  const dis = locked ? 'disabled' : '';
+  const portField = renderPortField(p.id, curPort, natRange, locked);
 
   switch (p.id) {
     case 'vless_reality': {
       const fp = spec.fingerprint || 'chrome';
+      const sniVal = spec.sni || 'www.apple.com';
       return `
-        <div class="form-grid" style="margin-top:8px">
+        <div class="proxy-row-2">
           ${portField}
-          <div class="form-row">
-            <label>Reality 偷取目标 SNI</label>
-            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="默认 www.apple.com" ${dis}>
-          </div>
-          <div class="form-row">
-            <label>客户端 uTLS 指纹</label>
-            <select class="input proto-fp-select" data-proto="${esc(p.id)}" ${dis}>
-              <option value="chrome" ${fp === 'chrome' ? 'selected' : ''}>Chrome（推荐）</option>
-              <option value="firefox" ${fp === 'firefox' ? 'selected' : ''}>Firefox</option>
-              <option value="safari" ${fp === 'safari' ? 'selected' : ''}>Safari</option>
-              <option value="ios" ${fp === 'ios' ? 'selected' : ''}>iOS</option>
-              <option value="edge" ${fp === 'edge' ? 'selected' : ''}>Edge</option>
-              <option value="random" ${fp === 'random' ? 'selected' : ''}>Random 随机</option>
-            </select>
+          <div class="proxy-field">
+            <label><span>伪装大站域名</span><span class="proxy-field-tag">借壳目标</span></label>
+            <input class="input mono proxy-mini-input proto-sni-input" data-proto="${esc(p.id)}" value="${esc(sniVal)}" placeholder="www.apple.com" ${dis}>
           </div>
         </div>
+        <div class="proxy-field">
+          <label><span>浏览器指纹模拟</span><span class="proxy-field-tag">默认 Chrome 即可</span></label>
+          <select class="input proxy-mini-input proto-fp-select" data-proto="${esc(p.id)}" ${dis}>
+            <option value="chrome" ${fp === 'chrome' ? 'selected' : ''}>Chrome（推荐默认）</option>
+            <option value="firefox" ${fp === 'firefox' ? 'selected' : ''}>Firefox</option>
+            <option value="safari" ${fp === 'safari' ? 'selected' : ''}>Safari</option>
+            <option value="ios" ${fp === 'ios' ? 'selected' : ''}>iOS</option>
+            <option value="edge" ${fp === 'edge' ? 'selected' : ''}>Edge</option>
+            <option value="random" ${fp === 'random' ? 'selected' : ''}>Random 随机</option>
+          </select>
+        </div>
+        <div class="proxy-hint">💡 新手最推荐：直接点「检测并开启」就能用，不用配证书。</div>
       `;
     }
 
@@ -141,45 +232,41 @@ function renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked) {
       const upVal = spec.up_mbps > 0 ? spec.up_mbps : '';
       const downVal = spec.down_mbps > 0 ? spec.down_mbps : '';
       return `
-        <div class="form-grid" style="margin-top:8px">
+        <div class="proxy-row-2">
           ${portField}
-          <div class="form-row">
-            <label>TLS 证书来源</label>
-            <select class="input proto-cert-select" data-proto="${esc(p.id)}" ${dis}>
-              ${renderCertOptions(siteCerts, spec.cert_id || '')}
-            </select>
-          </div>
-          <div class="form-row">
-            <label>TLS 域名 SNI</label>
-            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="默认 www.bing.com 或所选证书域名" ${dis}>
-          </div>
-          <div class="form-row" style="display:flex;align-items:flex-end">
-            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;margin-bottom:6px">
+          <div class="proxy-field">
+            <label><span>拥塞控速</span><span class="proxy-field-tag">NAT 必开</span></label>
+            <label class="proxy-toggle-tile" title="忽略客户端暴力带宽，改走温和 BBR，避免触发 NAT 商家风控">
               <input type="checkbox" class="proto-hy2-bbr" data-proto="${esc(p.id)}" ${ignoreBW ? 'checked' : ''} ${dis}>
-              <span>启用 BBR 拥塞控制（忽略暴力带宽，防打爆 NAT）</span>
+              <span>BBR 温和防打爆</span>
             </label>
           </div>
         </div>
-        <div class="form-grid proto-hy2-bw-wrap ${ignoreBW ? 'hidden' : ''}" data-proto="${esc(p.id)}" style="margin-top:6px">
-          <div class="form-row">
-            <label>服务端上行限速 Mbps（0 不限，仅限 10~2000）</label>
-            <input class="input mono proto-hy2-up" data-proto="${esc(p.id)}" type="number" min="0" max="2000" value="${upVal}" placeholder="留空或 0 不限（严禁填 1 或 10000）" ${dis}>
-          </div>
-          <div class="form-row">
-            <label>服务端下行限速 Mbps（0 不限，仅限 10~2000）</label>
-            <input class="input mono proto-hy2-down" data-proto="${esc(p.id)}" type="number" min="0" max="2000" value="${downVal}" placeholder="留空或 0 不限（严禁填 1 或 10000）" ${dis}>
-          </div>
-        </div>
-        <details style="margin-top:8px;font-size:12px">
-          <summary class="muted" style="cursor:pointer;user-select:none">高级伪装配置（网页回落 Masquerade / Salamander 混淆）</summary>
-          <div class="form-grid" style="margin-top:8px">
-            <div class="form-row">
-              <label>HTTP/3 回落伪装站点 (Masquerade)</label>
-              <input class="input mono proto-hy2-masq" data-proto="${esc(p.id)}" value="${esc(masq)}" placeholder="https://www.bing.com（留空关闭）" ${dis}>
+        ${renderCertDomainPair(p.id, spec, siteCerts, locked)}
+        <div class="proto-hy2-bw-wrap ${ignoreBW ? 'hidden' : ''}" data-proto="${esc(p.id)}">
+          <div class="proxy-row-2">
+            <div class="proxy-field">
+              <label><span>上行限速 Mbps</span><span class="proxy-field-tag">10~2000</span></label>
+              <input class="input mono proxy-mini-input proto-hy2-up" data-proto="${esc(p.id)}" type="number" min="0" max="2000" value="${upVal}" placeholder="0 不限" ${dis}>
             </div>
-            <div class="form-row">
-              <label>Salamander 混淆密码（可选）</label>
-              <input class="input mono proto-hy2-obfs" data-proto="${esc(p.id)}" value="${esc(spec.obfs_password || '')}" placeholder="留空不启用混淆" ${dis}>
+            <div class="proxy-field">
+              <label><span>下行限速 Mbps</span><span class="proxy-field-tag">10~2000</span></label>
+              <input class="input mono proxy-mini-input proto-hy2-down" data-proto="${esc(p.id)}" type="number" min="0" max="2000" value="${downVal}" placeholder="0 不限" ${dis}>
+            </div>
+          </div>
+          <div class="proxy-hint">仅允许填 0（不限）或 10~2000，系统已禁止填 1 或 10000 等极端值。</div>
+        </div>
+        <details class="proxy-adv-box">
+          <summary>高级伪装设置（网页回落 / 混淆 · 新手不用动）</summary>
+          <div class="proxy-adv-body">
+            <div class="proxy-field">
+              <label><span>HTTP/3 网页回落伪装</span><span class="proxy-field-tag">防探测</span></label>
+              <input class="input mono proxy-mini-input proto-hy2-masq" data-proto="${esc(p.id)}" value="${esc(masq)}" placeholder="https://www.bing.com" ${dis}>
+              <div class="proxy-hint">别人扫描端口时伪装成该网站，留空则关闭回落。</div>
+            </div>
+            <div class="proxy-field">
+              <label><span>Salamander 混淆密码</span><span class="proxy-field-tag">可选</span></label>
+              <input class="input mono proxy-mini-input proto-hy2-obfs" data-proto="${esc(p.id)}" value="${esc(spec.obfs_password || '')}" placeholder="留空不启用" ${dis}>
             </div>
           </div>
         </details>
@@ -189,110 +276,86 @@ function renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked) {
     case 'tuic': {
       const cc = spec.congestion_control || 'bbr';
       return `
-        <div class="form-grid" style="margin-top:8px">
+        <div class="proxy-row-2">
           ${portField}
-          <div class="form-row">
-            <label>TLS 证书来源</label>
-            <select class="input proto-cert-select" data-proto="${esc(p.id)}" ${dis}>
-              ${renderCertOptions(siteCerts, spec.cert_id || '')}
-            </select>
-          </div>
-          <div class="form-row">
-            <label>TLS 域名 SNI</label>
-            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="默认 www.bing.com 或所选证书域名" ${dis}>
-          </div>
-          <div class="form-row">
-            <label>拥塞控制算法</label>
-            <select class="input proto-cc-select" data-proto="${esc(p.id)}" ${dis}>
+          <div class="proxy-field">
+            <label><span>拥塞控制算法</span><span class="proxy-field-tag">推荐 BBR</span></label>
+            <select class="input proxy-mini-input proto-cc-select" data-proto="${esc(p.id)}" ${dis}>
               <option value="bbr" ${cc === 'bbr' ? 'selected' : ''}>BBR（推荐 · 温和抗丢包）</option>
               <option value="cubic" ${cc === 'cubic' ? 'selected' : ''}>Cubic</option>
               <option value="new_reno" ${cc === 'new_reno' ? 'selected' : ''}>NewReno</option>
             </select>
           </div>
         </div>
+        ${renderCertDomainPair(p.id, spec, siteCerts, locked)}
       `;
     }
 
     case 'ss2022': {
       const m = spec.method || '2022-blake3-aes-128-gcm';
       return `
-        <div class="form-grid" style="margin-top:8px">
+        <div class="proxy-row-2">
           ${portField}
-          <div class="form-row">
-            <label>AEAD-2022 加密套件</label>
-            <select class="input mono proto-method-select" data-proto="${esc(p.id)}" ${dis}>
-              <option value="2022-blake3-aes-128-gcm" ${m === '2022-blake3-aes-128-gcm' ? 'selected' : ''}>2022-blake3-aes-128-gcm（极速推荐）</option>
-              <option value="2022-blake3-aes-256-gcm" ${m === '2022-blake3-aes-256-gcm' ? 'selected' : ''}>2022-blake3-aes-256-gcm（高强度）</option>
-              <option value="2022-blake3-chacha20-poly1305" ${m === '2022-blake3-chacha20-poly1305' ? 'selected' : ''}>2022-blake3-chacha20-poly1305（无AES-NI推荐）</option>
+          <div class="proxy-field">
+            <label><span>加密算法</span><span class="proxy-field-tag">AEAD-2022</span></label>
+            <select class="input mono proxy-mini-input proto-method-select" data-proto="${esc(p.id)}" ${dis}>
+              <option value="2022-blake3-aes-128-gcm" ${m === '2022-blake3-aes-128-gcm' ? 'selected' : ''}>AES-128-GCM（极速推荐）</option>
+              <option value="2022-blake3-aes-256-gcm" ${m === '2022-blake3-aes-256-gcm' ? 'selected' : ''}>AES-256-GCM（高强度）</option>
+              <option value="2022-blake3-chacha20-poly1305" ${m === '2022-blake3-chacha20-poly1305' ? 'selected' : ''}>ChaCha20（无AES-NI推荐）</option>
             </select>
           </div>
         </div>
+        <div class="proxy-hint">💡 无需填任何域名或证书；防火墙自动同时放行 TCP 与 UDP。</div>
       `;
     }
 
     case 'vmess_ws': {
       const tlsOn = !!spec.tls_enabled;
       return `
-        <div class="form-grid" style="margin-top:8px">
+        <div class="proxy-row-2">
           ${portField}
-          <div class="form-row">
-            <label>WebSocket 路径 (Path)</label>
-            <input class="input mono proto-wspath-input" data-proto="${esc(p.id)}" value="${esc(spec.ws_path || '')}" placeholder="留空自动生成，如 /ws/xxxxxx" ${dis}>
+          <div class="proxy-field">
+            <label><span>WS 路径</span><span class="proxy-field-tag">可留空</span></label>
+            <input class="input mono proxy-mini-input proto-wspath-input" data-proto="${esc(p.id)}" value="${esc(spec.ws_path || '')}" placeholder="留空自动生成" ${dis}>
           </div>
-          <div class="form-row">
-            <label>CDN Host 域名（可选）</label>
-            <input class="input mono proto-wshost-input" data-proto="${esc(p.id)}" value="${esc(spec.ws_host || '')}" placeholder="套 Cloudflare 时填写域名" ${dis}>
+        </div>
+        <div class="proxy-row-2">
+          <div class="proxy-field">
+            <label><span>CDN 域名</span><span class="proxy-field-tag">套 CF 才填</span></label>
+            <input class="input mono proxy-mini-input proto-wshost-input" data-proto="${esc(p.id)}" value="${esc(spec.ws_host || '')}" placeholder="不套 CDN 留空" ${dis}>
           </div>
-          <div class="form-row" style="display:flex;align-items:flex-end">
-            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;margin-bottom:6px">
+          <div class="proxy-field">
+            <label><span>加密传输</span><span class="proxy-field-tag">直连建议开</span></label>
+            <label class="proxy-toggle-tile">
               <input type="checkbox" class="proto-vmess-tls" data-proto="${esc(p.id)}" ${tlsOn ? 'checked' : ''} ${dis}>
-              <span>启用服务端 TLS 加密（直连或 CF Full 模式）</span>
+              <span>启用服务端 TLS</span>
             </label>
           </div>
         </div>
-        <div class="form-grid proto-vmess-tls-wrap ${tlsOn ? '' : 'hidden'}" data-proto="${esc(p.id)}" style="margin-top:6px">
-          <div class="form-row">
-            <label>TLS 证书来源</label>
-            <select class="input proto-cert-select" data-proto="${esc(p.id)}" ${dis}>
-              ${renderCertOptions(siteCerts, spec.cert_id || '')}
-            </select>
-          </div>
-          <div class="form-row">
-            <label>TLS 域名 SNI</label>
-            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="留空复用 Host 或证书域名" ${dis}>
-          </div>
+        <div class="proto-vmess-tls-wrap ${tlsOn ? '' : 'hidden'}" data-proto="${esc(p.id)}">
+          ${renderCertDomainPair(p.id, spec, siteCerts, locked)}
         </div>
       `;
     }
 
     case 'trojan': {
       return `
-        <div class="form-grid" style="margin-top:8px">
-          ${portField}
-          <div class="form-row">
-            <label>TLS 证书来源</label>
-            <select class="input proto-cert-select" data-proto="${esc(p.id)}" ${dis}>
-              ${renderCertOptions(siteCerts, spec.cert_id || '')}
-            </select>
-          </div>
-          <div class="form-row">
-            <label>TLS 域名 SNI</label>
-            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="默认 www.bing.com 或所选证书域名" ${dis}>
-          </div>
-        </div>
+        ${portField}
+        ${renderCertDomainPair(p.id, spec, siteCerts, locked)}
       `;
     }
 
     case 'socks5': {
       return `
-        <div class="form-grid" style="margin-top:8px">
-          ${portField}
+        <div class="callout-warn" style="margin:0;padding:7px 10px;font-size:11.5px">
+          ⚠️ <strong>无加密明文协议</strong>：不具备抗审查能力，请勿直接暴露公网裸奔，仅建议配合防火墙严格白名单或内网中转使用。
         </div>
+        ${portField}
       `;
     }
 
     default:
-      return `<div class="form-grid" style="margin-top:8px">${portField}</div>`;
+      return portField;
   }
 }
 
@@ -309,7 +372,21 @@ function collectProtocolPayload(container, proto, natRange) {
   if (sniInp) payload.sni = sniInp.value.trim();
 
   const certSel = container.querySelector(`.proto-cert-select[data-proto="${proto}"]`);
-  if (certSel) payload.cert_id = certSel.value;
+  if (certSel) {
+    payload.cert_id = certSel.value;
+    const opt = certSel.selectedOptions && certSel.selectedOptions[0];
+    const certDomains = opt ? (opt.dataset.domains || '') : '';
+    const needsCertCheck = proto !== 'vmess_ws' || !!container.querySelector(`.proto-vmess-tls[data-proto="${proto}"]`)?.checked;
+    if (needsCertCheck && payload.cert_id && certDomains) {
+      if (!payload.sni) {
+        payload.sni = deriveHintSNI(certDomains, proto);
+        if (sniInp) sniInp.value = payload.sni;
+      } else if (!domainMatchesCert(payload.sni, certDomains)) {
+        const suggestion = deriveHintSNI(certDomains, proto);
+        throw new Error(`绑定域名「${payload.sni}」与所选证书「${certDomains}」不一致！请改为匹配域名${suggestion ? `（例如 ${suggestion}）` : ''}，或切回自签证书`);
+      }
+    }
+  }
 
   if (proto === 'vless_reality') {
     const fpSel = container.querySelector(`.proto-fp-select[data-proto="${proto}"]`);
@@ -501,6 +578,11 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
         <button id="btnEditNatRange" class="btn sm">${sm?.is_nat ? '⚙️ 配置 NAT 可用端口段' : '⚙️ NAT / 端口段设置'}</button>
       </div>
     </div>
+
+    <div class="proxy-guide-strip">
+      <span>💡 <strong>新手速选：</strong>不懂参数不用改，全部已有最优默认值！最稳选 <strong>VLESS + Reality</strong>，晚高峰提速选 <strong>Hysteria2</strong>，直接点「检测并开启」即可生成扫码链接。</span>
+    </div>
+
     ${missingStrictProxyPorts.length > 0 ? `
       <div class="callout-warn" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
         <span>⚠️ <strong>严格白名单模式提示：</strong>系统不会自动在严格白名单里放行梯子端口 <code class="mono">${missingStrictProxyPorts.join(', ')}</code>。如需外网连接，请亲手前往放行。</span>
@@ -535,7 +617,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       </div>
     ` : ''}
 
-    <div class="grid-cards">
+    <div class="proxy-proto-grid">
       ${(cat.protocols || []).map(p => {
         const rec = inbs[p.id];
         const spec = parsedSpecs[p.id] || {};
@@ -545,34 +627,32 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
         const fwOpened = curPort && (fwStrict ? isPortCovered(strictExemptPorts, curPort, transport) : isPortCovered(pubPorts, curPort, transport));
 
         return `
-          <div class="card" style="${isOn ? 'border-color:var(--ui-border-hi)' : ''}" data-proto-card="${esc(p.id)}">
+          <div class="card proxy-card" style="${isOn ? 'border-color:var(--ui-border-hi)' : ''}" data-proto-card="${esc(p.id)}">
             <div class="card-head">
-              <div>
-                <div class="card-title">${esc(p.name)}</div>
-                <div class="muted" style="font-size:11.5px">${esc(p.description)} · <span class="mono">${esc(fmtTransport(transport))}</span></div>
+              <div style="min-width:0">
+                <div class="proxy-title-row">
+                  <span class="card-title">${esc(p.name)}</span>
+                  ${getProtoBadge(p.id)}
+                  <span class="badge mono" style="font-size:10.5px">${esc(fmtTransport(transport))}</span>
+                </div>
+                <div class="proxy-sub">${esc(getProtoPlainDesc(p))}</div>
               </div>
-              <label class="switch">
+              <label class="switch" style="flex-shrink:0">
                 <input type="checkbox" class="proto-toggle" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${isOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
                 <span class="slider"></span>
               </label>
             </div>
 
-            ${p.id === 'socks5' && p.security_note ? `
-              <div class="callout-warn" style="margin:8px 0 4px;padding:7px 10px;font-size:11.5px">${esc(p.security_note)}</div>
-            ` : (p.security_note ? `
-              <div class="muted" style="font-size:11px;margin-top:6px;line-height:1.45">${esc(p.security_note)}</div>
-            ` : '')}
-
             ${renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked)}
 
             ${isOn ? `
-              <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--ui-border)">
+              <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--ui-border)">
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;flex-wrap:wrap;gap:6px">
-                  <span style="display:flex;align-items:center;flex-wrap:wrap;gap:6px">
-                    <span>监听端口：<strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>
-                    ${spec.cert_trusted ? `<span class="badge ok">🔒 真实证书</span>` : ''}
-                    ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR 合规</span>` : ''}
-                    ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '严格白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '严格白名单未放行' : '待放行'}</span>`) : ''}
+                  <span style="display:flex;align-items:center;flex-wrap:wrap;gap:5px">
+                    <span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>
+                    ${spec.cert_trusted ? `<span class="badge ok">🔒 真证书</span>` : ''}
+                    ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR</span>` : ''}
+                    ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '白名单未放行' : '待放行'}</span>`) : ''}
                   </span>
                   <div class="btn-row">
                     <button class="btn sm primary proto-copy" data-uri="${esc(rec.share_uri)}">复制链接</button>
@@ -580,15 +660,15 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
                     <button class="btn sm proto-regen" data-proto="${esc(p.id)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
                   </div>
                 </div>
-                <div class="code-box" style="font-size:11px;max-height:78px;overflow-y:auto">${esc(rec.share_uri)}</div>
+                <div class="code-box" style="font-size:11px;max-height:74px;overflow-y:auto">${esc(rec.share_uri)}</div>
                 <div style="display:flex;justify-content:center">
-                  <div class="qr-box">${renderQRSvg(rec.share_uri, 136)}</div>
+                  <div class="qr-box">${renderQRSvg(rec.share_uri, 132)}</div>
                 </div>
               </div>
             ` : `
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
-                <span class="muted" style="font-size:11.5px">开启前将自动检测 ${esc(fmtTransport(transport))} 端口占用与防火墙状态</span>
-                <button class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${locked ? 'disabled' : ''}>检测并开启</button>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto;padding-top:6px">
+                <span class="proxy-hint" style="margin:0">开启前自动检测 ${esc(fmtTransport(transport))} 端口与防火墙</span>
+                <button class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" style="flex-shrink:0" ${locked ? 'disabled' : ''}>检测并开启</button>
               </div>
             `}
           </div>
@@ -612,16 +692,41 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     };
   });
 
+  // Live 1-to-1 Cert ⇄ Domain binding
   container.querySelectorAll('.proto-cert-select').forEach(sel => {
     sel.onchange = () => {
+      const proto = sel.dataset.proto;
       const opt = sel.selectedOptions && sel.selectedOptions[0];
       const domains = opt ? (opt.dataset.domains || '') : '';
-      const sniInp = container.querySelector(`.proto-sni-input[data-proto="${sel.dataset.proto}"]`);
-      if (sniInp && domains) {
+      const isTrusted = !!sel.value && !!domains;
+
+      const pairBox = container.querySelector(`.proxy-cert-pair[data-proto="${proto}"]`);
+      if (pairBox) pairBox.classList.toggle('is-trusted', isTrusted);
+
+      const badge = container.querySelector(`.proto-pair-badge[data-proto="${proto}"]`);
+      if (badge) {
+        badge.textContent = isTrusted ? '✓ 真实证书' : '自签伪装';
+        badge.classList.toggle('ok', isTrusted);
+      }
+
+      const hintEl = container.querySelector(`.proto-pair-hint[data-proto="${proto}"]`);
+      if (hintEl) hintEl.textContent = certPairHintText(isTrusted ? domains : '');
+
+      const sniInp = container.querySelector(`.proto-sni-input[data-proto="${proto}"]`);
+      if (sniInp) {
         const cur = sniInp.value.trim();
-        if (!cur || cur === 'www.bing.com') {
-          const hint = deriveHintSNI(domains, sel.dataset.proto);
-          if (hint) sniInp.value = hint;
+        if (isTrusted) {
+          // Auto-fill matching domain unless user already typed a domain matching this cert
+          if (!cur || !domainMatchesCert(cur, domains)) {
+            const hint = deriveHintSNI(domains, proto);
+            if (hint) sniInp.value = hint;
+          }
+        } else {
+          // Switched back to self-signed: restore www.bing.com if current value belonged to a real cert or was empty
+          const matchedAnyCert = siteCerts.some(c => domainMatchesCert(cur, c.domains));
+          if (!cur || matchedAnyCert) {
+            sniInp.value = 'www.bing.com';
+          }
         }
       }
     };
