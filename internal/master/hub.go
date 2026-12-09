@@ -93,6 +93,14 @@ type Hub struct {
 
 	firstTakeoverMu   sync.Mutex
 	firstTakeoverBusy map[string]bool
+
+	blDiffMu             sync.Mutex
+	blDiffTimer          *time.Timer
+	blDiffWindow         time.Duration
+	blDiffVer            int64
+	blDiffAdd            map[string]protocol.BlacklistEntry
+	blDiffRemove         map[string]bool
+	onBlacklistBroadcast func(protocol.BlacklistDiffPayload)
 }
 
 type nodeRuntimeSnapshot struct {
@@ -129,6 +137,7 @@ func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier
 		nodeTunnels:       make(map[string]map[string]*agentTunnelConn),
 		sshBridges:        make(map[string]*sshTunnelBridge),
 		firstTakeoverBusy: make(map[string]bool),
+		blDiffWindow:      15 * time.Second,
 		correlator:        firewall.NewCorrelator(store, cfg.Firewall),
 	}
 	h.LoadBanPolicy()
@@ -889,6 +898,14 @@ func (h *Hub) OnlineCount() int {
 }
 
 func (h *Hub) CloseAll() error {
+	h.blDiffMu.Lock()
+	if h.blDiffTimer != nil {
+		h.blDiffTimer.Stop()
+		h.blDiffTimer = nil
+	}
+	h.blDiffAdd = nil
+	h.blDiffRemove = nil
+	h.blDiffMu.Unlock()
 	h.CloseAllSSHTunnelBridges()
 	h.mu.Lock()
 	defer h.mu.Unlock()

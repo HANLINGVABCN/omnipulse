@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -343,13 +344,149 @@ func (h *Hub) handleThreatEvent(ev protocol.ThreatEventPayload) {
 		h.logger.Info("firewall threat evaluated", "node_id", ev.NodeID, "source_ip", ev.SourceIP, "category", ev.Category, "action", action)
 	}
 	if diff != nil {
-		h.BroadcastBlacklistDiff(*diff)
+		h.EnqueueBlacklistDiff(*diff)
 		h.mu.RLock(); cb := h.onClusterBanFn; h.mu.RUnlock()
 		if cb != nil { for _, e := range diff.Add { cb(e) } }
 	}
 }
 
+// EnqueueBlacklistDiff coalesces automated incremental blacklist updates (port scans, honeypot,
+// auto-bans) over a short window (default 15s) so burstable low-CPU nodes apply one batched
+// nftables update instead of spawning nft processes on every individual scan event.
+func (h *Hub) EnqueueBlacklistDiff(diff protocol.BlacklistDiffPayload) {
+	if diff.FullSync {
+		h.BroadcastBlacklistDiff(diff)
+		return
+	}
+	if len(diff.Add) == 0 && len(diff.Remove) == 0 {
+		return
+	}
+	const maxCoalescedItems = 200
+	var flushNow *protocol.BlacklistDiffPayload
+
+	h.blDiffMu.Lock()
+	h.mergePendingBlacklistDiffLocked(diff)
+	if len(h.blDiffAdd)+len(h.blDiffRemove) >= maxCoalescedItems {
+		flushNow = h.takePendingBlacklistDiffLocked()
+	} else if h.blDiffTimer == nil {
+		win := h.blDiffWindow
+		if win <= 0 {
+			win = 15 * time.Second
+		}
+		h.blDiffTimer = time.AfterFunc(win, h.FlushBlacklistDiff)
+	}
+	h.blDiffMu.Unlock()
+
+	if flushNow != nil {
+		h.broadcastBlacklistDiffNow(*flushNow)
+	}
+}
+
+// FlushBlacklistDiff immediately broadcasts any pending coalesced blacklist diff.
+func (h *Hub) FlushBlacklistDiff() {
+	h.blDiffMu.Lock()
+	diff := h.takePendingBlacklistDiffLocked()
+	h.blDiffMu.Unlock()
+	if diff != nil {
+		h.broadcastBlacklistDiffNow(*diff)
+	}
+}
+
+func (h *Hub) mergePendingBlacklistDiffLocked(diff protocol.BlacklistDiffPayload) {
+	if diff.Version > h.blDiffVer {
+		h.blDiffVer = diff.Version
+	}
+	if h.blDiffAdd == nil {
+		h.blDiffAdd = make(map[string]protocol.BlacklistEntry)
+	}
+	if h.blDiffRemove == nil {
+		h.blDiffRemove = make(map[string]bool)
+	}
+	for _, rem := range diff.Remove {
+		key := strings.TrimSpace(rem)
+		if key == "" {
+			continue
+		}
+		delete(h.blDiffAdd, key)
+		h.blDiffRemove[key] = true
+	}
+	for _, add := range diff.Add {
+		key := strings.TrimSpace(add.CIDR)
+		if key == "" {
+			continue
+		}
+		delete(h.blDiffRemove, key)
+		h.blDiffAdd[key] = add
+	}
+}
+
+func (h *Hub) takePendingBlacklistDiffLocked() *protocol.BlacklistDiffPayload {
+	if h.blDiffTimer != nil {
+		h.blDiffTimer.Stop()
+		h.blDiffTimer = nil
+	}
+	if len(h.blDiffAdd) == 0 && len(h.blDiffRemove) == 0 {
+		return nil
+	}
+	out := &protocol.BlacklistDiffPayload{
+		Version: h.blDiffVer,
+	}
+	if len(h.blDiffAdd) > 0 {
+		keys := make([]string, 0, len(h.blDiffAdd))
+		for k := range h.blDiffAdd {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out.Add = make([]protocol.BlacklistEntry, 0, len(keys))
+		for _, k := range keys {
+			out.Add = append(out.Add, h.blDiffAdd[k])
+		}
+	}
+	if len(h.blDiffRemove) > 0 {
+		out.Remove = make([]string, 0, len(h.blDiffRemove))
+		for k := range h.blDiffRemove {
+			out.Remove = append(out.Remove, k)
+		}
+		sort.Strings(out.Remove)
+	}
+	h.blDiffAdd = nil
+	h.blDiffRemove = nil
+	return out
+}
+
 func (h *Hub) BroadcastBlacklistDiff(diff protocol.BlacklistDiffPayload) {
+	if diff.FullSync {
+		// FullSync supersedes any queued incremental diffs.
+		h.blDiffMu.Lock()
+		if h.blDiffTimer != nil {
+			h.blDiffTimer.Stop()
+			h.blDiffTimer = nil
+		}
+		h.blDiffAdd = nil
+		h.blDiffRemove = nil
+		h.blDiffVer = diff.Version
+		h.blDiffMu.Unlock()
+		h.broadcastBlacklistDiffNow(diff)
+		return
+	}
+	// Merge with any queued incremental diffs and flush immediately so manual UI actions
+	// stay snappy while preserving strict monotonic version ordering.
+	h.blDiffMu.Lock()
+	h.mergePendingBlacklistDiffLocked(diff)
+	merged := h.takePendingBlacklistDiffLocked()
+	h.blDiffMu.Unlock()
+	if merged != nil {
+		h.broadcastBlacklistDiffNow(*merged)
+	}
+}
+
+func (h *Hub) broadcastBlacklistDiffNow(diff protocol.BlacklistDiffPayload) {
+	h.blDiffMu.Lock()
+	hook := h.onBlacklistBroadcast
+	h.blDiffMu.Unlock()
+	if hook != nil {
+		hook(diff)
+	}
 	policies, err := h.store.ListFirewallPolicies()
 	if err != nil {
 		return

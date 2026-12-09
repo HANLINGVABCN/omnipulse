@@ -36,6 +36,11 @@ type AgentController struct {
 	stateFile        string
 	appliedHash      string
 	onRollback       func()
+	blockedPkts      uint64
+	blockedPktsAt    time.Time
+	blockedPktsTTL   time.Duration
+	hashTimer        *time.Timer
+	hashPersistDelay time.Duration
 }
 
 type tableChecker interface {
@@ -66,6 +71,7 @@ func (c *AgentController) SetStateFile(path string) {
 }
 
 func (c *AgentController) saveAppliedHashLocked(hash string, blVer, rev int64) {
+	c.stopHashTimerLocked()
 	c.appliedHash = hash
 	if c.stateFile == "" {
 		return
@@ -77,6 +83,53 @@ func (c *AgentController) saveAppliedHashLocked(hash string, blVer, rev int64) {
 	_ = os.MkdirAll(filepath.Dir(c.stateFile), 0755)
 	raw, _ := json.Marshal(persistedFirewallState{Hash: hash, BlacklistVersion: blVer, Revision: rev})
 	_ = os.WriteFile(c.stateFile, raw, 0600)
+}
+
+func (c *AgentController) stopHashTimerLocked() {
+	if c.hashTimer != nil {
+		c.hashTimer.Stop()
+		c.hashTimer = nil
+	}
+}
+
+// scheduleStatePersistLocked defers the expensive 30k-entry ComputeFirewallSpecHash + disk write
+// after incremental blacklist diffs so burstable low-CPU VMs don't sort & SHA256 megabytes on every ban.
+func (c *AgentController) scheduleStatePersistLocked() {
+	if c.stateFile == "" || c.currentSpec == nil {
+		return
+	}
+	if c.hashTimer != nil {
+		return // already scheduled; latest currentSpec will be persisted when timer fires
+	}
+	delay := c.hashPersistDelay
+	if delay <= 0 {
+		delay = 45 * time.Second
+	}
+	c.hashTimer = time.AfterFunc(delay, func() {
+		c.mu.Lock()
+		c.hashTimer = nil
+		if c.currentSpec == nil || !c.takeoverEnabled || c.stateFile == "" {
+			c.mu.Unlock()
+			return
+		}
+		specCopy := *c.currentSpec
+		specCopy.Blacklist = append([]protocol.BlacklistEntry(nil), c.currentSpec.Blacklist...)
+		blVer := c.blacklistVersion
+		rev := c.appliedRevision
+		stateFile := c.stateFile
+		c.mu.Unlock()
+
+		hash := ComputeFirewallSpecHash(specCopy)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if !c.takeoverEnabled || c.stateFile != stateFile || c.blacklistVersion != blVer {
+			return
+		}
+		c.appliedHash = hash
+		_ = os.MkdirAll(filepath.Dir(stateFile), 0755)
+		raw, _ := json.Marshal(persistedFirewallState{Hash: hash, BlacklistVersion: blVer, Revision: rev})
+		_ = os.WriteFile(stateFile, raw, 0600)
+	})
 }
 
 func ComputeFirewallSpecHash(spec protocol.FirewallAgentConfig) string {
@@ -127,9 +180,11 @@ func NewAgentController(driver Driver, logger *slog.Logger) *AgentController {
 		logger = slog.Default()
 	}
 	return &AgentController{
-		driver: driver,
-		logger: logger,
-		state:  "inactive",
+		driver:           driver,
+		logger:           logger,
+		state:            "inactive",
+		blockedPktsTTL:   60 * time.Second,
+		hashPersistDelay: 45 * time.Second,
 	}
 }
 
@@ -171,6 +226,8 @@ func (c *AgentController) Apply(ctx context.Context, spec protocol.FirewallAgent
 		c.blacklistCount = 0
 		c.lastErr = ""
 		c.currentSpec = nil
+		c.blockedPkts = 0
+		c.blockedPktsAt = time.Time{}
 		c.saveAppliedHashLocked("", 0, spec.Revision)
 		return nil
 	}
@@ -263,6 +320,8 @@ func (c *AgentController) Rollback(ctx context.Context) error {
 	c.pendingRevision = 0
 	c.confirmDeadline = nil
 	c.currentSpec = nil
+	c.blockedPkts = 0
+	c.blockedPktsAt = time.Time{}
 	c.saveAppliedHashLocked("", 0, 0)
 	if err != nil {
 		c.lastErr = err.Error()
@@ -293,6 +352,8 @@ func (c *AgentController) rollbackIfUnconfirmed(rev int64) {
 	c.confirmDeadline = nil
 	c.lastErr = "confirmation timeout exceeded; auto-rolled back for safety"
 	c.currentSpec = nil
+	c.blockedPkts = 0
+	c.blockedPktsAt = time.Time{}
 	c.saveAppliedHashLocked("", 0, 0)
 	cb := c.onRollback
 	c.mu.Unlock()
@@ -345,6 +406,12 @@ func (c *AgentController) ApplyBlacklistDiff(ctx context.Context, diff protocol.
 		c.saveAppliedHashLocked(ComputeFirewallSpecHash(cp), diff.Version, c.appliedRevision)
 		return nil
 	}
+	if !diff.FullSync && len(diff.Add) == 0 && len(diff.Remove) == 0 {
+		if diff.Version > c.blacklistVersion {
+			c.blacklistVersion = diff.Version
+		}
+		return nil
+	}
 	var updatedSpec *protocol.FirewallAgentConfig
 	if c.currentSpec != nil {
 		cp := *c.currentSpec
@@ -359,6 +426,7 @@ func (c *AgentController) ApplyBlacklistDiff(ctx context.Context, diff protocol.
 				c.blacklistVersion = diff.Version
 				c.blacklistCount = len(updatedSpec.Blacklist)
 				c.lastErr = ""
+				c.scheduleStatePersistLocked()
 				return nil
 			} else {
 				c.lastErr = reloadErr.Error()
@@ -380,7 +448,7 @@ func (c *AgentController) ApplyBlacklistDiff(ctx context.Context, diff protocol.
 	c.blacklistVersion = diff.Version
 	c.lastErr = ""
 	if c.currentSpec != nil {
-		c.saveAppliedHashLocked(ComputeFirewallSpecHash(*c.currentSpec), diff.Version, c.appliedRevision)
+		c.scheduleStatePersistLocked()
 	}
 	return nil
 }
@@ -396,6 +464,9 @@ func (c *AgentController) Disable(ctx context.Context) error {
 	c.pendingRevision = 0
 	c.confirmDeadline = nil
 	c.currentSpec = nil
+	c.blockedPkts = 0
+	c.blockedPktsAt = time.Time{}
+	c.stopHashTimerLocked()
 	if err != nil {
 		c.lastErr = err.Error()
 	} else {
@@ -423,10 +494,24 @@ func (c *AgentController) Status(ctx context.Context) *protocol.FirewallRuntimeS
 		LastErr:         c.lastErr,
 	}
 	active := c.takeoverEnabled
+	ttl := c.blockedPktsTTL
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	needRead := active && (c.blockedPktsAt.IsZero() || time.Since(c.blockedPktsAt) >= ttl)
+	if active && !needRead {
+		st.BlockedPackets = c.blockedPkts
+	}
 	c.mu.Unlock()
-	if active {
+	if needRead {
 		if pkts, err := c.driver.ReadBlockedPackets(ctx); err == nil {
 			st.BlockedPackets = pkts
+			c.mu.Lock()
+			if c.takeoverEnabled {
+				c.blockedPkts = pkts
+				c.blockedPktsAt = time.Now()
+			}
+			c.mu.Unlock()
 		}
 	}
 	return st

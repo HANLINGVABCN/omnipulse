@@ -3,6 +3,7 @@ package firewall
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -460,5 +461,129 @@ func TestWatchdogSkipsRedundantReloadAcrossRestart(t *testing.T) {
 	}
 	if len(drv2.Applied) != 1 {
 		t.Fatalf("expected changed ruleset to invoke ApplyRuleset, got %d", len(drv2.Applied))
+	}
+}
+
+func TestNftCLIDriverSinglePassApplyAndFastDiff(t *testing.T) {
+	type call struct {
+		args   []string
+		script string
+	}
+	var calls []call
+	drv := &NftCLIDriver{
+		NftBin: "nft",
+		runFn: func(_ context.Context, script string, args ...string) error {
+			calls = append(calls, call{args: append([]string(nil), args...), script: script})
+			return nil
+		},
+	}
+
+	spec := protocol.FirewallAgentConfig{
+		TakeoverEnabled: true,
+		Blacklist:       []protocol.BlacklistEntry{{CIDR: "198.51.100.1", TTLSec: 3600}},
+	}
+	if err := drv.ApplyRuleset(context.Background(), spec); err != nil {
+		t.Fatalf("ApplyRuleset: %v", err)
+	}
+	if len(calls) != 1 || len(calls[0].args) != 2 || calls[0].args[0] != "-f" {
+		t.Fatalf("expected single atomic `-f -` ApplyRuleset call (no redundant -c), got %+v", calls)
+	}
+
+	calls = nil
+	if err := drv.CheckRuleset(context.Background(), spec); err != nil {
+		t.Fatalf("CheckRuleset: %v", err)
+	}
+	if len(calls) != 1 || len(calls[0].args) != 3 || calls[0].args[0] != "-c" {
+		t.Fatalf("expected CheckRuleset to pass `-c -f -`, got %+v", calls)
+	}
+
+	// Pure new-IP incremental diff should run ONE `add element` call with zero pre-deletes.
+	calls = nil
+	err := drv.UpdateBlacklistDiff(context.Background(), protocol.BlacklistDiffPayload{
+		Version: 10,
+		Add:     []protocol.BlacklistEntry{{CIDR: "203.0.113.5", TTLSec: 86400}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateBlacklistDiff fast path: %v", err)
+	}
+	if len(calls) != 1 || !strings.Contains(calls[0].script, "add element") || strings.Contains(calls[0].script, "delete element") {
+		t.Fatalf("expected 1 add-only nft call on fast path, got %d calls: %+v", len(calls), calls)
+	}
+
+	// Overlap error on add should automatically pre-delete colliding CIDRs and retry add once.
+	calls = nil
+	addAttempts := 0
+	drv.runFn = func(_ context.Context, script string, args ...string) error {
+		calls = append(calls, call{args: append([]string(nil), args...), script: script})
+		if strings.Contains(script, "add element") {
+			addAttempts++
+			if addAttempts == 1 {
+				return fmt.Errorf("nft -f -: exit status 1 (Error: interval overlaps with an existing one)")
+			}
+		}
+		return nil
+	}
+	err = drv.UpdateBlacklistDiff(context.Background(), protocol.BlacklistDiffPayload{
+		Version: 11,
+		Add:     []protocol.BlacklistEntry{{CIDR: "203.0.113.5", TTLSec: 0}},
+	})
+	if err != nil {
+		t.Fatalf("UpdateBlacklistDiff overlap retry failed: %v", err)
+	}
+	if len(calls) != 3 || !strings.Contains(calls[0].script, "add element") || !strings.Contains(calls[1].script, "delete element") || !strings.Contains(calls[2].script, "add element") {
+		t.Fatalf("expected add -> delete -> retry add sequence, got %+v", calls)
+	}
+}
+
+func TestWatchdogStatusCachesBlockedPacketsAndDebouncesHash(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "fw_applied_state.json")
+	drv := &MockDriver{}
+	ctrl := NewAgentController(drv, nil)
+	ctrl.blockedPktsTTL = 5 * time.Second
+	ctrl.hashPersistDelay = 80 * time.Millisecond
+	ctrl.SetStateFile(statePath)
+
+	spec := protocol.FirewallAgentConfig{
+		TakeoverEnabled:  true,
+		Revision:         1,
+		BlacklistVersion: 1,
+		Blacklist:        []protocol.BlacklistEntry{{CIDR: "198.51.100.1", TTLSec: 0}},
+	}
+	if err := ctrl.Apply(context.Background(), spec); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	// Multiple Status() calls within TTL should only invoke ReadBlockedPackets once.
+	for i := 0; i < 5; i++ {
+		st := ctrl.Status(context.Background())
+		if st.BlockedPackets != 42 {
+			t.Fatalf("expected cached blocked packets 42, got %d", st.BlockedPackets)
+		}
+	}
+	if drv.ReadBlockedCount != 1 {
+		t.Fatalf("expected ReadBlockedPackets cached to 1 call, got %d", drv.ReadBlockedCount)
+	}
+
+	// Incremental diffs should debounce persisting fw_applied_state.json and write the latest version once.
+	if err := ctrl.ApplyBlacklistDiff(context.Background(), protocol.BlacklistDiffPayload{
+		Version: 2,
+		Add:     []protocol.BlacklistEntry{{CIDR: "198.51.100.2", TTLSec: 3600}},
+	}); err != nil {
+		t.Fatalf("diff 2: %v", err)
+	}
+	if err := ctrl.ApplyBlacklistDiff(context.Background(), protocol.BlacklistDiffPayload{
+		Version: 3,
+		Add:     []protocol.BlacklistEntry{{CIDR: "198.51.100.3", TTLSec: 3600}},
+	}); err != nil {
+		t.Fatalf("diff 3: %v", err)
+	}
+
+	time.Sleep(180 * time.Millisecond)
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read persisted state: %v", err)
+	}
+	if !strings.Contains(string(raw), `"blacklist_version":3`) {
+		t.Fatalf("expected debounced state file updated to blacklist_version 3, got %s", string(raw))
 	}
 }

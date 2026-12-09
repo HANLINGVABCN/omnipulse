@@ -201,10 +201,15 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 			ttlSec = int64(ttlMin) * 60
 		}
 		if ver, err := s.store.UpsertFirewallBlacklist(ip, reason, "master-guard", exp); err == nil {
-			s.hub.BroadcastBlacklistDiff(protocol.BlacklistDiffPayload{
+			diff := protocol.BlacklistDiffPayload{
 				Version: ver,
 				Add:     []protocol.BlacklistEntry{{CIDR: ip, TTLSec: ttlSec, ExpiresAt: exp, Reason: reason}},
-			})
+			}
+			if isManual {
+				s.hub.BroadcastBlacklistDiff(diff)
+			} else {
+				s.hub.EnqueueBlacklistDiff(diff)
+			}
 			s.refreshGuardFirewallMemory()
 		}
 	})

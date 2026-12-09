@@ -19,13 +19,14 @@ type Driver interface {
 
 // MockDriver is an in-memory Driver implementation for safe testing without modifying host nftables.
 type MockDriver struct {
-	mu           sync.Mutex
-	Applied      []protocol.FirewallAgentConfig
-	Checked      []protocol.FirewallAgentConfig
-	Diffs        []protocol.BlacklistDiffPayload
-	DestroyCount int
-	CheckErr     error
-	DiffErr      error
+	mu               sync.Mutex
+	Applied          []protocol.FirewallAgentConfig
+	Checked          []protocol.FirewallAgentConfig
+	Diffs            []protocol.BlacklistDiffPayload
+	DestroyCount     int
+	ReadBlockedCount int
+	CheckErr         error
+	DiffErr          error
 }
 
 func (m *MockDriver) CheckRuleset(_ context.Context, spec protocol.FirewallAgentConfig) error {
@@ -60,5 +61,8 @@ func (m *MockDriver) Destroy(_ context.Context) error {
 }
 
 func (m *MockDriver) ReadBlockedPackets(_ context.Context) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ReadBlockedCount++
 	return 42, nil
 }
