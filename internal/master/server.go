@@ -41,7 +41,7 @@ import (
 var webFS embed.FS
 
 // Strict Zero-Leak CSP: completely blocks external fonts, Google telemetry, or CDN scripts.
-const strictCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self';"
+const strictCSP = "default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self';"
 const embedCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self';"
 
 var safeNodeIDRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,40}$`)
@@ -692,6 +692,8 @@ func isWebDAVPath(p string) bool {
 func isBenignStaticPath(p string) bool {
 	low := strings.ToLower(p)
 	return low == "/favicon.ico" || low == "/robots.txt" || low == "/apple-touch-icon.png" ||
+		low == "/manifest.webmanifest" || low == "/sw.js" ||
+		strings.HasPrefix(low, "/icons/") ||
 		strings.HasPrefix(low, "/css/") || strings.HasPrefix(low, "/js/")
 }
 
@@ -754,7 +756,10 @@ func (s *Server) routes() {
 			}
 			if st, statErr := fs.Stat(sub, clean); statErr == nil && !st.IsDir() {
 				ext := strings.ToLower(path.Ext(clean))
-				isVersionedAsset := strings.TrimSpace(r.URL.Query().Get("v")) != "" &&
+				if clean == "sw.js" {
+					w.Header().Set("Service-Worker-Allowed", "/")
+				}
+				isVersionedAsset := clean != "sw.js" && strings.TrimSpace(r.URL.Query().Get("v")) != "" &&
 					(ext == ".js" || ext == ".css" || ext == ".svg" || ext == ".png" || ext == ".woff2" || ext == ".ico")
 				if isVersionedAsset {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
@@ -762,15 +767,18 @@ func (s *Server) routes() {
 					w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 					w.Header().Set("Pragma", "no-cache")
 				}
-				// Compress text assets (JS/CSS/SVG/HTML/JSON) when client supports gzip to cut high-RTT tunnel latency.
+				// Compress text assets (JS/CSS/SVG/HTML/JSON/WebManifest) when client supports gzip to cut high-RTT tunnel latency.
 				if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
 					strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") &&
-					(ext == ".js" || ext == ".css" || ext == ".svg" || ext == ".html" || ext == ".json") {
+					(ext == ".js" || ext == ".css" || ext == ".svg" || ext == ".html" || ext == ".json" || ext == ".webmanifest") {
 					if rawAsset, rErr := fs.ReadFile(sub, clean); rErr == nil {
 						setStaticContentType(w, ext)
 						writeMaybeGzip(w, r, rawAsset)
 						return
 					}
+				}
+				if ext == ".webmanifest" {
+					setStaticContentType(w, ext)
 				}
 				fileSrv.ServeHTTP(w, r)
 				return
@@ -2396,6 +2404,8 @@ func setStaticContentType(w http.ResponseWriter, ext string) {
 		w.Header().Set("Content-Type", "image/svg+xml")
 	case ".json":
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	case ".webmanifest":
+		w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 	case ".html":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}

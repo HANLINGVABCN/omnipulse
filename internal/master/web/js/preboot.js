@@ -82,6 +82,8 @@
     var titleEl = document.getElementById('mobileViewTitle');
     if (titleEl && TITLES[view]) titleEl.textContent = TITLES[view];
     if (TITLES[view]) document.title = 'OmniPulse — ' + TITLES[view];
+    var tc = document.querySelector('meta[name="theme-color"]');
+    if (tc) tc.setAttribute('content', resolved === 'light' ? '#f6f7f9' : '#0b0f17');
   }
 
   if (document.readyState === 'loading') {
@@ -89,4 +91,12 @@
   } else {
     syncChrome();
   }
+
+  try {
+    if ('serviceWorker' in navigator && (window.isSecureContext || location.hostname === 'localhost')) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {});
+      }, { once: true });
+    }
+  } catch (e) {}
 })();
