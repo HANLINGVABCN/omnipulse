@@ -5,41 +5,27 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/HANLINGVABCN/omnipulse/internal/config"
 	"github.com/HANLINGVABCN/omnipulse/internal/security"
 	"github.com/HANLINGVABCN/omnipulse/internal/storage"
 )
 
 func newDynamicWhitelistTestServer(t *testing.T, totpSecret string) (*Server, string) {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "master.db")
-	st, err := storage.Open(dbPath)
-	if err != nil {
-		t.Fatalf("storage.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	cfg := config.DefaultMasterConfig()
-	cfg.DatabasePath = dbPath
-	cfg.Web.Enabled = true
-	cfg.Web.Username = "admin"
-	cfg.Auth.WebToken = "test-admin-tok"
+	srv, _, tok := newTestMaster(t)
 	if totpSecret != "" {
-		cfg.Web.TOTPEnabled = true
-		cfg.Web.TOTPSecret = totpSecret
+		srv.rtMu.Lock()
+		srv.cfg.Web.TOTPEnabled = true
+		srv.cfg.Web.TOTPSecret = totpSecret
+		srv.rtMu.Unlock()
 	}
-	srv := NewServer(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	return srv, cfg.Auth.WebToken
+	return srv, tok
 }
 
 func TestDDNSWhitelistResolveAndUpdate(t *testing.T) {
