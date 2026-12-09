@@ -954,6 +954,20 @@ func sanitizeHeartbeatPublicIPs(hb *protocol.HeartbeatPayload) {
 			hb.PublicIPv6 = ""
 		}
 	}
+	// Backfill PublicIPv4 / PublicIPv6 from agent DetectedIPs (format "publicIP" or "publicIP@localBind")
+	// so nodes without IP-care profiles (e.g. dual-stack Azure/Oracle/GCP) still report real public IPv6/IPv4!
+	if hb.PublicIPv4 == "" || hb.PublicIPv6 == "" {
+		for _, raw := range hb.DetectedIPs {
+			cand := strings.TrimSpace(strings.SplitN(raw, "@", 2)[0])
+			if pub, err := security.ValidatePublicIP(cand); err == nil {
+				if pub.Is4() && hb.PublicIPv4 == "" {
+					hb.PublicIPv4 = pub.String()
+				} else if pub.Is6() && hb.PublicIPv6 == "" {
+					hb.PublicIPv6 = pub.String()
+				}
+			}
+		}
+	}
 }
 
 func (h *Hub) SetExtractClientIPFunc(fn func(r *http.Request) string) {

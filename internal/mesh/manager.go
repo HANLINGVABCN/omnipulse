@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -25,6 +26,15 @@ import (
 )
 
 const easytierFallbackVersion = "2.6.4"
+
+func hostSupportsIPv6Listen() bool {
+	ln, err := net.Listen("tcp6", "[::]:0")
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
 
 // BuildEasyTierArgs builds deterministic CLI flags for easytier-core.
 // It ALWAYS passes --enable-exit-node=false and --dev-name et0 to guarantee zero default-route hijacking.
@@ -46,9 +56,19 @@ func BuildEasyTierArgs(nodeID string, cfg protocol.MeshAgentConfig) []string {
 	} else {
 		args = append(args, "--ipv4", fmt.Sprintf("%s/%d", cfg.MeshIP, mask))
 	}
+	listeners := []string{
+		fmt.Sprintf("tcp://0.0.0.0:%d", port),
+		fmt.Sprintf("udp://0.0.0.0:%d", port),
+	}
+	if hostSupportsIPv6Listen() {
+		listeners = append(listeners,
+			fmt.Sprintf("tcp://[::]:%d", port),
+			fmt.Sprintf("udp://[::]:%d", port),
+		)
+	}
+	args = append(args, "--dev-name", "et0", "--listeners")
+	args = append(args, listeners...)
 	args = append(args,
-		"--dev-name", "et0",
-		"--listeners", fmt.Sprintf("tcp://0.0.0.0:%d", port), fmt.Sprintf("udp://0.0.0.0:%d", port),
 		"--rpc-portal", "127.0.0.1:15888",
 		"--rpc-portal-whitelist", "127.0.0.1/32,::1/128",
 		"--enable-exit-node=false",

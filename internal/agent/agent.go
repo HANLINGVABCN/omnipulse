@@ -451,6 +451,7 @@ func (a *Agent) sendHeartbeat() error {
 	}
 	sort.Strings(nodeTasks)
 
+	detectedIPs := a.getDetectedEgressIPs()
 	var pubV4, pubV6 string
 	for _, st := range statuses {
 		if st.CurrentIP != "" {
@@ -460,6 +461,16 @@ func (a *Agent) sendHeartbeat() error {
 				}
 			} else if pubV4 == "" {
 				pubV4 = st.CurrentIP
+			}
+		}
+	}
+	for _, entry := range detectedIPs {
+		cand := strings.TrimSpace(strings.SplitN(entry, "@", 2)[0])
+		if ip, err := security.ValidatePublicIP(cand); err == nil {
+			if ip.Is4() && pubV4 == "" {
+				pubV4 = ip.String()
+			} else if ip.Is6() && pubV6 == "" {
+				pubV6 = ip.String()
 			}
 		}
 	}
@@ -538,7 +549,7 @@ func (a *Agent) sendHeartbeat() error {
 		ConfigRevision:  rev,
 		PublicIPv4:      pubV4,
 		PublicIPv6:      pubV6,
-		DetectedIPs:     a.getDetectedEgressIPs(),
+		DetectedIPs:     detectedIPs,
 		DetectedSSHPort: sshPort,
 		DetectedSSHUser: sshUser,
 		ActiveTasks:     nodeTasks,

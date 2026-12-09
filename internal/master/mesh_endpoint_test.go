@@ -3,6 +3,7 @@ package master
 import (
 	"testing"
 
+	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 	"github.com/HANLINGVABCN/omnipulse/internal/storage"
 )
 
@@ -98,5 +99,18 @@ func TestResolveMeshNodeEndpointInboundOverEgress(t *testing.T) {
 	ep3 := ResolveMeshNodeEndpoint(oraNode, natMesh, false)
 	if ep3.EntrySource != "manual" || ep3.RelayURI != "tcp://nat.hanling.me:23456" || !ep3.EntryDiffEgress {
 		t.Fatalf("expected manual override with EntryDiffEgress=true, got %+v", ep3)
+	}
+}
+
+func TestSanitizeHeartbeatBackfillsPublicIPv6FromDetectedIPs(t *testing.T) {
+	hb := protocol.HeartbeatPayload{
+		NodeID:      "node-az",
+		PublicIPv4:  "20.89.40.193",
+		PublicIPv6:  "",
+		DetectedIPs: []string{"20.89.40.193@10.0.0.4", "2603:1040:400::43@fd00::4"},
+	}
+	sanitizeHeartbeatPublicIPs(&hb)
+	if hb.PublicIPv6 != "2603:1040:400::43" {
+		t.Fatalf("expected PublicIPv6 backfilled from DetectedIPs, got %q", hb.PublicIPv6)
 	}
 }

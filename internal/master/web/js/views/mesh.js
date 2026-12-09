@@ -226,7 +226,9 @@ function renderMeshOverview(container, data, nodes) {
                   <div class="muted mono" style="font-size:11px">
                     ${n.entry_diff_egress
                       ? `<span style="color:var(--ui-ok)">入口 ${esc(n.entry_endpoint || '-')}</span> · 出口 ${esc(n.public_ipv4 || n.public_ipv6 || '-')}`
-                      : `${esc(n.entry_endpoint || ((n.public_ipv4 || n.public_ipv6) ? `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}` : n.node_id))}`}
+                      : (n.entry_reachable === false && (n.public_ipv4 || n.public_ipv6)
+                        ? `出口 ${esc(n.public_ipv4 || n.public_ipv6)} · <span style="color:var(--ui-warn)">入口不可达</span>`
+                        : `${esc(n.entry_endpoint || ((n.public_ipv4 || n.public_ipv6) ? `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}` : n.node_id))}`)}
                     ${nonRoot ? ' · <span style="color:var(--ui-warn)">非 root（需 TUN 权限）</span>' : ''}
                   </div>
                 </td>
@@ -351,11 +353,25 @@ function renderMeshEndpointCell(nodeObj) {
     return lines.join('');
   }
 
+  if (entryEP && reachable === false && !diff) {
+    const egressTxt = [v4, v6].filter(Boolean).join(' / ') || entryHost;
+    lines.push(
+      `<div class="mono muted" style="font-size:11.5px;display:flex;align-items:center;gap:4px;max-width:255px" title="${esc('探针出口 IP：' + egressTxt + '（中枢探测该端口不可达，不能作为公网入口）')}">` +
+        `<span class="badge" style="padding:1px 5px;font-size:10px;flex-shrink:0">出口</span>` +
+        `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(egressTxt)}</span>` +
+      `</div>`
+    );
+    lines.push(
+      `<div class="mono" style="font-size:11px;display:flex;align-items:center;gap:4px;margin-top:2px" title="该机器当前出口 IP 的组网端口不可达，可在节点详情页手填真实入口 IP/IPv6/域名">` +
+        `<span class="badge warn" style="padding:1px 5px;font-size:10px;flex-shrink:0">入口</span>` +
+        `<span class="muted">不可达（点详情填入口）</span>` +
+      `</div>`
+    );
+    return lines.join('');
+  }
+
   if (entryEP) {
-    const warnBadge = (nodeObj.role === 'relay' && reachable === false)
-      ? `<span class="badge warn" style="padding:1px 5px;font-size:10px;margin-left:4px" title="中枢探测该入口端口不可达，建议检查防火墙或手动填写真实入口地址">不可达</span>`
-      : '';
-    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(entryEP)}">${esc(entryEP)}${warnBadge}</div>`);
+    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc('入口与出口一致：' + entryEP)}">${esc(entryEP)}</div>`);
     if (v6 && v6.toLowerCase() !== entryHost.toLowerCase()) {
       lines.push(`<div class="mono muted" style="font-size:11px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v6)}">[${esc(v6)}]:${port}</div>`);
     }
@@ -437,7 +453,9 @@ function renderMeshNodeDetail(container, data, n) {
           <div style="${cardValStyle}">${n.role === 'relay' ? '中继网关' : '普通节点'} <span class="mono" style="color:var(--ui-accent)">:${n.entry_port || n.listen_port || 11010}</span></div>
           ${n.entry_diff_egress
             ? `<div class="muted mono" style="${cardSubStyle}" title="入口 ${esc(n.entry_endpoint || '')} · 出口 ${esc(n.public_ipv4 || n.public_ipv6 || '')}">入口 ${esc(n.entry_endpoint || '-')} · 出口 ${esc(n.public_ipv4 || n.public_ipv6 || '-')}</div>`
-            : `<div class="muted mono" style="${cardSubStyle}" title="${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '')}">${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '无公网 IP')}</div>`}
+            : (n.entry_reachable === false && (n.public_ipv4 || n.public_ipv6)
+              ? `<div class="muted mono" style="${cardSubStyle}" title="出口 ${esc(n.public_ipv4 || n.public_ipv6)} · 入口不可达">出口 ${esc(n.public_ipv4 || n.public_ipv6)} · 入口不可达</div>`
+              : `<div class="muted mono" style="${cardSubStyle}" title="${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '')}">${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '无公网 IP')}</div>`)}
         </div>
         <div class="stat-card" style="padding:12px 14px">
           <div class="stat-label">全网中继网关</div>
@@ -581,7 +599,7 @@ function renderMeshNodeDetail(container, data, n) {
           <thead>
             <tr>
               <th>节点主机</th>
-              <th>公网地址 / 端口</th>
+              <th>公网入口 / 出口</th>
               <th>组网私网 IP</th>
               <th>隧道方式 / 协议</th>
               <th>延迟 / 丢包</th>
