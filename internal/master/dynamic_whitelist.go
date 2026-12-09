@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/security"
-	"github.com/HANLINGVABCN/omnipulse/internal/storage"
 )
 
 const (
@@ -523,7 +522,7 @@ func (s *Server) tryHandleStealthKnock(w http.ResponseWriter, r *http.Request) b
 	if exp, used := s.knockUsedCodes[code]; used && now.Before(exp) {
 		s.recordKnockGlobalFailLocked(now)
 		s.knockMu.Unlock()
-		s.guard.RecordFailure(client, "totp", r.Method, "/api/<stealth-knock>", "2FA 隐身敲门验证码重复使用")
+		s.guard.RecordFailure(client, "2fa", r.Method, "/api/<stealth-knock>", "2FA 隐身敲门验证码重复使用")
 		return false
 	}
 	s.knockMu.Unlock()
@@ -532,7 +531,7 @@ func (s *Server) tryHandleStealthKnock(w http.ResponseWriter, r *http.Request) b
 		s.knockMu.Lock()
 		s.recordKnockGlobalFailLocked(now)
 		s.knockMu.Unlock()
-		s.guard.RecordFailure(client, "totp", r.Method, "/api/<stealth-knock>", "2FA 隐身敲门验证码错误")
+		s.guard.RecordFailure(client, "2fa", r.Method, "/api/<stealth-knock>", "2FA 隐身敲门验证码错误")
 		return false
 	}
 
@@ -544,7 +543,7 @@ func (s *Server) tryHandleStealthKnock(w http.ResponseWriter, r *http.Request) b
 	s.knockUsedCodes[code] = now.Add(knockReplayWindow)
 	s.knockMu.Unlock()
 
-	s.guard.ClearIPFailures(client.IP, "totp")
+	s.guard.ClearIPFailures(client.IP, "2fa")
 	s.guard.ProtectAdminIP(client.IP)
 
 	var exp *time.Time
@@ -569,9 +568,10 @@ func (s *Server) tryHandleStealthKnock(w http.ResponseWriter, r *http.Request) b
 		UserAgent:   client.UserAgent,
 		Method:      r.Method,
 		Path:        "/api/<stealth-knock>",
-		Category:    "totp",
-		Action:      "knock_whitelist_ok",
-		Reason:      fmt.Sprintf("2FA 隐身敲门加白成功（%s）", formatKnockTTLText(cfg.TTLHours)),
+		Category:    "2fa",
+		Severity:    "info",
+		Action:      "allowed",
+		Detail:      fmt.Sprintf("2FA 隐身敲门加白成功（%s）", formatKnockTTLText(cfg.TTLHours)),
 		CreatedAt:   now,
 	})
 
