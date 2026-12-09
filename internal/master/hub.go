@@ -310,7 +310,20 @@ func (h *Hub) updateLiveFromHeartbeat(hb protocol.HeartbeatPayload) {
 	var retryCmd *protocol.CommandPayload
 	var retryNum int
 	if la.updatingTarget != "" {
-		if (hb.AgentVersion == la.updatingTarget && !activeSet["updating"]) || now.After(la.updatingUntil) {
+		targetSHA := ""
+		if la.updatingCmd != nil {
+			arch := strings.TrimSpace(hb.Arch)
+			if arch == "" && hb.SysMetrics != nil {
+				arch = strings.TrimSpace(hb.SysMetrics.Arch)
+			}
+			if arch == "" {
+				arch = "amd64"
+			}
+			targetSHA = strings.TrimSpace(la.updatingCmd.Params["sha256_"+arch])
+		}
+		reachedTarget := hb.AgentVersion == la.updatingTarget &&
+			(targetSHA == "" || hb.BinarySHA256 == "" || strings.EqualFold(hb.BinarySHA256, targetSHA))
+		if (reachedTarget && !activeSet["updating"]) || now.After(la.updatingUntil) {
 			clearUpdatingLocked(la)
 		} else if !activeSet["updating"] && !la.updatingAcked && la.updatingCmd != nil && !la.updatingSentAt.IsZero() {
 			if now.Sub(la.updatingSentAt) >= 12*time.Second {

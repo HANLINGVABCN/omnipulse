@@ -338,13 +338,35 @@ func (s *Server) TriggerAgentsSelfUpdate(nodeID string) (sent int, failed []stri
 		return 0, nil, err
 	}
 	targetVer := strings.TrimSpace(cmd.Params["target_version"])
+	var outdatedNodes, allNodes []storage.NodeRecord
 	for _, n := range nodes {
 		if n.NodeType == "proxy" {
 			continue
 		}
-		if targetVer != "" && strings.TrimSpace(n.AgentVersion) == targetVer {
-			continue
+		allNodes = append(allNodes, n)
+		_, liveSHA, liveArch, _ := s.hub.AgentBuildInfo(n.ID)
+		arch := liveArch
+		if arch == "" && n.SysMetrics != nil && n.SysMetrics.Arch != "" {
+			arch = n.SysMetrics.Arch
 		}
+		if arch == "" {
+			arch = "amd64"
+		}
+		targetSHA := strings.TrimSpace(cmd.Params["sha256_"+arch])
+		if targetSHA != "" {
+			if liveSHA == "" || !strings.EqualFold(liveSHA, targetSHA) {
+				outdatedNodes = append(outdatedNodes, n)
+			}
+		} else if targetVer != "" && strings.TrimSpace(n.AgentVersion) != targetVer {
+			outdatedNodes = append(outdatedNodes, n)
+		}
+	}
+	targets := outdatedNodes
+	if len(targets) == 0 {
+		// All nodes already match SHA256/version; user explicitly requested force re-dispatch.
+		targets = allNodes
+	}
+	for _, n := range targets {
 		if targetVer != "" && s.hub.isUpdatingRecently(n.ID, targetVer, 15*time.Second) {
 			sent++
 			continue

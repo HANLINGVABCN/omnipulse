@@ -1,10 +1,15 @@
 package master
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"github.com/HANLINGVABCN/omnipulse/internal/storage"
 )
 
 func TestHubOTAReconnectQueueAndHeartbeatRetryRecovery(t *testing.T) {
@@ -76,5 +81,75 @@ func TestHubOTAReconnectQueueAndHeartbeatRetryRecovery(t *testing.T) {
 	})
 	if h.isUpdating(nodeID) {
 		t.Fatalf("expected isUpdating=false once agent reports target version")
+	}
+}
+
+func TestTriggerAgentsSelfUpdateMatchesSHA256(t *testing.T) {
+	srv, _, _ := newTestMaster(t)
+	targetVer := "1.0.25-test"
+	srv.SetBuildVersion(targetVer)
+
+	relBytes := []byte("clean-release-binary-v1.0.25")
+	relPath := filepath.Join(srv.cfg.ReleasesDir, "omnipulse-linux-amd64")
+	if err := os.WriteFile(relPath, relBytes, 0o755); err != nil {
+		t.Fatalf("write release binary: %v", err)
+	}
+	sum := sha256.Sum256(relBytes)
+	relSHA := hex.EncodeToString(sum[:])
+
+	for _, id := range []string{"node-match", "node-stale"} {
+		if err := srv.store.ProvisionNode(srv.cfg.TenantID, id, "agent", id, nil, "sec-"+id, "th-"+id, time.Now().Add(time.Hour), nil); err != nil {
+			t.Fatalf("provision %s: %v", id, err)
+		}
+		_ = srv.store.SetNodeStatus(srv.cfg.TenantID, id, "online")
+	}
+
+	// Both nodes report the SAME version string, but node-stale has a corrupted/mismatched SHA256.
+	srv.hub.ingestHubHeartbeat(&storage.NodeRecord{ID: "node-match"}, protocol.HeartbeatPayload{
+		NodeID: "node-match", AgentVersion: targetVer, BinarySHA256: relSHA, Arch: "amd64",
+	})
+	srv.hub.ingestHubHeartbeat(&storage.NodeRecord{ID: "node-stale"}, protocol.HeartbeatPayload{
+		NodeID: "node-stale", AgentVersion: targetVer, BinarySHA256: "151a76f9corrupted", Arch: "amd64",
+	})
+
+	// 1. Bulk OTA must target ONLY node-stale (not skip it due to equal AgentVersion, and not touch node-match).
+	_, failed, err := srv.TriggerAgentsSelfUpdate("")
+	if err != nil {
+		t.Fatalf("TriggerAgentsSelfUpdate err: %v", err)
+	}
+	if len(failed) != 1 || failed[0] != "node-stale" {
+		t.Fatalf("expected only node-stale targeted, got failed=%v", failed)
+	}
+	if !srv.hub.isUpdating("node-stale") {
+		t.Fatalf("expected node-stale queued as updating")
+	}
+	if srv.hub.isUpdating("node-match") {
+		t.Fatalf("expected up-to-date node-match untouched")
+	}
+
+	// 2. Heartbeat with same version + stale SHA must NOT prematurely clear updating; matching SHA clears it.
+	srv.hub.updateLiveFromHeartbeat(protocol.HeartbeatPayload{
+		NodeID: "node-stale", AgentVersion: targetVer, BinarySHA256: "151a76f9corrupted", Arch: "amd64",
+	})
+	if !srv.hub.isUpdating("node-stale") {
+		t.Fatalf("expected stale-SHA heartbeat to keep node-stale updating")
+	}
+	srv.hub.updateLiveFromHeartbeat(protocol.HeartbeatPayload{
+		NodeID: "node-stale", AgentVersion: targetVer, BinarySHA256: relSHA, Arch: "amd64",
+	})
+	if srv.hub.isUpdating("node-stale") {
+		t.Fatalf("expected matching-SHA heartbeat to clear updating")
+	}
+
+	// 3. When all nodes already match SHA256, explicit bulk trigger falls back to force-dispatching all nodes.
+	srv.hub.ingestHubHeartbeat(&storage.NodeRecord{ID: "node-stale"}, protocol.HeartbeatPayload{
+		NodeID: "node-stale", AgentVersion: targetVer, BinarySHA256: relSHA, Arch: "amd64",
+	})
+	_, failed, err = srv.TriggerAgentsSelfUpdate("")
+	if err != nil {
+		t.Fatalf("force TriggerAgentsSelfUpdate err: %v", err)
+	}
+	if len(failed) != 2 {
+		t.Fatalf("expected force fallback to target all 2 nodes, got failed=%v", failed)
 	}
 }
