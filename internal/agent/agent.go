@@ -1475,8 +1475,11 @@ func VerifyReleaseArtifact(ctx context.Context, url, expectedSHA256, destPath st
 }
 
 func (a *Agent) selfBinarySHA256() string {
-	if a.binarySHA256 != "" {
-		return a.binarySHA256
+	a.hbSlowMu.Lock()
+	cached := a.binarySHA256
+	a.hbSlowMu.Unlock()
+	if cached != "" {
+		return cached
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -1490,6 +1493,9 @@ func (a *Agent) selfBinarySHA256() string {
 		return ""
 	}
 	sum := sha256.Sum256(raw)
-	a.binarySHA256 = hex.EncodeToString(sum[:])
-	return a.binarySHA256
+	digest := hex.EncodeToString(sum[:])
+	a.hbSlowMu.Lock()
+	a.binarySHA256 = digest
+	a.hbSlowMu.Unlock()
+	return digest
 }
