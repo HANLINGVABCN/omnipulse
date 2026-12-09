@@ -100,6 +100,10 @@ func RenderNftRuleset(spec protocol.FirewallAgentConfig) string {
 	sb.WriteString("    ct state established,related ct direction reply accept\n")
 	sb.WriteString("    icmp type { destination-unreachable, time-exceeded, parameter-problem } accept\n")
 	sb.WriteString("    icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept\n")
+	// Allow DHCPv4 & link-local DHCPv6 client lease replies (DHCPv6 requests go to multicast ff02::1:2
+	// while server replies arrive from unicast fe80::/10, so conntrack does not match them as established).
+	sb.WriteString("    meta nfproto ipv4 udp sport 67 udp dport 68 accept\n")
+	sb.WriteString("    ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept\n")
 	sb.WriteString(fmt.Sprintf("    iifname %q accept\n", meshIface))
 	sb.WriteString("    ip saddr @mesh_nodes accept\n")
 	sb.WriteString("    ip6 saddr @mesh_nodes6 accept\n")

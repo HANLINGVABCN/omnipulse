@@ -39,6 +39,8 @@ func TestRenderNftRulesetPrecedenceAndStrictMode(t *testing.T) {
 		"ct state established,related ct direction reply accept",
 		"icmp type { destination-unreachable, time-exceeded, parameter-problem } accept",
 		"icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept",
+		"meta nfproto ipv4 udp sport 67 udp dport 68 accept",
+		"ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept",
 		`iifname "et0" accept`,
 		"ip saddr @mesh_nodes accept",
 		"ip saddr @user_whitelist accept",
