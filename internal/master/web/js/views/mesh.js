@@ -224,11 +224,24 @@ function renderMeshOverview(container, data, nodes) {
                 <td>
                   <a class="row-link" data-nav href="/mesh/${encodeURIComponent(n.node_id)}">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.node_id)}</a>
                   <div class="muted mono" style="font-size:11px">
-                    ${n.entry_diff_egress
-                      ? `<div>${esc(n.entry_endpoint || '-')}</div><div style="font-size:10.5px;opacity:0.78;margin-top:1px">出口: ${esc(n.public_ipv4 || n.public_ipv6 || '-')}</div>`
-                      : (n.role === 'relay' && n.entry_reachable === false && (n.public_ipv4 || n.public_ipv6)
-                        ? `<div>${esc(n.entry_endpoint || `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}`)}</div><div style="font-size:10.5px;color:var(--ui-warn);margin-top:1px">出口: ${esc(n.public_ipv4 || n.public_ipv6)} · 入口不可达</div>`
-                        : `${esc(n.entry_endpoint || ((n.public_ipv4 || n.public_ipv6) ? `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}` : n.node_id))}`)}
+                    ${(() => {
+                      const v4 = n.public_ipv4 || '';
+                      const v6 = n.public_ipv6 || '';
+                      const port = n.listen_port || 11010;
+                      const entryHost = n.entry_host || '';
+                      const entryPort = n.entry_port || port;
+                      const entryEP = n.entry_endpoint || '';
+                      const entryIsAlsoEgress = !!entryHost && entryPort === port &&
+                        (entryHost.toLowerCase() === v4.toLowerCase() || entryHost.toLowerCase() === v6.toLowerCase());
+                      if (n.entry_diff_egress && entryEP) {
+                        const eg = [v4, v6].filter(x => x && x.toLowerCase() !== entryHost.toLowerCase()).join(' / ') || v4 || v6 || '-';
+                        return `<div>${entryIsAlsoEgress ? '' : '入口: '}${esc(entryEP)}</div><div style="font-size:10.5px;opacity:0.78;margin-top:1px">出口: ${esc(eg)}</div>`;
+                      }
+                      if (n.role === 'relay' && n.entry_reachable === false && (v4 || v6)) {
+                        return `<div>${esc(entryEP || `${v4 || v6}:${port}`)}</div><div style="font-size:10.5px;color:var(--ui-warn);margin-top:1px">出口: ${esc(v4 || v6)} · 入口不可达</div>`;
+                      }
+                      return esc(entryEP || ((v4 || v6) ? `${v4 || v6}:${port}` : n.node_id));
+                    })()}
                     ${nonRoot ? ' · <span style="color:var(--ui-warn)">非 root（需 TUN 权限）</span>' : ''}
                   </div>
                 </td>
@@ -330,7 +343,11 @@ function renderMeshEndpointCell(nodeObj) {
 
   const lines = [];
   if (diff && entryEP) {
-    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(entryEP)}">${esc(entryEP)}</div>`);
+    const entryPort = nodeObj.entry_port || port;
+    const entryIsAlsoEgress = !!entryHost && entryPort === port &&
+      (entryHost.toLowerCase() === v4.toLowerCase() || entryHost.toLowerCase() === v6.toLowerCase());
+    const entryText = (entryIsAlsoEgress ? '' : '入口: ') + entryEP;
+    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(entryText)}">${esc(entryText)}</div>`);
     const egressParts = [];
     if (v4 && v4.toLowerCase() !== entryHost.toLowerCase()) egressParts.push(v4);
     if (v6 && v6.toLowerCase() !== entryHost.toLowerCase()) egressParts.push(v6);
@@ -428,11 +445,25 @@ function renderMeshNodeDetail(container, data, n) {
         <div class="stat-card" style="padding:12px 14px">
           <div class="stat-label">节点角色与入口</div>
           <div style="${cardValStyle}">${n.role === 'relay' ? '中继网关' : '普通节点'} <span class="mono" style="color:var(--ui-accent)">:${n.entry_port || n.listen_port || 11010}</span></div>
-          ${n.entry_diff_egress
-            ? `<div class="muted mono" style="font-size:11px;margin-top:4px;line-height:1.45" title="${esc(n.entry_endpoint || '')} · 出口: ${esc(n.public_ipv4 || n.public_ipv6 || '')}"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(n.entry_endpoint || '-')}</div><div style="font-size:10.5px;opacity:0.78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">出口: ${esc(n.public_ipv4 || n.public_ipv6 || '-')}</div></div>`
-            : (n.role === 'relay' && n.entry_reachable === false && (n.public_ipv4 || n.public_ipv6)
-              ? `<div class="muted mono" style="font-size:11px;margin-top:4px;line-height:1.45"><div>${esc(n.entry_endpoint || `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}`)}</div><div style="font-size:10.5px;color:var(--ui-warn)">出口: ${esc(n.public_ipv4 || n.public_ipv6)} · 不可达</div></div>`
-              : `<div class="muted mono" style="${cardSubStyle}" title="${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '')}">${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '无公网 IP')}</div>`)}
+          ${(() => {
+            const v4 = n.public_ipv4 || '';
+            const v6 = n.public_ipv6 || '';
+            const port = n.listen_port || 11010;
+            const entryHost = n.entry_host || '';
+            const entryPort = n.entry_port || port;
+            const entryEP = n.entry_endpoint || '';
+            const entryIsAlsoEgress = !!entryHost && entryPort === port &&
+              (entryHost.toLowerCase() === v4.toLowerCase() || entryHost.toLowerCase() === v6.toLowerCase());
+            if (n.entry_diff_egress && entryEP) {
+              const eg = [v4, v6].filter(x => x && x.toLowerCase() !== entryHost.toLowerCase()).join(' / ') || v4 || v6 || '-';
+              const line1 = (entryIsAlsoEgress ? '' : '入口: ') + entryEP;
+              return `<div class="muted mono" style="font-size:11px;margin-top:4px;line-height:1.45" title="${esc(line1)} · 出口: ${esc(eg)}"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(line1)}</div><div style="font-size:10.5px;opacity:0.78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">出口: ${esc(eg)}</div></div>`;
+            }
+            if (n.role === 'relay' && n.entry_reachable === false && (v4 || v6)) {
+              return `<div class="muted mono" style="font-size:11px;margin-top:4px;line-height:1.45"><div>${esc(entryEP || `${v4 || v6}:${port}`)}</div><div style="font-size:10.5px;color:var(--ui-warn)">出口: ${esc(v4 || v6)} · 不可达</div></div>`;
+            }
+            return `<div class="muted mono" style="${cardSubStyle}" title="${esc(entryEP || v4 || v6 || '')}">${esc(entryEP || v4 || v6 || '无公网 IP')}</div>`;
+          })()}
         </div>
         <div class="stat-card" style="padding:12px 14px">
           <div class="stat-label">全网中继网关</div>
