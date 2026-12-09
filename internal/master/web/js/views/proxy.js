@@ -587,70 +587,6 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       <span>💡 <strong>新手速选：</strong>不懂参数不用改，全部已有最优默认值！最稳选 <strong>VLESS + Reality</strong>，晚高峰提速选 <strong>Hysteria2</strong>，直接点「检测并开启」即可生成扫码链接。</span>
     </div>
 
-    <div class="card proxy-card" style="${warpOn ? 'border-color:color-mix(in srgb, var(--ui-ok) 55%, var(--ui-border))' : ''}" id="warpCard">
-      <div class="card-head">
-        <div style="min-width:0">
-          <div class="proxy-title-row">
-            <span class="card-title">☁️ Cloudflare WARP 出口（AI / 流媒体解锁）</span>
-            ${warpOn
-              ? `<span class="badge ok">${warpMode === 'global' ? '🌐 全局 WARP 生效中' : '✨ 智能解锁生效中'}</span>`
-              : (warp.configured ? `<span class="badge">✓ 凭证已就绪 · 未开启</span>` : `<span class="badge">未申请凭证</span>`)}
-          </div>
-          <div class="proxy-sub">当本机 IP 被 Google 送中、OpenAI/Claude 拒访或流媒体锁区时开启；由 sing-box 原生 WireGuard 接管，零额外进程。</div>
-        </div>
-        <div class="btn-row" style="flex-shrink:0;align-items:center">
-          <button type="button" class="btn sm ${warp.configured ? '' : 'primary'}" id="btnWarpRegister" ${locked ? 'disabled' : ''}>${warp.configured ? '🔄 重新申请凭证' : '⚡ 一键申请免费 WARP'}</button>
-          <label class="switch" title="${warp.configured ? '开启或关闭 WARP 出口' : '打开时将自动免费申请 WARP 凭证并启用'}">
-            <input type="checkbox" id="warpToggle" ${warpOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
-            <span class="slider"></span>
-          </label>
-        </div>
-      </div>
-
-      <div class="proxy-row-2">
-        <div class="proxy-field">
-          <label><span>分流模式</span><span class="proxy-field-tag">推荐智能解锁</span></label>
-          <select class="input proxy-mini-input" id="warpModeSel" ${locked ? 'disabled' : ''}>
-            <option value="ai_media" ${warpMode === 'ai_media' ? 'selected' : ''}>✨ 智能解锁（OpenAI / Claude / Gemini / Google / 流媒体走 WARP，其他直连）</option>
-            <option value="global" ${warpMode === 'global' ? 'selected' : ''}>🌐 全局走 WARP（本机所有代理流量均隐藏原生 IP）</option>
-          </select>
-        </div>
-        <div class="proxy-field">
-          <label><span>WARP 接入点 (Endpoint)</span><span class="proxy-field-tag">默认可用</span></label>
-          <input class="input mono proxy-mini-input" id="warpEndpointIn" value="${esc(warp.endpoint || '162.159.192.1:2408')}" placeholder="162.159.192.1:2408" ${locked ? 'disabled' : ''}>
-        </div>
-      </div>
-
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-        <span class="proxy-hint" style="margin:0">
-          ${warp.configured
-            ? `✓ 凭证就绪 · IPv4 <code class="mono">${esc(warp.address_v4 || '172.16.0.2/32')}</code>${warp.address_v6 ? ` · IPv6 <code class="mono">${esc(warp.address_v6)}</code>` : ''}`
-            : '尚未绑定 WARP 凭证：点右上角「一键申请免费 WARP」或直接打开开关即可自动申请。'}
-        </span>
-        <div class="btn-row">
-          ${warp.configured ? `<button type="button" class="btn sm primary" id="btnWarpSave" ${locked ? 'disabled' : ''}>保存并应用 WARP</button>` : ''}
-          ${warp.configured ? `<button type="button" class="btn sm danger" id="btnWarpClear" ${locked ? 'disabled' : ''}>清除凭证</button>` : ''}
-        </div>
-      </div>
-
-      <details class="proxy-adv-box">
-        <summary>高级选项（自定义走 WARP 域名 / 导入已有 warp_wg.json 凭证）</summary>
-        <div class="proxy-adv-body">
-          <div class="proxy-field">
-            <label><span>附加走 WARP 的域名后缀（智能解锁模式生效）</span><span class="proxy-field-tag">逗号或换行分隔</span></label>
-            <input class="input mono proxy-mini-input" id="warpDomainsIn" value="${esc(warpCustomStr)}" placeholder="例如 reddit.com, midjourney.com" ${locked ? 'disabled' : ''}>
-          </div>
-          <div class="proxy-field">
-            <label><span>手动导入已有 WARP JSON（兼容 warp_wg.json）</span><span class="proxy-field-tag">可选</span></label>
-            <textarea class="input mono" id="warpImportIn" rows="3" style="font-size:11.5px" placeholder='粘贴 JSON，例如 {"private_key":"...","v4_address":"172.16.0.2/32","reserved":[1,2,3]}' ${locked ? 'disabled' : ''}></textarea>
-            <div style="display:flex;justify-content:flex-end;margin-top:4px">
-              <button type="button" class="btn sm" id="btnWarpImport" ${locked ? 'disabled' : ''}>导入凭证并保存</button>
-            </div>
-          </div>
-        </div>
-      </details>
-    </div>
-
     ${missingStrictProxyPorts.length > 0 ? `
       <div class="callout-warn" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
         <span>⚠️ <strong>严格白名单模式提示：</strong>系统不会自动在严格白名单里放行梯子端口 <code class="mono">${missingStrictProxyPorts.join(', ')}</code>。如需外网连接，请亲手前往放行。</span>
@@ -742,6 +678,70 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
           </div>
         `;
       }).join('')}
+
+      <div class="card proxy-card" style="${warpOn ? 'border-color:color-mix(in srgb, var(--ui-ok) 55%, var(--ui-border))' : ''}" id="warpCard">
+        <div class="card-head">
+          <div style="min-width:0">
+            <div class="proxy-title-row">
+              <span class="card-title">Cloudflare WARP 出口</span>
+              ${warpOn
+                ? `<span class="badge ok">${warpMode === 'global' ? '全局生效' : '智能解锁'}</span>`
+                : (warp.configured ? `<span class="badge">凭证就绪</span>` : `<span class="badge">出站解锁</span>`)}
+              <span class="badge mono" style="font-size:10.5px">WG</span>
+            </div>
+            <div class="proxy-sub">套一层 CF 干净出口，专治 Google 送中、AI 拒访与流媒体锁区</div>
+          </div>
+          <label class="switch" style="flex-shrink:0" title="${warp.configured ? '开启或关闭 WARP 出口' : '打开将自动申请免费 WARP 凭证并启用'}">
+            <input type="checkbox" id="warpToggle" ${warpOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <div class="proxy-row-2">
+          <div class="proxy-field">
+            <label><span>分流模式</span><span class="proxy-field-tag">推荐智能</span></label>
+            <select class="input proxy-mini-input" id="warpModeSel" ${locked ? 'disabled' : ''}>
+              <option value="ai_media" ${warpMode === 'ai_media' ? 'selected' : ''}>智能解锁 AI / 流媒体</option>
+              <option value="global" ${warpMode === 'global' ? 'selected' : ''}>全局走 WARP</option>
+            </select>
+          </div>
+          <div class="proxy-field">
+            <label><span>接入点 Endpoint</span><span class="proxy-field-tag">默认即可</span></label>
+            <input class="input mono proxy-mini-input" id="warpEndpointIn" value="${esc(warp.endpoint || '162.159.192.1:2408')}" placeholder="162.159.192.1:2408" ${locked ? 'disabled' : ''}>
+          </div>
+        </div>
+
+        <div class="proxy-hint">
+          ${warp.configured
+            ? `✓ 凭证已就绪 · IPv4 <code class="mono">${esc(warp.address_v4 || '172.16.0.2/32')}</code>${warp.address_v6 ? ` · IPv6 <code class="mono">${esc(warp.address_v6)}</code>` : ''}`
+            : '💡 智能解锁仅让 OpenAI / Claude / Gemini / Google / Netflix 等走 WARP，其他直连不降速；直接开开关即可自动免费申请。'}
+        </div>
+
+        <details class="proxy-adv-box">
+          <summary>高级选项（自定义域名 / 导入 warp_wg.json）</summary>
+          <div class="proxy-adv-body">
+            <div class="proxy-field">
+              <label><span>附加走 WARP 的域名</span><span class="proxy-field-tag">逗号分隔</span></label>
+              <input class="input mono proxy-mini-input" id="warpDomainsIn" value="${esc(warpCustomStr)}" placeholder="reddit.com, midjourney.com" ${locked ? 'disabled' : ''}>
+            </div>
+            <div class="proxy-field">
+              <label><span>手动导入 JSON 凭证</span><span class="proxy-field-tag">可选</span></label>
+              <textarea class="input mono" id="warpImportIn" rows="2" style="font-size:11.5px" placeholder='粘贴 warp_wg.json 内容' ${locked ? 'disabled' : ''}></textarea>
+              <div style="display:flex;justify-content:flex-end;margin-top:4px">
+                <button type="button" class="btn sm" id="btnWarpImport" ${locked ? 'disabled' : ''}>导入凭证</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:6px">
+          <button type="button" class="btn sm ${warp.configured ? '' : 'primary'}" id="btnWarpRegister" ${locked ? 'disabled' : ''}>${warp.configured ? '重新申请凭证' : '⚡ 一键申请免费 WARP'}</button>
+          <div class="btn-row">
+            ${warp.configured ? `<button type="button" class="btn sm primary" id="btnWarpSave" ${locked ? 'disabled' : ''}>保存配置</button>` : ''}
+            ${warp.configured ? `<button type="button" class="btn sm danger" id="btnWarpClear" ${locked ? 'disabled' : ''}>清除</button>` : ''}
+          </div>
+        </div>
+      </div>
     </div>
   `;
 
