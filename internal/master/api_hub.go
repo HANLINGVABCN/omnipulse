@@ -436,8 +436,9 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		epWG.Add(1)
 		go func(idx int, nr storage.NodeRecord, mr storage.MeshNodeRecord) {
 			defer epWG.Done()
-			// Probe enabled online nodes in parallel (cached 90s) so entry vs egress mismatch is detected automatically.
-			allowProbe := mr.Enabled && nr.Status == "online"
+			// Only probe inbound TCP reachability for relay gateways or nodes with a custom manual entry endpoint;
+			// ordinary peer nodes connect outbound / P2P and do not need public TCP 11010 open.
+			allowProbe := mr.Enabled && nr.Status == "online" && (mr.Role == "relay" || strings.TrimSpace(mr.CustomEndpoint) != "")
 			resolvedEPs[idx] = ResolveMeshNodeEndpoint(nr, mr, allowProbe)
 		}(i, n, m)
 	}

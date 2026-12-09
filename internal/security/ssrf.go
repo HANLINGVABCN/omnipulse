@@ -20,6 +20,7 @@ var (
 	docV4B          = netip.MustParsePrefix("198.51.100.0/24")
 	docV4C          = netip.MustParsePrefix("203.0.113.0/24")
 	docV6           = netip.MustParsePrefix("2001:db8::/32")
+	globalUnicastV6 = netip.MustParsePrefix("2000::/3")
 	cloudMetaV4     = netip.MustParsePrefix("169.254.169.254/32")
 )
 
@@ -52,6 +53,7 @@ func ValidatePublicIP(raw string) (netip.Addr, error) {
 		docV4B.Contains(addr) ||
 		docV4C.Contains(addr) ||
 		docV6.Contains(addr) ||
+		(addr.Is6() && !globalUnicastV6.Contains(addr)) ||
 		cloudMetaV4.Contains(addr) {
 		return netip.Addr{}, fmt.Errorf("%w: %s", ErrForbiddenAddress, addr.String())
 	}

@@ -4,4 +4,4 @@ package agent
 
 import "log/slog"
 
-func reapExecInheritedChildren(_ *slog.Logger) {}
+func reapExecInheritedChildren(_ string, _ *slog.Logger) {}

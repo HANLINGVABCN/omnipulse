@@ -10,14 +10,26 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/HANLINGVABCN/omnipulse/internal/procadopt"
 )
 
-// reapExecInheritedChildren terminates and reaps any managed child subprocesses
-// (easytier-core, sing-box, webdav-fm) left running across an in-place syscall.Exec
-// OTA update from an older agent binary. Without this, an old easytier-core stays
-// bound to the listen port (e.g. tcp://0.0.0.0:11110) and et0 TUN device, causing
-// the new agent's EasyTier instance to fail with "Address in use".
-func reapExecInheritedChildren(logger *slog.Logger) {
+// reapExecInheritedChildren terminates and reaps any unmanaged/legacy child subprocesses
+// (easytier-core, sing-box, webdav-fm) left running across an in-place syscall.Exec OTA update,
+// while PRESERVING any easytier-core / sing-box / caddy PID tracked by procadopt state files
+// so restoreCachedHubSubsystems can adopt them with 0ms zero-downtime.
+func reapExecInheritedChildren(dataDir string, logger *slog.Logger) {
+	preserved := make(map[int]string)
+	if strings.TrimSpace(dataDir) != "" {
+		for _, name := range []string{"easytier", "singbox", "caddy"} {
+			if st, ok := procadopt.ReadState(procadopt.StatePath(dataDir, name)); ok && st.PID > 1 {
+				if procadopt.VerifyAlive(st.PID, st.BinPath) {
+					preserved[st.PID] = name
+				}
+			}
+		}
+	}
+
 	myPID := os.Getpid()
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -30,6 +42,12 @@ func reapExecInheritedChildren(logger *slog.Logger) {
 		}
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid <= 1 || pid == myPID {
+			continue
+		}
+		if name, keep := preserved[pid]; keep {
+			if logger != nil {
+				logger.Info("preserving adoptable subprocess across OTA exec for zero-downtime handoff", "name", name, "pid", pid)
+			}
 			continue
 		}
 		statRaw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))

@@ -106,11 +106,11 @@ func TestSanitizeHeartbeatBackfillsPublicIPv6FromDetectedIPs(t *testing.T) {
 	hb := protocol.HeartbeatPayload{
 		NodeID:      "node-az",
 		PublicIPv4:  "20.89.40.193",
-		PublicIPv6:  "",
-		DetectedIPs: []string{"20.89.40.193@10.0.0.4", "2603:1040:400::43@fd00::4"},
+		PublicIPv6:  "ace:cab:deca:deed::4", // Azure internal non-2000::/3 IPv6 must be rejected
+		DetectedIPs: []string{"20.89.40.193@10.0.0.4", "ace:cab:deca:deed::4", "2603:1040:400::43@ace:cab:deca:deed::4"},
 	}
 	sanitizeHeartbeatPublicIPs(&hb)
 	if hb.PublicIPv6 != "2603:1040:400::43" {
-		t.Fatalf("expected PublicIPv6 backfilled from DetectedIPs, got %q", hb.PublicIPv6)
+		t.Fatalf("expected Azure internal IPv6 rejected and real PublicIPv6 backfilled, got %q", hb.PublicIPv6)
 	}
 }

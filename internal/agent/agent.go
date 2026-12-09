@@ -232,7 +232,7 @@ func (a *Agent) buildProfilesLocked(cfgs []config.ProfileConfig) error {
 
 // Run starts any cached/initial profile loops and maintains the persistent outbound WSS link to Master.
 func (a *Agent) Run(ctx context.Context) error {
-	reapExecInheritedChildren(a.logger)
+	reapExecInheritedChildren(a.cfg.Storage.DataDir, a.logger)
 	a.runCtx = ctx
 	a.restoreCachedHubSubsystems(ctx)
 	a.startThreatSensorLoop(ctx)
@@ -974,6 +974,15 @@ func isPrivateOrCGNAT(addr netip.Addr) bool {
 	if addr.Is4() {
 		b := addr.As4()
 		if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+			return true
+		}
+	}
+	// In IPv6, only IANA Global Unicast 2000::/3 is publicly routable.
+	// Cloud VPC internal IPv6 ranges outside 2000::/3 (e.g. Azure's ace:cab:deca:deed::/64)
+	// are NAT-backed internal addresses that must be probed externally to find the real public IPv6.
+	if addr.Is6() {
+		b := addr.As16()
+		if (b[0] & 0xe0) != 0x20 {
 			return true
 		}
 	}
