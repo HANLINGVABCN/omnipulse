@@ -566,8 +566,8 @@ func (s *Server) tryServePublicCloudShare(w http.ResponseWriter, r *http.Request
 			st.UserAgent = ua
 			cur.DownloadBytes += written
 			cur.LastAccessAt = now
-			if sz > 0 && cur.Size == 0 {
-				cur.Size = sz
+			if res.StatusCode == http.StatusOK && res.Size > 0 && cur.Size == 0 {
+				cur.Size = res.Size
 			}
 			s.saveCloudSharesLocked(mountID, shares2)
 		}
