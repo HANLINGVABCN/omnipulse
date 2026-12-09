@@ -1602,6 +1602,12 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 		} else {
 			pubPorts = s.hub.EffectiveFirewallPorts(nodeID, nil)
 		}
+		var warpCfg *proxydeploy.WARPConfig
+		if wRaw, ok, _ := s.store.GetKV("node_proxy_warp:" + nodeID); ok && strings.TrimSpace(wRaw) != "" {
+			if parsed, wErr := proxydeploy.ParseWARPConfig([]byte(wRaw)); wErr == nil {
+				warpCfg = parsed
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"strict_exempt_ports": strictPorts,
 			"node_id":           nodeID,
@@ -1618,6 +1624,7 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			"inbounds":          byProto,
 			"parsed_specs":      parsedSpecs,
 			"site_certs":        siteCerts,
+			"warp":              warpCfg.RedactedForAPI(),
 			"ip_health":         buildIPHealthSummary(node.Profiles, s.cfg.AlertRules.RiskScoreHigh),
 			"proxy_runtime":     s.hub.NodeRuntime(nodeID).Proxy,
 		})
@@ -1652,6 +1659,131 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
+	}
+
+	if len(parts) == 2 && parts[1] == "warp" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if _, ok := s.checkProtectedLock(w, nodeID); !ok {
+			return
+		}
+		var req struct {
+			Action        string   `json:"action"` // register | save | clear
+			Enabled       *bool    `json:"enabled"`
+			Mode          string   `json:"mode"`
+			Endpoint      string   `json:"endpoint"`
+			CustomDomains []string `json:"custom_domains"`
+			ImportJSON    string   `json:"import_json"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		kvKey := "node_proxy_warp:" + nodeID
+		var cur *proxydeploy.WARPConfig
+		if raw, ok, _ := s.store.GetKV(kvKey); ok && strings.TrimSpace(raw) != "" {
+			cur, _ = proxydeploy.ParseWARPConfig([]byte(raw))
+		}
+
+		action := strings.ToLower(strings.TrimSpace(req.Action))
+		if action == "" {
+			action = "save"
+		}
+
+		switch action {
+		case "clear":
+			_ = s.store.SetKV(kvKey, "")
+			_ = s.hub.PushProxyNode(nodeID)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":   true,
+				"warp": (*proxydeploy.WARPConfig)(nil).RedactedForAPI(),
+			})
+			return
+
+		case "register":
+			rCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+			fresh, rErr := proxydeploy.RegisterWARPAccount(rCtx)
+			cancel()
+			if rErr != nil {
+				http.Error(w, "申请 Cloudflare WARP 失败: "+rErr.Error(), http.StatusBadGateway)
+				return
+			}
+			if strings.TrimSpace(req.Mode) != "" {
+				fresh.Mode = proxydeploy.NormalizeWARPMode(req.Mode)
+			} else if cur != nil && cur.Mode != "" && cur.Mode != proxydeploy.WARPModeOff {
+				fresh.Mode = cur.Mode
+			}
+			if req.Enabled != nil {
+				fresh.Enabled = *req.Enabled
+			}
+			if strings.TrimSpace(req.Endpoint) != "" {
+				fresh.Endpoint = strings.TrimSpace(req.Endpoint)
+			}
+			if len(req.CustomDomains) > 0 {
+				fresh.CustomDomains = req.CustomDomains
+			} else if cur != nil && len(cur.CustomDomains) > 0 {
+				fresh.CustomDomains = cur.CustomDomains
+			}
+			fresh.Normalize()
+			rawBytes, _ := json.Marshal(fresh)
+			if err := s.store.SetKV(kvKey, string(rawBytes)); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_ = s.hub.PushProxyNode(nodeID)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":   true,
+				"warp": fresh.RedactedForAPI(),
+			})
+			return
+
+		default: // save (and optional JSON import)
+			if cur == nil {
+				cur = &proxydeploy.WARPConfig{Mode: proxydeploy.WARPModeAIMedia}
+			}
+			if strings.TrimSpace(req.ImportJSON) != "" {
+				imp, iErr := proxydeploy.ParseWARPImportJSON(req.ImportJSON)
+				if iErr != nil {
+					http.Error(w, "导入 WARP 凭证失败: "+iErr.Error(), http.StatusBadRequest)
+					return
+				}
+				cur.PrivateKey = imp.PrivateKey
+				cur.PeerPublicKey = imp.PeerPublicKey
+				cur.AddressV4 = imp.AddressV4
+				cur.AddressV6 = imp.AddressV6
+				cur.Reserved = imp.Reserved
+				if imp.Endpoint != "" {
+					cur.Endpoint = imp.Endpoint
+				}
+				cur.UpdatedAt = imp.UpdatedAt
+			}
+			if strings.TrimSpace(req.Mode) != "" {
+				cur.Mode = proxydeploy.NormalizeWARPMode(req.Mode)
+			}
+			if req.Enabled != nil {
+				cur.Enabled = *req.Enabled
+			}
+			if strings.TrimSpace(req.Endpoint) != "" {
+				cur.Endpoint = strings.TrimSpace(req.Endpoint)
+			}
+			if req.CustomDomains != nil {
+				cur.CustomDomains = req.CustomDomains
+			}
+			cur.Normalize()
+			if cur.Enabled && !cur.IsConfigured() {
+				http.Error(w, "尚未配置 WARP 凭证：请先点击「一键申请免费 WARP」或导入已有凭证", http.StatusBadRequest)
+				return
+			}
+			rawBytes, _ := json.Marshal(cur)
+			if err := s.store.SetKV(kvKey, string(rawBytes)); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_ = s.hub.PushProxyNode(nodeID)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":   true,
+				"warp": cur.RedactedForAPI(),
+			})
+			return
+		}
 	}
 
 	if len(parts) == 2 && parts[1] == "env" && (r.Method == http.MethodPut || r.Method == http.MethodPost) {

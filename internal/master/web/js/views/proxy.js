@@ -538,6 +538,10 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   const inbs = nodeData.inbounds || {};
   const parsedSpecs = nodeData.parsed_specs || {};
   const siteCerts = Array.isArray(nodeData.site_certs) ? nodeData.site_certs : [];
+  const warp = nodeData.warp || { enabled: false, mode: 'ai_media', configured: false, endpoint: '162.159.192.1:2408', custom_domains: [] };
+  const warpOn = !!(warp.enabled && warp.configured);
+  const warpMode = warp.mode || 'ai_media';
+  const warpCustomStr = Array.isArray(warp.custom_domains) ? warp.custom_domains.join(', ') : '';
   const locked = !!nodeData.protected_lock;
   const sm = nodeData.sys_metrics || null;
   const natRange = nodeData.nat_port_range || '';
@@ -581,6 +585,70 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
 
     <div class="proxy-guide-strip">
       <span>💡 <strong>新手速选：</strong>不懂参数不用改，全部已有最优默认值！最稳选 <strong>VLESS + Reality</strong>，晚高峰提速选 <strong>Hysteria2</strong>，直接点「检测并开启」即可生成扫码链接。</span>
+    </div>
+
+    <div class="card proxy-card" style="${warpOn ? 'border-color:color-mix(in srgb, var(--ui-ok) 55%, var(--ui-border))' : ''}" id="warpCard">
+      <div class="card-head">
+        <div style="min-width:0">
+          <div class="proxy-title-row">
+            <span class="card-title">☁️ Cloudflare WARP 出口（AI / 流媒体解锁）</span>
+            ${warpOn
+              ? `<span class="badge ok">${warpMode === 'global' ? '🌐 全局 WARP 生效中' : '✨ 智能解锁生效中'}</span>`
+              : (warp.configured ? `<span class="badge">✓ 凭证已就绪 · 未开启</span>` : `<span class="badge">未申请凭证</span>`)}
+          </div>
+          <div class="proxy-sub">当本机 IP 被 Google 送中、OpenAI/Claude 拒访或流媒体锁区时开启；由 sing-box 原生 WireGuard 接管，零额外进程。</div>
+        </div>
+        <div class="btn-row" style="flex-shrink:0;align-items:center">
+          <button type="button" class="btn sm ${warp.configured ? '' : 'primary'}" id="btnWarpRegister" ${locked ? 'disabled' : ''}>${warp.configured ? '🔄 重新申请凭证' : '⚡ 一键申请免费 WARP'}</button>
+          <label class="switch" title="${warp.configured ? '开启或关闭 WARP 出口' : '打开时将自动免费申请 WARP 凭证并启用'}">
+            <input type="checkbox" id="warpToggle" ${warpOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="proxy-row-2">
+        <div class="proxy-field">
+          <label><span>分流模式</span><span class="proxy-field-tag">推荐智能解锁</span></label>
+          <select class="input proxy-mini-input" id="warpModeSel" ${locked ? 'disabled' : ''}>
+            <option value="ai_media" ${warpMode === 'ai_media' ? 'selected' : ''}>✨ 智能解锁（OpenAI / Claude / Gemini / Google / 流媒体走 WARP，其他直连）</option>
+            <option value="global" ${warpMode === 'global' ? 'selected' : ''}>🌐 全局走 WARP（本机所有代理流量均隐藏原生 IP）</option>
+          </select>
+        </div>
+        <div class="proxy-field">
+          <label><span>WARP 接入点 (Endpoint)</span><span class="proxy-field-tag">默认可用</span></label>
+          <input class="input mono proxy-mini-input" id="warpEndpointIn" value="${esc(warp.endpoint || '162.159.192.1:2408')}" placeholder="162.159.192.1:2408" ${locked ? 'disabled' : ''}>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span class="proxy-hint" style="margin:0">
+          ${warp.configured
+            ? `✓ 凭证就绪 · IPv4 <code class="mono">${esc(warp.address_v4 || '172.16.0.2/32')}</code>${warp.address_v6 ? ` · IPv6 <code class="mono">${esc(warp.address_v6)}</code>` : ''}`
+            : '尚未绑定 WARP 凭证：点右上角「一键申请免费 WARP」或直接打开开关即可自动申请。'}
+        </span>
+        <div class="btn-row">
+          ${warp.configured ? `<button type="button" class="btn sm primary" id="btnWarpSave" ${locked ? 'disabled' : ''}>保存并应用 WARP</button>` : ''}
+          ${warp.configured ? `<button type="button" class="btn sm danger" id="btnWarpClear" ${locked ? 'disabled' : ''}>清除凭证</button>` : ''}
+        </div>
+      </div>
+
+      <details class="proxy-adv-box">
+        <summary>高级选项（自定义走 WARP 域名 / 导入已有 warp_wg.json 凭证）</summary>
+        <div class="proxy-adv-body">
+          <div class="proxy-field">
+            <label><span>附加走 WARP 的域名后缀（智能解锁模式生效）</span><span class="proxy-field-tag">逗号或换行分隔</span></label>
+            <input class="input mono proxy-mini-input" id="warpDomainsIn" value="${esc(warpCustomStr)}" placeholder="例如 reddit.com, midjourney.com" ${locked ? 'disabled' : ''}>
+          </div>
+          <div class="proxy-field">
+            <label><span>手动导入已有 WARP JSON（兼容 warp_wg.json）</span><span class="proxy-field-tag">可选</span></label>
+            <textarea class="input mono" id="warpImportIn" rows="3" style="font-size:11.5px" placeholder='粘贴 JSON，例如 {"private_key":"...","v4_address":"172.16.0.2/32","reserved":[1,2,3]}' ${locked ? 'disabled' : ''}></textarea>
+            <div style="display:flex;justify-content:flex-end;margin-top:4px">
+              <button type="button" class="btn sm" id="btnWarpImport" ${locked ? 'disabled' : ''}>导入凭证并保存</button>
+            </div>
+          </div>
+        </div>
+      </details>
     </div>
 
     ${missingStrictProxyPorts.length > 0 ? `
@@ -676,6 +744,129 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       }).join('')}
     </div>
   `;
+
+  // WARP egress controls
+  const parseCustomDomains = () => {
+    const raw = (document.getElementById('warpDomainsIn')?.value || '').trim();
+    if (!raw) return [];
+    return raw.split(/[,;\n\r\s]+/).map(s => s.trim().toLowerCase().replace(/^\.+/, '')).filter(Boolean);
+  };
+
+  const callWarpAPI = async (body, okMsg) => {
+    await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/warp`, {
+      method: 'POST',
+      json: body,
+    });
+    if (okMsg) toast(okMsg, 'ok');
+    renderProxyView(container, ctx);
+  };
+
+  const btnWarpReg = document.getElementById('btnWarpRegister');
+  if (btnWarpReg) {
+    btnWarpReg.onclick = async () => {
+      if (warp.configured && !confirm('确定重新向 Cloudflare 申请一套新的免费 WARP 凭证并替换现有凭证吗？')) return;
+      const oldTxt = btnWarpReg.textContent;
+      btnWarpReg.disabled = true;
+      btnWarpReg.textContent = '申请中...';
+      try {
+        await callWarpAPI({
+          action: 'register',
+          enabled: true,
+          mode: document.getElementById('warpModeSel')?.value || 'ai_media',
+          endpoint: (document.getElementById('warpEndpointIn')?.value || '').trim(),
+          custom_domains: parseCustomDomains(),
+        }, '免费 WARP 凭证申请成功并已热重载应用');
+      } catch (err) {
+        btnWarpReg.disabled = false;
+        btnWarpReg.textContent = oldTxt;
+        toast(err.message, 'err');
+      }
+    };
+  }
+
+  const warpToggleEl = document.getElementById('warpToggle');
+  if (warpToggleEl) {
+    warpToggleEl.onchange = async () => {
+      const wantOn = !!warpToggleEl.checked;
+      const mode = document.getElementById('warpModeSel')?.value || 'ai_media';
+      const endpoint = (document.getElementById('warpEndpointIn')?.value || '').trim();
+      try {
+        if (wantOn && !warp.configured) {
+          toast('正在自动向 Cloudflare 申请免费 WARP 凭证...', 'info');
+          await callWarpAPI({
+            action: 'register',
+            enabled: true,
+            mode,
+            endpoint,
+            custom_domains: parseCustomDomains(),
+          }, 'WARP 凭证已自动申请并开启');
+        } else {
+          await callWarpAPI({
+            action: 'save',
+            enabled: wantOn,
+            mode,
+            endpoint,
+            custom_domains: parseCustomDomains(),
+          }, wantOn ? 'WARP 出口已开启并热重载' : 'WARP 出口已关闭（已恢复原生直连）');
+        }
+      } catch (err) {
+        warpToggleEl.checked = !wantOn;
+        toast(err.message, 'err');
+      }
+    };
+  }
+
+  const btnWarpSave = document.getElementById('btnWarpSave');
+  if (btnWarpSave) {
+    btnWarpSave.onclick = async () => {
+      try {
+        await callWarpAPI({
+          action: 'save',
+          enabled: !!document.getElementById('warpToggle')?.checked,
+          mode: document.getElementById('warpModeSel')?.value || 'ai_media',
+          endpoint: (document.getElementById('warpEndpointIn')?.value || '').trim(),
+          custom_domains: parseCustomDomains(),
+        }, 'WARP 出口配置已保存并热重载');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    };
+  }
+
+  const btnWarpImport = document.getElementById('btnWarpImport');
+  if (btnWarpImport) {
+    btnWarpImport.onclick = async () => {
+      const imp = (document.getElementById('warpImportIn')?.value || '').trim();
+      if (!imp) {
+        toast('请先粘贴 WARP JSON 凭证内容', 'err');
+        return;
+      }
+      try {
+        await callWarpAPI({
+          action: 'save',
+          import_json: imp,
+          enabled: true,
+          mode: document.getElementById('warpModeSel')?.value || 'ai_media',
+          endpoint: (document.getElementById('warpEndpointIn')?.value || '').trim(),
+          custom_domains: parseCustomDomains(),
+        }, 'WARP 凭证导入成功并已开启');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    };
+  }
+
+  const btnWarpClear = document.getElementById('btnWarpClear');
+  if (btnWarpClear) {
+    btnWarpClear.onclick = async () => {
+      if (!confirm('确定清除该节点的 WARP 凭证并关闭 WARP 出口吗？')) return;
+      try {
+        await callWarpAPI({ action: 'clear' }, 'WARP 凭证已清除，节点已恢复原生直连');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    };
+  }
 
   // Dynamic UI bindings inside protocol cards
   container.querySelectorAll('.proto-hy2-bbr').forEach(cb => {

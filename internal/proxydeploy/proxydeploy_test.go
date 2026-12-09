@@ -236,3 +236,58 @@ func TestApplyInboundOptionsPreservesCredentials(t *testing.T) {
 		t.Fatalf("unexpected vmess clash YAML:\n%s", clash)
 	}
 }
+
+func TestWARPImportAndSingBoxRendering(t *testing.T) {
+	priv, _, err := generateWireGuardKeypair()
+	if err != nil {
+		t.Fatalf("generateWireGuardKeypair: %v", err)
+	}
+
+	legacyJSON := `{"private_key":"` + priv + `","peer_public_key":"bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=","reserved":[93,116,113],"v4_address":"172.16.0.2/32","v6_address":"2606:4700:110::2/128","endpoint":"162.159.192.10","endpoint_port":2408}`
+	warp, err := ParseWARPImportJSON(legacyJSON)
+	if err != nil {
+		t.Fatalf("ParseWARPImportJSON: %v", err)
+	}
+	if warp.Endpoint != "162.159.192.10:2408" || len(warp.Reserved) != 3 || warp.Reserved[0] != 93 {
+		t.Fatalf("unexpected imported warp: %+v", warp)
+	}
+
+	redacted := warp.RedactedForAPI()
+	if _, leaked := redacted["private_key"]; leaked {
+		t.Fatalf("RedactedForAPI must never leak private_key")
+	}
+
+	spec, _, err := GenerateInbound("n1", "JP", "1.2.3.4", "vless_reality", 443, "www.apple.com")
+	if err != nil {
+		t.Fatalf("GenerateInbound: %v", err)
+	}
+
+	// Smart AI/Media unlock mode
+	warp.Enabled = true
+	warp.Mode = WARPModeAIMedia
+	warp.CustomDomains = []string{"reddit.com"}
+	rawAI, err := RenderSingBoxConfigWithWARP([]InboundSpec{spec}, "/tmp/sb-certs", warp)
+	if err != nil {
+		t.Fatalf("RenderSingBoxConfigWithWARP(ai_media): %v", err)
+	}
+	strAI := string(rawAI)
+	for _, kw := range []string{`"endpoints"`, `"type": "wireguard"`, `"tag": "warp-out"`, `"openai.com"`, `"claude.ai"`, `"reddit.com"`, `"final": "direct"`, `"10.66.0.0/16"`} {
+		if !strings.Contains(strAI, kw) {
+			t.Fatalf("expected ai_media config to contain %s:\n%s", kw, strAI)
+		}
+	}
+
+	// Global WARP mode with hostname endpoint (verifies DNS block added)
+	warp.Mode = WARPModeGlobal
+	warp.Endpoint = "engage.cloudflareclient.com:2408"
+	rawGlobal, err := RenderSingBoxConfigWithWARP([]InboundSpec{spec}, "/tmp/sb-certs", warp)
+	if err != nil {
+		t.Fatalf("RenderSingBoxConfigWithWARP(global): %v", err)
+	}
+	strGlobal := string(rawGlobal)
+	for _, kw := range []string{`"final": "warp-out"`, `"engage.cloudflareclient.com"`, `"dns-cf"`, `"protocol": "bittorrent"`} {
+		if !strings.Contains(strGlobal, kw) {
+			t.Fatalf("expected global config to contain %s:\n%s", kw, strGlobal)
+		}
+	}
+}

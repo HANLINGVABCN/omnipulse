@@ -3,6 +3,7 @@ package proxydeploy
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,11 @@ import (
 // RenderSingBoxConfig builds a complete, hardened sing-box 1.11+ JSON configuration from enabled InboundSpecs.
 // Automatically applies modern route actions: protocol sniffing, private/EasyTier subnet isolation, and BitTorrent blocking.
 func RenderSingBoxConfig(specs []InboundSpec, certDir string) ([]byte, error) {
+	return RenderSingBoxConfigWithWARP(specs, certDir, nil)
+}
+
+// RenderSingBoxConfigWithWARP renders a hardened sing-box 1.11+ config with optional Cloudflare WARP WireGuard egress.
+func RenderSingBoxConfigWithWARP(specs []InboundSpec, certDir string, warp *WARPConfig) ([]byte, error) {
 	inbounds := make([]map[string]any, 0, len(specs))
 	for _, s := range specs {
 		switch s.Protocol {
@@ -166,6 +172,23 @@ func RenderSingBoxConfig(specs []InboundSpec, certDir string) ([]byte, error) {
 		}
 	}
 
+	rules := []map[string]any{
+		{"action": "sniff"},
+		{"ip_is_private": true, "action": "reject"},
+		{
+			"ip_cidr": []string{
+				"10.66.0.0/16",   // OmniPulse EasyTier mesh subnet isolation
+				"127.0.0.0/8",    // Loopback isolation
+				"::1/128",        // IPv6 loopback isolation
+				"169.254.0.0/16", // Cloud metadata (IMDS) protection
+				"fe80::/10",      // Link-local isolation
+			},
+			"action": "reject",
+		},
+		{"protocol": "bittorrent", "action": "reject"},
+	}
+
+	finalOutbound := "direct"
 	doc := map[string]any{
 		"log": map[string]any{
 			"level":     "warn",
@@ -175,25 +198,75 @@ func RenderSingBoxConfig(specs []InboundSpec, certDir string) ([]byte, error) {
 		"outbounds": []map[string]any{
 			{"type": "direct", "tag": "direct"},
 		},
-		"route": map[string]any{
-			"auto_detect_interface": true,
-			"rules": []map[string]any{
-				{"action": "sniff"},
-				{"ip_is_private": true, "action": "reject"},
+	}
+
+	if warp != nil {
+		w := *warp
+		w.Normalize()
+		if w.IsActive() {
+			epHost, epPort := ParseWARPEndpoint(w.Endpoint)
+			addrs := []string{w.AddressV4}
+			if w.AddressV6 != "" {
+				addrs = append(addrs, w.AddressV6)
+			}
+			peer := map[string]any{
+				"address":                       epHost,
+				"port":                          epPort,
+				"public_key":                    w.PeerPublicKey,
+				"allowed_ips":                   []string{"0.0.0.0/0", "::/0"},
+				"persistent_keepalive_interval": 25,
+			}
+			if len(w.Reserved) == 3 {
+				peer["reserved"] = w.Reserved
+			}
+			doc["endpoints"] = []map[string]any{
 				{
-					"ip_cidr": []string{
-						"10.66.0.0/16",    // OmniPulse EasyTier mesh subnet isolation
-						"127.0.0.0/8",     // Loopback isolation
-						"::1/128",         // IPv6 loopback isolation
-						"169.254.0.0/16",  // Cloud metadata (IMDS) protection
-						"fe80::/10",       // Link-local isolation
-					},
-					"action": "reject",
+					"type":        "wireguard",
+					"tag":         "warp-out",
+					"system":      false,
+					"mtu":         w.MTU,
+					"address":     addrs,
+					"private_key": w.PrivateKey,
+					"peers":       []map[string]any{peer},
 				},
-				{"protocol": "bittorrent", "action": "reject"},
-			},
-			"final": "direct",
-		},
+			}
+			if net.ParseIP(epHost) == nil {
+				doc["dns"] = map[string]any{
+					"servers": []map[string]any{
+						{"type": "https", "tag": "dns-cf", "server": "1.1.1.1"},
+					},
+					"final":    "dns-cf",
+					"strategy": "prefer_ipv4",
+				}
+			}
+			switch w.Mode {
+			case WARPModeGlobal:
+				finalOutbound = "warp-out"
+			case WARPModeAIMedia:
+				doms := append([]string(nil), DefaultWARPAIMediaDomains()...)
+				seen := make(map[string]bool, len(doms))
+				for _, d := range doms {
+					seen[d] = true
+				}
+				for _, d := range w.CustomDomains {
+					if d != "" && !seen[d] {
+						seen[d] = true
+						doms = append(doms, d)
+					}
+				}
+				rules = append(rules, map[string]any{
+					"domain_suffix": doms,
+					"action":        "route",
+					"outbound":      "warp-out",
+				})
+			}
+		}
+	}
+
+	doc["route"] = map[string]any{
+		"auto_detect_interface": true,
+		"rules":                 rules,
+		"final":                 finalOutbound,
 	}
 	return json.MarshalIndent(doc, "", "  ")
 }

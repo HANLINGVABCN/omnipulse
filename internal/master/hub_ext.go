@@ -765,7 +765,11 @@ func (h *Hub) buildProxyAgentConfig(nodeID string) *protocol.ProxyAgentConfig {
 			ConfigJSON: cfgJSON,
 		})
 	}
-	return &protocol.ProxyAgentConfig{Inbounds: out}
+	var warpRaw json.RawMessage
+	if raw, ok, _ := h.store.GetKV("node_proxy_warp:" + nodeID); ok && strings.TrimSpace(raw) != "" {
+		warpRaw = json.RawMessage(strings.TrimSpace(raw))
+	}
+	return &protocol.ProxyAgentConfig{Inbounds: out, WARPJSON: warpRaw}
 }
 
 func (h *Hub) PushMeshNode(nodeID string) error {

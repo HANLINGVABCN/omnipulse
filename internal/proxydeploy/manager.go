@@ -83,7 +83,13 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 		m.mu.Unlock()
 		return err
 	}
-	rawCfg, err := RenderSingBoxConfig(enabledSpecs, sbDir)
+	var warpCfg *WARPConfig
+	if cfg != nil && len(cfg.WARPJSON) > 0 {
+		if w, wErr := ParseWARPConfig(cfg.WARPJSON); wErr == nil {
+			warpCfg = w
+		}
+	}
+	rawCfg, err := RenderSingBoxConfigWithWARP(enabledSpecs, sbDir, warpCfg)
 	if err != nil {
 		m.lastErr = err.Error()
 		m.mu.Unlock()

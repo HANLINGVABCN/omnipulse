@@ -573,6 +573,7 @@ type ProxyAgentInbound struct {
 
 type ProxyAgentConfig struct {
 	Inbounds []ProxyAgentInbound `json:"inbounds,omitempty"`
+	WARPJSON json.RawMessage     `json:"warp_json,omitempty"`
 }
 
 // ConfigSyncPayload is pushed from Master -> Agent over WSS whenever a node connects
