@@ -200,6 +200,15 @@ function Workbench({ auth, onLogout }) {
   const [fileSessions, setFileSessions] = useState(() => loadSessions(SESS_FILE_KEY, PINNED_FILE_KEY));
   const [activeFile, setActiveFile] = useState(() => loadActiveId(ACTIVE_FILE_KEY, loadSessions(SESS_FILE_KEY, PINNED_FILE_KEY)));
   const [dragOver, setDragOver] = useState(false);
+  useEffect(() => {
+    const clearDrag = () => setDragOver(false);
+    window.addEventListener('dragend', clearDrag);
+    window.addEventListener('drop', clearDrag);
+    return () => {
+      window.removeEventListener('dragend', clearDrag);
+      window.removeEventListener('drop', clearDrag);
+    };
+  }, []);
   const [toast, setToast] = useState(null); // 底部提示条（连接反馈）
 
   // 标签与当前选中项持久化：sessionStorage + localStorage 同步保存所有打开的会话，刷新网页完全保留
@@ -712,7 +721,31 @@ function Workbench({ auth, onLogout }) {
             </div>
 
             {/* 二级标签条：终端 / 监控 / 文件同一套交互（新标签生成在最左侧、滚轮/按钮横向滑动、拖拽排序） */}
-            {l1!=='workspace'&&<div className="subtabs-bar">
+            {l1!=='workspace'&&<div
+              className="subtabs-bar"
+              onDragOver={(e) => {
+                if (e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('text/sp-host')) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                  if (!dragOver) setDragOver(true);
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget) && !e.relatedTarget?.closest?.('.stage')) {
+                  setDragOver(false);
+                }
+              }}
+              onDrop={(e) => {
+                if (!(e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('text/sp-host'))) return;
+                e.preventDefault();
+                setDragOver(false);
+                const hid = e.dataTransfer.getData('text/sp-host');
+                if (!hid) return;
+                if (l1 === 'monitor') openMonitor(hid, true);
+                else if (l1 === 'files') openFiles(hid, true);
+                else openTerminal(hid, true);
+              }}
+            >
               {subtabsScroll.left && (
                 <button className="subtabs-scroll-btn" type="button" title="向左滚动标签" aria-label="向左滚动标签" onClick={() => scrollSubtabs(-220)}>‹</button>
               )}
@@ -815,15 +848,21 @@ function Workbench({ auth, onLogout }) {
                 onDragOver={(e) => {
                   if (l1!=='workspace'&&e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('text/sp-host')) {
                     e.preventDefault();
-                    setDragOver(true);
+                    e.dataTransfer.dropEffect = 'copy';
+                    if (!dragOver) setDragOver(true);
                   }
                 }}
-                onDragLeave={() => setDragOver(false)}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget) && !e.relatedTarget?.closest?.('.subtabs-bar')) {
+                    setDragOver(false);
+                  }
+                }}
                 onDrop={(e) => {
+                  if (l1==='workspace') return;
+                  if (!(e.dataTransfer.types && Array.from(e.dataTransfer.types).includes('text/sp-host'))) return;
                   e.preventDefault();
                   setDragOver(false);
                   const hid = e.dataTransfer.getData('text/sp-host');
-                  if(l1==='workspace')return;
                   if (!hid) return;
                   // 拖到哪个页就开哪个：终端 = 新开终端；监控 = 新开监控；文件管理 = 新开文件管理
                   if (l1 === 'monitor') openMonitor(hid, true);

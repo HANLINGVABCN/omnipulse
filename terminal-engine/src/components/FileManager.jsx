@@ -177,6 +177,17 @@ export default function FileManager({ session, active, hosts = [], onOpenTermina
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
+  // 全局 dragend 兜底：无论拖拽在窗口内还是窗口外取消，都不会残留高亮状态
+  useEffect(() => {
+    const clearDrag = () => {
+      setFmDrag(false);
+      setDropFolder(null);
+      setClipDragging(false);
+    };
+    window.addEventListener('dragend', clearDrag);
+    return () => window.removeEventListener('dragend', clearDrag);
+  }, []);
+
   if (!session) return null;
 
   const full = (name) => (cwd === '/' ? '/' + name : cwd.replace(/\/+$/, '') + '/' + name);
@@ -528,8 +539,20 @@ export default function FileManager({ session, active, hosts = [], onOpenTermina
     setTrashItems(r.items || []);
   });
 
+  const isHostDrag = (ev) => {
+    const types = ev?.dataTransfer?.types;
+    return Boolean(types && Array.from(types).includes('text/sp-host'));
+  };
+
   // 处理拖放数据解析（来自折叠弹窗的剪贴板项 / 来自文件列表的行 / 来自外部桌面的文件）
   const handleDropToTarget = (ev, targetDir, targetFolderName = null) => {
+    // 侧栏拖入机器（text/sp-host）时，放行冒泡给外层 App.jsx 新开文件管理标签页
+    if (isHostDrag(ev)) {
+      setFmDrag(false);
+      setDropFolder(null);
+      setClipDragging(false);
+      return;
+    }
     ev.preventDefault();
     ev.stopPropagation();
     setFmDrag(false);
@@ -774,9 +797,11 @@ export default function FileManager({ session, active, hosts = [], onOpenTermina
           className="btn btn-sm"
           disabled={!sel.size}
           onClick={() => doCopyOrCut('copy')}
-          onDragOver={(ev) => ev.preventDefault()}
+          onDragOver={(ev) => { if (!isHostDrag(ev)) ev.preventDefault(); }}
           onDrop={(ev) => {
+            if (isHostDrag(ev)) return;
             ev.preventDefault();
+            ev.stopPropagation();
             const rowsRaw = ev.dataTransfer.getData('application/x-sp-fm-rows');
             if (rowsRaw) {
               try {
@@ -803,9 +828,11 @@ export default function FileManager({ session, active, hosts = [], onOpenTermina
             <div
               className="fm-clip-wrap"
               ref={clipWrapRef}
-              onDragOver={(ev) => ev.preventDefault()}
+              onDragOver={(ev) => { if (!isHostDrag(ev)) ev.preventDefault(); }}
               onDrop={(ev) => {
+                if (isHostDrag(ev)) return;
                 ev.preventDefault();
+                ev.stopPropagation();
                 const rowsRaw = ev.dataTransfer.getData('application/x-sp-fm-rows');
                 if (rowsRaw) {
                   try {
@@ -918,6 +945,11 @@ export default function FileManager({ session, active, hosts = [], onOpenTermina
         ref={listRef}
         className={'fm-list' + (fmDrag ? ' drag' : '')}
         onDragOver={(ev) => {
+          if (isHostDrag(ev)) {
+            if (fmDrag) setFmDrag(false);
+            if (dropFolder) setDropFolder(null);
+            return;
+          }
           ev.preventDefault();
           ev.dataTransfer.dropEffect = 'copy';
           if (!fmDrag) setFmDrag(true);
@@ -972,6 +1004,10 @@ export default function FileManager({ session, active, hosts = [], onOpenTermina
                 ev.dataTransfer.effectAllowed = 'copyMove';
               }}
               onDragOver={(ev) => {
+                if (isHostDrag(ev)) {
+                  if (dropFolder) setDropFolder(null);
+                  return;
+                }
                 ev.preventDefault();
                 ev.stopPropagation();
                 if (e.type === 'd') {
@@ -986,6 +1022,7 @@ export default function FileManager({ session, active, hosts = [], onOpenTermina
                 }
               }}
               onDrop={(ev) => {
+                if (isHostDrag(ev)) return;
                 if (e.type === 'd') {
                   handleDropToTarget(ev, full(e.name), e.name);
                 } else {
