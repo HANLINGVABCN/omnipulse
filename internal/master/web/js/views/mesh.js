@@ -225,9 +225,9 @@ function renderMeshOverview(container, data, nodes) {
                   <a class="row-link" data-nav href="/mesh/${encodeURIComponent(n.node_id)}">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.node_id)}</a>
                   <div class="muted mono" style="font-size:11px">
                     ${n.entry_diff_egress
-                      ? `<div><span style="color:var(--ui-ok)">入口</span> ${esc(n.entry_endpoint || '-')}</div><div>出口 ${esc(n.public_ipv4 || n.public_ipv6 || '-')}</div>`
+                      ? `<div>${esc(n.entry_endpoint || '-')}</div><div style="font-size:10.5px;opacity:0.78;margin-top:1px">出口: ${esc(n.public_ipv4 || n.public_ipv6 || '-')}</div>`
                       : (n.role === 'relay' && n.entry_reachable === false && (n.public_ipv4 || n.public_ipv6)
-                        ? `<div>出口 ${esc(n.public_ipv4 || n.public_ipv6)}</div><div><span style="color:var(--ui-warn)">入口不可达</span>（点详情填入口）</div>`
+                        ? `<div>${esc(n.entry_endpoint || `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}`)}</div><div style="font-size:10.5px;color:var(--ui-warn);margin-top:1px">出口: ${esc(n.public_ipv4 || n.public_ipv6)} · 入口不可达</div>`
                         : `${esc(n.entry_endpoint || ((n.public_ipv4 || n.public_ipv6) ? `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}` : n.node_id))}`)}
                     ${nonRoot ? ' · <span style="color:var(--ui-warn)">非 root（需 TUN 权限）</span>' : ''}
                   </div>
@@ -325,53 +325,30 @@ function renderMeshEndpointCell(nodeObj) {
   const port = nodeObj.listen_port || 11010;
   const entryEP = nodeObj.entry_endpoint || '';
   const entryHost = nodeObj.entry_host || '';
-  const src = nodeObj.entry_source || '';
   const reachable = nodeObj.entry_reachable;
   const diff = !!nodeObj.entry_diff_egress;
 
   const lines = [];
   if (diff && entryEP) {
-    const badgeCls = reachable === true ? 'ok' : (reachable === false ? 'warn' : (src === 'manual' ? 'accent' : ''));
-    const srcTip = src === 'manual' ? '手动指定入口' : (src === 'probe_v6' ? '自动探测 IPv6 入口可达' : '自动识别入口');
-    lines.push(
-      `<div class="mono" style="font-size:11.5px;display:flex;align-items:center;gap:4px;max-width:255px" title="${esc(srcTip + '：' + entryEP)}">` +
-        `<span class="badge ${badgeCls}" style="padding:1px 5px;font-size:10px;flex-shrink:0">入口</span>` +
-        `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(entryEP)}</span>` +
-      `</div>`
-    );
+    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(entryEP)}">${esc(entryEP)}</div>`);
     const egressParts = [];
     if (v4 && v4.toLowerCase() !== entryHost.toLowerCase()) egressParts.push(v4);
     if (v6 && v6.toLowerCase() !== entryHost.toLowerCase()) egressParts.push(v6);
     if (!egressParts.length && (v4 || v6)) egressParts.push(v4 || v6);
     const egressTxt = egressParts.join(' / ');
-    lines.push(
-      `<div class="mono muted" style="font-size:11px;display:flex;align-items:center;gap:4px;margin-top:2px;max-width:255px" title="${esc('探针出口 IP：' + egressTxt)}">` +
-        `<span class="badge" style="padding:1px 5px;font-size:10px;flex-shrink:0;opacity:0.8">出口</span>` +
-        `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(egressTxt)}</span>` +
-      `</div>`
-    );
+    lines.push(`<div class="mono muted" style="font-size:11px;margin-top:2px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc('出口: ' + egressTxt)}">出口: ${esc(egressTxt)}</div>`);
     return lines.join('');
   }
 
   if (entryEP && nodeObj.role === 'relay' && reachable === false && !diff) {
     const egressTxt = [v4, v6].filter(Boolean).join(' / ') || entryHost;
-    lines.push(
-      `<div class="mono muted" style="font-size:11.5px;display:flex;align-items:center;gap:4px;max-width:255px" title="${esc('探针出口 IP：' + egressTxt + '（中枢探测中继端口不可达）')}">` +
-        `<span class="badge" style="padding:1px 5px;font-size:10px;flex-shrink:0">出口</span>` +
-        `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(egressTxt)}</span>` +
-      `</div>`
-    );
-    lines.push(
-      `<div class="mono" style="font-size:11px;display:flex;align-items:center;gap:4px;margin-top:2px" title="该中继当前出口 IP 的组网端口不可达，可在节点详情页手填真实入口 IP/IPv6/域名">` +
-        `<span class="badge warn" style="padding:1px 5px;font-size:10px;flex-shrink:0">入口</span>` +
-        `<span class="muted">不可达（点详情填入口）</span>` +
-      `</div>`
-    );
+    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(entryEP)}">${esc(entryEP)}</div>`);
+    lines.push(`<div class="mono" style="font-size:11px;margin-top:2px;color:var(--ui-warn);max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc('出口: ' + egressTxt + '（中继入口端口不可达）')}">出口: ${esc(egressTxt)} · 不可达</div>`);
     return lines.join('');
   }
 
   if (entryEP) {
-    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc('入口与出口一致：' + entryEP)}">${esc(entryEP)}</div>`);
+    lines.push(`<div class="mono" style="font-size:12px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(entryEP)}">${esc(entryEP)}</div>`);
     if (v6 && v6.toLowerCase() !== entryHost.toLowerCase()) {
       lines.push(`<div class="mono muted" style="font-size:11px;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(v6)}">[${esc(v6)}]:${port}</div>`);
     }
@@ -452,9 +429,9 @@ function renderMeshNodeDetail(container, data, n) {
           <div class="stat-label">节点角色与入口</div>
           <div style="${cardValStyle}">${n.role === 'relay' ? '中继网关' : '普通节点'} <span class="mono" style="color:var(--ui-accent)">:${n.entry_port || n.listen_port || 11010}</span></div>
           ${n.entry_diff_egress
-            ? `<div class="muted mono" style="font-size:11px;margin-top:4px;line-height:1.45" title="入口 ${esc(n.entry_endpoint || '')} · 出口 ${esc(n.public_ipv4 || n.public_ipv6 || '')}"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span style="color:var(--ui-ok)">入口</span> ${esc(n.entry_endpoint || '-')}</div><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">出口 ${esc(n.public_ipv4 || n.public_ipv6 || '-')}</div></div>`
+            ? `<div class="muted mono" style="font-size:11px;margin-top:4px;line-height:1.45" title="${esc(n.entry_endpoint || '')} · 出口: ${esc(n.public_ipv4 || n.public_ipv6 || '')}"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(n.entry_endpoint || '-')}</div><div style="font-size:10.5px;opacity:0.78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">出口: ${esc(n.public_ipv4 || n.public_ipv6 || '-')}</div></div>`
             : (n.role === 'relay' && n.entry_reachable === false && (n.public_ipv4 || n.public_ipv6)
-              ? `<div class="muted mono" style="font-size:11px;margin-top:4px;line-height:1.45"><div>出口 ${esc(n.public_ipv4 || n.public_ipv6)}</div><div style="color:var(--ui-warn)">入口不可达</div></div>`
+              ? `<div class="muted mono" style="font-size:11px;margin-top:4px;line-height:1.45"><div>${esc(n.entry_endpoint || `${n.public_ipv4 || n.public_ipv6}:${n.listen_port || 11010}`)}</div><div style="font-size:10.5px;color:var(--ui-warn)">出口: ${esc(n.public_ipv4 || n.public_ipv6)} · 不可达</div></div>`
               : `<div class="muted mono" style="${cardSubStyle}" title="${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '')}">${esc(n.entry_endpoint || n.public_ipv4 || n.public_ipv6 || '无公网 IP')}</div>`)}
         </div>
         <div class="stat-card" style="padding:12px 14px">
@@ -599,7 +576,7 @@ function renderMeshNodeDetail(container, data, n) {
           <thead>
             <tr>
               <th>节点主机</th>
-              <th>公网入口 / 出口</th>
+              <th>公网地址 / 端口</th>
               <th>组网私网 IP</th>
               <th>隧道方式 / 协议</th>
               <th>延迟 / 丢包</th>
