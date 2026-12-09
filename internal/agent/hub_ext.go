@@ -701,6 +701,37 @@ func (a *Agent) CleanupSubsystems() {
 	}
 }
 
+// DetachSubsystemsForOTA stops non-dataplane loops before an in-place OTA syscall.Exec
+// while leaving easytier-core (mesh), sing-box (proxy), and caddy (sites) running untouched
+// so the newly exec'd Agent adopts them with zero downtime and zero dropped connections.
+func (a *Agent) DetachSubsystemsForOTA() {
+	a.hubCacheMu.Lock()
+	a.hubCacheClosed = true
+	a.hubCacheMu.Unlock()
+	a.jailMu.Lock()
+	if a.jailCancel != nil {
+		a.jailCancel()
+		a.jailCancel = nil
+	}
+	a.jailSig = ""
+	a.jailMu.Unlock()
+	if a.sensorCancel != nil {
+		a.sensorCancel()
+	}
+	if a.meshMgr != nil {
+		a.meshMgr.DetachForOTA()
+	}
+	if a.proxyMgr != nil {
+		a.proxyMgr.DetachForOTA()
+	}
+	if a.driveSvc != nil {
+		a.driveSvc.Stop()
+	}
+	if a.sitesMgr != nil {
+		a.sitesMgr.DetachForOTA()
+	}
+}
+
 func isHubCommandAction(act protocol.CommandAction) bool {
 	switch act {
 	case protocol.CmdMeshApply, protocol.CmdFirewallApply, protocol.CmdFirewallCommit,

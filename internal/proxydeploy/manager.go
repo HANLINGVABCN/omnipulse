@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/binfetch"
+	"github.com/HANLINGVABCN/omnipulse/internal/procadopt"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
 
@@ -23,8 +24,10 @@ type Manager struct {
 
 	mu            sync.Mutex
 	cmd           *exec.Cmd
-	cancel        context.CancelFunc
 	done          chan struct{}
+	adoptedPID    int
+	adoptedBin    string
+	adoptStop     chan struct{}
 	running       bool
 	protocols     []string
 	lastErr       string
@@ -32,6 +35,52 @@ type Manager struct {
 	masterBaseURL string
 	certSHA256    string
 	insecureTLS   bool
+}
+
+func (m *Manager) statePath() string {
+	return procadopt.StatePath(m.dataDir, "singbox")
+}
+
+func (m *Manager) logPath() string {
+	return procadopt.LogPath(m.dataDir, "singbox")
+}
+
+func (m *Manager) watchAdoptedLocked(pid int, binPath string) {
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+	}
+	stopCh := make(chan struct{})
+	m.adoptedPID = pid
+	m.adoptedBin = binPath
+	m.adoptStop = stopCh
+	go func() {
+		tk := time.NewTicker(2 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-tk.C:
+				if !procadopt.VerifyAlive(pid, binPath) {
+					m.mu.Lock()
+					if m.adoptedPID == pid {
+						m.running = false
+						m.adoptedPID = 0
+						m.adoptedBin = ""
+						m.adoptStop = nil
+						if detail := procadopt.ReadLastLogLine(m.logPath()); detail != "" {
+							m.lastErr = detail
+						} else {
+							m.lastErr = "sing-box 进程已退出"
+						}
+						procadopt.RemoveState(m.statePath())
+					}
+					m.mu.Unlock()
+					return
+				}
+			}
+		}
+	}()
 }
 
 func NewManager(dataDir string, logger *slog.Logger) *Manager {
@@ -133,18 +182,53 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	hashParts := []string{binRes.Path, cfgHash}
+	for _, sp := range enabledSpecs {
+		if sp.CertPEM != "" || sp.KeyPEM != "" {
+			hashParts = append(hashParts, sp.CertPEM, sp.KeyPEM)
+		}
+	}
+	stateHash := procadopt.HashStrings(hashParts...)
+
+	// Zero-downtime OTA adopt: if sing-box survived agent syscall.Exec with identical config & certs, adopt it untouched!
+	if !m.running {
+		if pid, ok := procadopt.TryAdopt(m.statePath(), binRes.Path, stateHash); ok {
+			m.running = true
+			m.protocols = protos
+			m.lastHash = cfgHash
+			m.lastErr = ""
+			m.watchAdoptedLocked(pid, binRes.Path)
+			m.logger.Info("adopted running sing-box across OTA restart (zero-downtime)", "pid", pid, "protocols", len(protos))
+			return nil
+		}
+	}
+
 	m.stopLocked()
-	runCtx, cancel := context.WithCancel(ctx)
-	m.cancel = cancel
-	cmd := exec.CommandContext(runCtx, binRes.Path, "run", "-c", cfgPath)
-	stderrTail := binfetch.NewTailBuffer(4096, os.Stderr)
+	cmd := exec.Command(binRes.Path, "run", "-c", cfgPath)
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = stderrTail
+	var logFile *os.File
+	if lf, lfErr := procadopt.OpenLogFile(m.dataDir, "singbox"); lfErr == nil {
+		logFile = lf
+		cmd.Stderr = lf
+	} else {
+		cmd.Stderr = os.Stderr
+	}
 	if err := cmd.Start(); err != nil {
-		cancel()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		m.lastErr = fmt.Sprintf("start sing-box: %v", err)
 		return err
 	}
+	if logFile != nil {
+		_ = logFile.Close()
+	}
+	_ = procadopt.SaveState(m.statePath(), procadopt.State{
+		Name:       "singbox",
+		PID:        cmd.Process.Pid,
+		BinPath:    binRes.Path,
+		ConfigHash: stateHash,
+	})
 	done := make(chan struct{})
 	m.cmd = cmd
 	m.done = done
@@ -153,14 +237,17 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	m.lastHash = cfgHash
 	m.lastErr = ""
 
-	go func(c *exec.Cmd, tail *binfetch.TailBuffer, ch chan struct{}) {
+	go func(c *exec.Cmd, ch chan struct{}) {
 		waitErr := c.Wait()
 		close(ch)
 		m.mu.Lock()
 		if m.cmd == c {
 			m.running = false
-			if waitErr != nil && runCtx.Err() == nil {
-				detail := tail.LastLine()
+			m.cmd = nil
+			m.done = nil
+			procadopt.RemoveState(m.statePath())
+			if waitErr != nil {
+				detail := procadopt.ReadLastLogLine(m.logPath())
 				if detail != "" {
 					m.lastErr = fmt.Sprintf("%s (%v)", detail, waitErr)
 				} else {
@@ -169,9 +256,25 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 			}
 		}
 		m.mu.Unlock()
-	}(cmd, stderrTail, done)
+	}(cmd, done)
 
 	return nil
+}
+
+// DetachForOTA releases in-process handles before Agent syscall.Exec while keeping
+// the running sing-box daemon alive for zero-downtime adoption by the new Agent.
+func (m *Manager) DetachForOTA() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+		m.adoptStop = nil
+	}
+	m.cmd = nil
+	m.done = nil
+	m.adoptedPID = 0
+	m.adoptedBin = ""
+	m.running = false
 }
 
 func (m *Manager) Stop() {
@@ -193,9 +296,14 @@ func (m *Manager) Uninstall() error {
 }
 
 func (m *Manager) stopLocked() {
-	if m.cancel != nil {
-		m.cancel()
-		m.cancel = nil
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+		m.adoptStop = nil
+	}
+	if m.adoptedPID > 0 {
+		procadopt.KillVerified(m.adoptedPID, m.adoptedBin)
+		m.adoptedPID = 0
+		m.adoptedBin = ""
 	}
 	if m.cmd != nil && m.cmd.Process != nil {
 		_ = m.cmd.Process.Kill()
@@ -210,6 +318,7 @@ func (m *Manager) stopLocked() {
 		case <-time.After(1500 * time.Millisecond):
 		}
 	}
+	procadopt.CleanupStale(m.statePath(), filepath.Join(m.dataDir, "bin", "sing-box"))
 }
 
 func (m *Manager) Status() *protocol.ProxyRuntimeStatus {

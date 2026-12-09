@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/binfetch"
+	"github.com/HANLINGVABCN/omnipulse/internal/procadopt"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
 
@@ -58,8 +59,10 @@ type Manager struct {
 
 	mu                sync.Mutex
 	cmd               *exec.Cmd
-	cancel            context.CancelFunc
 	done              chan struct{}
+	adoptedPID        int
+	adoptedBin        string
+	adoptStop         chan struct{}
 	running           bool
 	caddyBin          string
 	caddyVersion      string
@@ -77,6 +80,52 @@ type Manager struct {
 	masterBaseURL string
 	certSHA256    string
 	insecureTLS   bool
+}
+
+func (m *Manager) statePath() string {
+	return procadopt.StatePath(m.dataDir, "caddy")
+}
+
+func (m *Manager) logPath() string {
+	return procadopt.LogPath(m.dataDir, "caddy")
+}
+
+func (m *Manager) watchAdoptedLocked(pid int, binPath string) {
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+	}
+	stopCh := make(chan struct{})
+	m.adoptedPID = pid
+	m.adoptedBin = binPath
+	m.adoptStop = stopCh
+	go func() {
+		tk := time.NewTicker(2 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-tk.C:
+				if !procadopt.VerifyAlive(pid, binPath) {
+					m.mu.Lock()
+					if m.adoptedPID == pid {
+						m.running = false
+						m.adoptedPID = 0
+						m.adoptedBin = ""
+						m.adoptStop = nil
+						if detail := procadopt.ReadLastLogLine(m.logPath()); detail != "" {
+							m.lastErr = detail
+						} else {
+							m.lastErr = "Caddy 进程已退出"
+						}
+						procadopt.RemoveState(m.statePath())
+					}
+					m.mu.Unlock()
+					return
+				}
+			}
+		}
+	}()
 }
 
 func NewManager(dataDir string, logger *slog.Logger) *Manager {
@@ -580,6 +629,7 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 	}
 	m.rendered = caddyfile
 	m.accessLogPath = accessLog
+	stateHash := procadopt.HashStrings(bin, hashHex)
 
 	if m.running && m.lastHash == hashHex {
 		m.lastErr = ""
@@ -588,7 +638,26 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 		return nil
 	}
 
-	if m.running && !cfg.CustomCaddyfileMode && runtime.GOOS == "linux" {
+	// Zero-downtime OTA adopt: if Caddy survived agent syscall.Exec with identical config & certs, adopt it untouched!
+	if !m.running {
+		if pid, ok := procadopt.TryAdopt(m.statePath(), bin, stateHash); ok {
+			m.running = true
+			m.lastHash = hashHex
+			m.lastErr = ""
+			m.portConflict = ""
+			m.lastOccupancyScan = time.Time{}
+			m.watchAdoptedLocked(pid, bin)
+			m.mu.Unlock()
+			m.logger.Info("adopted running caddy across OTA restart (zero-downtime)", "pid", pid, "sites", enabledCount)
+			return nil
+		}
+	}
+
+	staleLivePID := 0
+	if !m.running {
+		staleLivePID = procadopt.LivePID(m.statePath(), bin)
+	}
+	if (m.running || staleLivePID > 0) && !cfg.CustomCaddyfileMode && runtime.GOOS == "linux" {
 		sockAddr := "unix/" + m.adminSocketPath()
 		m.mu.Unlock()
 		rctx, rcancel := context.WithTimeout(ctx, 15*time.Second)
@@ -596,6 +665,23 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 		rcancel()
 		if rErr == nil {
 			m.mu.Lock()
+			if staleLivePID > 0 && !m.running {
+				m.running = true
+				m.watchAdoptedLocked(staleLivePID, bin)
+				_ = procadopt.SaveState(m.statePath(), procadopt.State{
+					Name:       "caddy",
+					PID:        staleLivePID,
+					BinPath:    bin,
+					ConfigHash: stateHash,
+				})
+			} else if curPID := m.currentPIDLocked(); curPID > 0 {
+				_ = procadopt.SaveState(m.statePath(), procadopt.State{
+					Name:       "caddy",
+					PID:        curPID,
+					BinPath:    bin,
+					ConfigHash: stateHash,
+				})
+			}
 			m.lastHash = hashHex
 			m.lastErr = ""
 			m.portConflict = ""
@@ -608,9 +694,9 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 		m.mu.Lock()
 	}
 
-	selfPID := 0
-	if m.cmd != nil && m.cmd.Process != nil {
-		selfPID = m.cmd.Process.Pid
+	selfPID := m.currentPIDLocked()
+	if selfPID == 0 {
+		selfPID = staleLivePID
 	}
 	checkPorts := []int{httpPort}
 	if anyHTTPS || cfg.CustomCaddyfileMode {
@@ -628,21 +714,33 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 	m.stopLocked()
 	_ = os.Remove(m.adminSocketPath())
 
-	runCtx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(runCtx, bin, "run", "--config", cfgPath, "--adapter", "caddyfile")
+	cmd := exec.Command(bin, "run", "--config", cfgPath, "--adapter", "caddyfile")
 	cmd.Dir = caddyDir
-	tail := binfetch.NewTailBuffer(4096, nil)
-	cmd.Stdout = tail
-	cmd.Stderr = tail
+	var logFile *os.File
+	if lf, lfErr := procadopt.OpenLogFile(m.dataDir, "caddy"); lfErr == nil {
+		logFile = lf
+		cmd.Stdout = lf
+		cmd.Stderr = lf
+	}
 	if err := cmd.Start(); err != nil {
-		cancel()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		m.lastErr = "启动 Caddy 失败: " + err.Error()
 		m.mu.Unlock()
 		return err
 	}
+	if logFile != nil {
+		_ = logFile.Close()
+	}
+	_ = procadopt.SaveState(m.statePath(), procadopt.State{
+		Name:       "caddy",
+		PID:        cmd.Process.Pid,
+		BinPath:    bin,
+		ConfigHash: stateHash,
+	})
 	done := make(chan struct{})
 	m.cmd = cmd
-	m.cancel = cancel
 	m.done = done
 	m.running = true
 	m.lastHash = hashHex
@@ -658,9 +756,10 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 		if m.cmd == cmd {
 			m.running = false
 			m.cmd = nil
-			m.cancel = nil
-			if err != nil && runCtx.Err() == nil {
-				detail := tail.LastLine()
+			m.done = nil
+			procadopt.RemoveState(m.statePath())
+			if err != nil {
+				detail := procadopt.ReadLastLogLine(m.logPath())
 				if detail != "" {
 					m.lastErr = detail
 				} else {
@@ -686,10 +785,45 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 	return nil
 }
 
+func (m *Manager) currentPIDLocked() int {
+	if m.cmd != nil && m.cmd.Process != nil {
+		return m.cmd.Process.Pid
+	}
+	return m.adoptedPID
+}
+
+// DetachForOTA releases in-process handles before Agent syscall.Exec while keeping
+// the running Caddy server alive for zero-downtime adoption by the new Agent.
+func (m *Manager) DetachForOTA() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+		m.adoptStop = nil
+	}
+	m.cmd = nil
+	m.done = nil
+	m.adoptedPID = 0
+	m.adoptedBin = ""
+	m.running = false
+}
+
 func (m *Manager) stopLocked() {
-	if m.cancel != nil {
-		m.cancel()
-		m.cancel = nil
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+		m.adoptStop = nil
+	}
+	if m.adoptedPID > 0 {
+		pid, bin := m.adoptedPID, m.adoptedBin
+		m.adoptedPID = 0
+		m.adoptedBin = ""
+		m.running = false
+		m.mu.Unlock()
+		procadopt.KillVerified(pid, bin)
+		m.mu.Lock()
+	}
+	if m.cmd != nil && m.cmd.Process != nil {
+		_ = m.cmd.Process.Kill()
 	}
 	if m.done != nil {
 		done := m.done
@@ -702,10 +836,13 @@ func (m *Manager) stopLocked() {
 		case <-time.After(4 * time.Second):
 		}
 		m.mu.Lock()
-		return
 	}
 	m.cmd = nil
 	m.running = false
+	statePath, fallbackBin := m.statePath(), m.caddyBin
+	m.mu.Unlock()
+	procadopt.CleanupStale(statePath, fallbackBin)
+	m.mu.Lock()
 }
 
 func (m *Manager) Stop() {
@@ -719,10 +856,7 @@ func (m *Manager) Status() *protocol.SiteRuntimeStatus {
 	httpPort := m.httpPort
 	httpsPort := m.httpsPort
 	needScan := time.Since(m.lastOccupancyScan) >= 15*time.Second
-	selfPID := 0
-	if m.cmd != nil && m.cmd.Process != nil {
-		selfPID = m.cmd.Process.Pid
-	}
+	selfPID := m.currentPIDLocked()
 	m.mu.Unlock()
 
 	if needScan {

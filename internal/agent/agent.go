@@ -1354,7 +1354,7 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 	a.connMu.Unlock()
 
 	a.stopAllProfiles()
-	a.CleanupSubsystems()
+	a.DetachSubsystemsForOTA()
 
 	var execErr error
 	for try := 0; try < 3; try++ {

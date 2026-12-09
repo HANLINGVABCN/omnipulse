@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/binfetch"
+	"github.com/HANLINGVABCN/omnipulse/internal/procadopt"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
 
@@ -74,8 +75,10 @@ type Manager struct {
 	mu             sync.Mutex
 	cfg            *protocol.MeshAgentConfig
 	cmd            *exec.Cmd
-	cancel         context.CancelFunc
 	done           chan struct{}
+	adoptedPID     int
+	adoptedBin     string
+	adoptStop      chan struct{}
 	running        bool
 	lastErr        string
 	selfPeer       *protocol.MeshPeerInfo
@@ -86,6 +89,59 @@ type Manager struct {
 	lastCLIFetch   time.Time
 	fwd            *Forwarder
 	onStateChange  func(running bool, meshIP string)
+}
+
+func (m *Manager) statePath() string {
+	return procadopt.StatePath(m.dataDir, "easytier")
+}
+
+func (m *Manager) logPath() string {
+	return procadopt.LogPath(m.dataDir, "easytier")
+}
+
+func (m *Manager) watchAdoptedLocked(pid int, binPath string) {
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+	}
+	stopCh := make(chan struct{})
+	m.adoptedPID = pid
+	m.adoptedBin = binPath
+	m.adoptStop = stopCh
+	go func() {
+		tk := time.NewTicker(2 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-tk.C:
+				if !procadopt.VerifyAlive(pid, binPath) {
+					notify := false
+					m.mu.Lock()
+					if m.adoptedPID == pid {
+						m.running = false
+						m.adoptedPID = 0
+						m.adoptedBin = ""
+						m.adoptStop = nil
+						m.selfPeer = nil
+						m.peers = nil
+						if detail := procadopt.ReadLastLogLine(m.logPath()); detail != "" {
+							m.lastErr = detail
+						} else {
+							m.lastErr = "easytier-core 进程已退出"
+						}
+						procadopt.RemoveState(m.statePath())
+						notify = true
+					}
+					m.mu.Unlock()
+					if notify {
+						m.notifyState(false, "")
+					}
+					return
+				}
+			}
+		}
+	}()
 }
 
 func NewManager(nodeID, dataDir string, logger *slog.Logger) *Manager {
@@ -210,27 +266,64 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.MeshAgentConfig, mast
 		}()
 	}
 
+	args := BuildEasyTierArgs(m.nodeID, *cfg)
+	cfgHash := procadopt.HashStrings(binRes.Path, strings.Join(args, "\x00"), cfg.NetworkSecret)
+
 	m.mu.Lock()
+	// Zero-downtime OTA adopt: if easytier-core survived agent syscall.Exec with identical config, adopt it without dropping a single packet!
+	if !m.running {
+		if pid, ok := procadopt.TryAdopt(m.statePath(), binRes.Path, cfgHash); ok {
+			cp := *cfg
+			m.cfg = &cp
+			m.running = true
+			m.lastErr = ""
+			m.watchAdoptedLocked(pid, binRes.Path)
+			meshIP := cfg.MeshIP
+			fwds := append([]protocol.MeshPortForwardRule(nil), cfg.PortForwards...)
+			fwd := m.fwd
+			m.mu.Unlock()
+			m.logger.Info("adopted running easytier-core across OTA restart (zero-downtime)", "pid", pid, "mesh_ip", meshIP)
+			m.notifyState(true, meshIP)
+			if fwd != nil && len(fwds) > 0 && meshIP != "" {
+				go fwd.Reconcile(meshIP, fwds)
+			}
+			return nil
+		}
+	}
+
 	m.stopLocked()
 	cp := *cfg
 	m.cfg = &cp
 
-	runCtx, cancel := context.WithCancel(ctx)
-	m.cancel = cancel
-	args := BuildEasyTierArgs(m.nodeID, *cfg)
-	cmd := exec.CommandContext(runCtx, binRes.Path, args...)
+	cmd := exec.Command(binRes.Path, args...)
 	// Pass network secret via environment variable instead of CLI args so `ps aux` / `/proc/<pid>/cmdline` never exposes it.
 	cmd.Env = append(os.Environ(), "ET_NETWORK_SECRET="+cfg.NetworkSecret)
-	stderrTail := binfetch.NewTailBuffer(4096, os.Stderr)
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = stderrTail
+	var logFile *os.File
+	if lf, lfErr := procadopt.OpenLogFile(m.dataDir, "easytier"); lfErr == nil {
+		logFile = lf
+		cmd.Stderr = lf
+	} else {
+		cmd.Stderr = os.Stderr
+	}
 	if err := cmd.Start(); err != nil {
-		cancel()
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		m.lastErr = fmt.Sprintf("start easytier-core: %v", err)
 		m.mu.Unlock()
 		m.notifyState(false, "")
 		return err
 	}
+	if logFile != nil {
+		_ = logFile.Close()
+	}
+	_ = procadopt.SaveState(m.statePath(), procadopt.State{
+		Name:       "easytier",
+		PID:        cmd.Process.Pid,
+		BinPath:    binRes.Path,
+		ConfigHash: cfgHash,
+	})
 	done := make(chan struct{})
 	m.cmd = cmd
 	m.done = done
@@ -250,18 +343,21 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.MeshAgentConfig, mast
 		}(meshIP, fwds)
 	}
 
-	go func(c *exec.Cmd, tail *binfetch.TailBuffer, ch chan struct{}) {
+	go func(c *exec.Cmd, ch chan struct{}) {
 		waitErr := c.Wait()
 		close(ch)
 		notifyStopped := false
 		m.mu.Lock()
 		if m.cmd == c {
 			m.running = false
-	m.selfPeer = nil
-	m.peers = nil
+			m.cmd = nil
+			m.done = nil
+			m.selfPeer = nil
+			m.peers = nil
+			procadopt.RemoveState(m.statePath())
 			notifyStopped = true
-			if waitErr != nil && runCtx.Err() == nil {
-				detail := tail.LastLine()
+			if waitErr != nil {
+				detail := procadopt.ReadLastLogLine(m.logPath())
 				if detail != "" {
 					m.lastErr = fmt.Sprintf("%s (%v)", detail, waitErr)
 				} else {
@@ -273,9 +369,28 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.MeshAgentConfig, mast
 		if notifyStopped {
 			m.notifyState(false, "")
 		}
-	}(cmd, stderrTail, done)
+	}(cmd, done)
 
 	return nil
+}
+
+// DetachForOTA releases in-process resources before Agent syscall.Exec while keeping
+// the running easytier-core process alive for zero-downtime adoption by the new Agent.
+func (m *Manager) DetachForOTA() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fwd != nil {
+		m.fwd.StopAll()
+	}
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+		m.adoptStop = nil
+	}
+	m.cmd = nil
+	m.done = nil
+	m.adoptedPID = 0
+	m.adoptedBin = ""
+	m.running = false
 }
 
 func (m *Manager) Stop() {
@@ -304,9 +419,14 @@ func (m *Manager) stopLocked() {
 	if m.fwd != nil {
 		m.fwd.StopAll()
 	}
-	if m.cancel != nil {
-		m.cancel()
-		m.cancel = nil
+	if m.adoptStop != nil {
+		close(m.adoptStop)
+		m.adoptStop = nil
+	}
+	if m.adoptedPID > 0 {
+		procadopt.KillVerified(m.adoptedPID, m.adoptedBin)
+		m.adoptedPID = 0
+		m.adoptedBin = ""
 	}
 	if m.cmd != nil && m.cmd.Process != nil {
 		_ = m.cmd.Process.Kill()
@@ -321,6 +441,7 @@ func (m *Manager) stopLocked() {
 		case <-time.After(1500 * time.Millisecond):
 		}
 	}
+	procadopt.CleanupStale(m.statePath(), filepath.Join(m.dataDir, "bin", "easytier-core"))
 }
 
 func (m *Manager) Status() *protocol.MeshRuntimeStatus {
