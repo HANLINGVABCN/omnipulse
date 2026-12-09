@@ -27,11 +27,17 @@ func TestHubOTAReconnectQueueAndHeartbeatRetryRecovery(t *testing.T) {
 		t.Fatalf("expected queued offline node to report isUpdating=true")
 	}
 
-	// 2. Simulate command sent on transient connection, then heartbeat arrives >12s later still on old version
+	// 2. Simulate command sent on transient connection, then verify 15s dedup guard blocks immediate duplicate
 	h.markCommandStarted(nodeID, cmd)
+	if !h.isUpdatingRecently(nodeID, targetVer, 15*time.Second) {
+		t.Fatalf("expected isUpdatingRecently=true immediately after markCommandStarted")
+	}
 	h.mu.Lock()
-	h.liveTasks[nodeID].updatingSentAt = time.Now().Add(-15 * time.Second)
+	h.liveTasks[nodeID].updatingSentAt = time.Now().Add(-16 * time.Second)
 	h.mu.Unlock()
+	if h.isUpdatingRecently(nodeID, targetVer, 15*time.Second) {
+		t.Fatalf("expected isUpdatingRecently=false after cooldown elapsed")
+	}
 
 	h.updateLiveFromHeartbeat(protocol.HeartbeatPayload{
 		NodeID:       nodeID,

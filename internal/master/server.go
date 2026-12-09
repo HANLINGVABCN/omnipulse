@@ -345,6 +345,10 @@ func (s *Server) TriggerAgentsSelfUpdate(nodeID string) (sent int, failed []stri
 		if targetVer != "" && strings.TrimSpace(n.AgentVersion) == targetVer {
 			continue
 		}
+		if targetVer != "" && s.hub.isUpdatingRecently(n.ID, targetVer, 15*time.Second) {
+			sent++
+			continue
+		}
 		if sErr := s.hub.SendCommand(n.ID, cmd); sErr != nil {
 			// Node is likely still reconnecting right after a Master upgrade; queue OTA for automatic delivery on connect.
 			if n.Status != "pending" {

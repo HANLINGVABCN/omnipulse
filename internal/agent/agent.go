@@ -1201,8 +1201,14 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 		return
 	}
 
+	if !a.updating.CompareAndSwap(false, true) {
+		a.logger.Info("ignoring duplicate OTA self-update while another update is already running", "cmd_id", cmdID, "target_version", cmd.Params["target_version"])
+		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
+			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: true, Message: "OTA update already in progress",
+		})
+		return
+	}
 	a.logger.Info("starting OTA self-update from master", "url", dlURL, "arch", arch, "target_version", cmd.Params["target_version"])
-	a.updating.Store(true)
 	_ = a.sendHeartbeat()
 	otaSucceeded := false
 	defer func() {
@@ -1239,9 +1245,16 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 		exePath = realPath
 	}
 
-	// Stream OTA binary directly to disk (with Range resume) instead of buffering 20-40MB in RAM,
-	// preventing Swap thrashing and CPU spikes on 512MB-1GB VPSes.
-	tmpPath := exePath + ".ota.new"
+	// Stream OTA binary directly to a unique temp path on disk (with Range resume) instead of buffering 20-40MB in RAM,
+	// preventing Swap thrashing and eliminating any shared temp-file contention.
+	suffix := cmdID
+	if len(suffix) > 12 {
+		suffix = suffix[:12]
+	}
+	if suffix == "" {
+		suffix = fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	tmpPath := fmt.Sprintf("%s.ota.%s.new", exePath, suffix)
 	_ = os.Remove(tmpPath)
 	var downloaded int64
 	var dlErr error
@@ -1343,10 +1356,16 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 	a.stopAllProfiles()
 	a.CleanupSubsystems()
 
-	if err := syscall.Exec(exePath, os.Args, os.Environ()); err != nil {
-		a.logger.Error("syscall.Exec after OTA failed, exiting for supervisor restart", "error", err)
-		os.Exit(0)
+	var execErr error
+	for try := 0; try < 3; try++ {
+		execErr = syscall.Exec(exePath, os.Args, os.Environ())
+		if execErr == nil {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
+	a.logger.Error("syscall.Exec after OTA failed, exiting non-zero for supervisor restart", "error", execErr)
+	os.Exit(1)
 }
 
 // handleSelfUninstall cleanly removes GeoPulse from this machine when deleted from Master:

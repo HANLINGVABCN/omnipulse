@@ -26,11 +26,12 @@ import (
 )
 
 type agentConn struct {
-	nodeID   string
-	conn     *websocket.Conn
-	clientIP string
-	writeMu  sync.Mutex
-	lastSeen time.Time
+	nodeID      string
+	conn        *websocket.Conn
+	clientIP    string
+	writeMu     sync.Mutex
+	connectedAt time.Time
+	lastSeen    time.Time
 }
 
 func (a *agentConn) writeJSON(raw []byte) error {
@@ -216,7 +217,7 @@ func (h *Hub) maybeRetryPendingOTA(nodeID string, delay time.Duration) {
 	var retryNum int
 
 	h.mu.Lock()
-	if _, online := h.conns[nodeID]; online {
+	if ac, online := h.conns[nodeID]; online {
 		if la, ok := h.liveTasks[nodeID]; ok && la.updatingCmd != nil && !la.updatingAcked {
 			if now.After(la.updatingUntil) {
 				clearUpdatingLocked(la)
@@ -225,13 +226,16 @@ func (h *Hub) maybeRetryPendingOTA(nodeID string, delay time.Duration) {
 				cp := *la.updatingCmd
 				cmdToSend = &cp
 				retryNum = 0
-			} else if la.updatingRetries < 3 {
-				la.updatingRetries++
-				retryNum = la.updatingRetries
-				cp := *la.updatingCmd
-				cmdToSend = &cp
-			} else {
-				clearUpdatingLocked(la)
+			} else if la.updatingSentAt.Before(ac.connectedAt) && now.Sub(la.updatingSentAt) >= 4*time.Second {
+				// Previous send happened on an OLD dropped socket -> safe to retry once on this new connection
+				if la.updatingRetries < 3 {
+					la.updatingRetries++
+					retryNum = la.updatingRetries
+					cp := *la.updatingCmd
+					cmdToSend = &cp
+				} else {
+					clearUpdatingLocked(la)
+				}
 			}
 		}
 	}
@@ -259,6 +263,19 @@ func (h *Hub) isUpdating(nodeID string) bool {
 		return false
 	}
 	return la.updatingTarget != "" && time.Now().Before(la.updatingUntil)
+}
+
+func (h *Hub) isUpdatingRecently(nodeID, targetVer string, within time.Duration) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	la, ok := h.liveTasks[nodeID]
+	if !ok || la.updatingTarget == "" || la.updatingTarget != strings.TrimSpace(targetVer) {
+		return false
+	}
+	if la.updatingSentAt.IsZero() {
+		return false
+	}
+	return time.Since(la.updatingSentAt) < within
 }
 
 func (h *Hub) updateLiveFromHeartbeat(hb protocol.HeartbeatPayload) {
@@ -520,7 +537,8 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(64 << 20)
 
 	connIP := h.extractAgentConnIP(r)
-	ac := &agentConn{nodeID: nodeID, conn: ws, clientIP: connIP, lastSeen: time.Now().UTC()}
+	nowConn := time.Now()
+	ac := &agentConn{nodeID: nodeID, conn: ws, clientIP: connIP, connectedAt: nowConn, lastSeen: nowConn.UTC()}
 	h.mu.Lock()
 	if old, exists := h.conns[nodeID]; exists {
 		_ = old.conn.Close()
