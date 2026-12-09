@@ -1,9 +1,20 @@
 let authRequiredCb = null;
 let authExpired = false;
 let authAbortCtrl = new AbortController();
+let navAbortCtrl = new AbortController();
 
 export function onAuthRequired(cb) {
   authRequiredCb = cb;
+}
+
+export function resetNavAbort() {
+  try { navAbortCtrl.abort(); } catch {}
+  navAbortCtrl = new AbortController();
+  return navAbortCtrl.signal;
+}
+
+export function isNavAbortedError(err) {
+  return !!(err && (err.navAborted || err.name === "AbortError"));
 }
 
 export function markAuthenticated() {
@@ -16,6 +27,8 @@ export function markUnauthenticated() {
   authExpired = true;
   try { authAbortCtrl.abort(); } catch {}
   authAbortCtrl = new AbortController();
+  try { navAbortCtrl.abort(); } catch {}
+  navAbortCtrl = new AbortController();
   setToken("");
   if (firstTrip && authRequiredCb) authRequiredCb();
 }
@@ -48,18 +61,33 @@ export async function api(path, opts = {}) {
     fetchOpts.body = JSON.stringify(opts.json);
   }
   const method = String(fetchOpts.method || "GET").toUpperCase();
-  const isLongOp = /\/(install|uninstall|pull|action|certs|issue-cert|validate|ota\/update)/.test(path);
-  const timeoutMs = Number(opts.timeoutMs) || (isLongOp ? 300000 : 18000);
-  const maxAttempts = method === "GET" ? 2 : 1;
+  const isLongOp = /\/(install|uninstall|pull|action|certs|issue-cert|validate|ota\/update|speedtest|probe)/.test(path);
+  const isMediumOp = /\/(logs|inspect|diagnose)|check_remote=1/.test(path);
+  const firstTimeoutMs = Number(opts.timeoutMs) || (isLongOp ? 300000 : (isMediumOp ? 18000 : (method === "GET" ? 5500 : 18000)));
+  const retryTimeoutMs = Number(opts.timeoutMs) || (isLongOp ? 300000 : (isMediumOp ? 22000 : 10000));
+  const maxAttempts = method === "GET" && !isLongOp ? 2 : 1;
+  const boundNavSignal = (method === "GET" && !opts.skipNavAbort && !opts.skipAuth && !opts.signal) ? navAbortCtrl.signal : null;
 
   let res;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const reqCtrl = new AbortController();
     let timedOut = false;
+    let navAborted = false;
     const onAuthAbort = () => reqCtrl.abort();
     if (!opts.skipAuth) {
       if (authAbortCtrl.signal.aborted) throw make401Error();
       authAbortCtrl.signal.addEventListener("abort", onAuthAbort, { once: true });
+    }
+    const onNavAbort = () => { navAborted = true; reqCtrl.abort(); };
+    if (boundNavSignal) {
+      if (boundNavSignal.aborted) {
+        if (!opts.skipAuth) authAbortCtrl.signal.removeEventListener("abort", onAuthAbort);
+        const abErr = new Error("navigation aborted");
+        abErr.name = "AbortError";
+        abErr.navAborted = true;
+        throw abErr;
+      }
+      boundNavSignal.addEventListener("abort", onNavAbort, { once: true });
     }
     const externalSig = opts.signal;
     const onExtAbort = () => reqCtrl.abort();
@@ -67,25 +95,37 @@ export async function api(path, opts = {}) {
       if (externalSig.aborted) reqCtrl.abort();
       else externalSig.addEventListener("abort", onExtAbort, { once: true });
     }
-    const timer = setTimeout(() => { timedOut = true; reqCtrl.abort(); }, timeoutMs);
+    const attemptTimeout = attempt === 0 ? firstTimeoutMs : retryTimeoutMs;
+    const timer = setTimeout(() => { timedOut = true; reqCtrl.abort(); }, attemptTimeout);
+    const attemptFetchOpts = attempt > 0
+      ? { ...fetchOpts, cache: "no-store", signal: reqCtrl.signal }
+      : { ...fetchOpts, signal: reqCtrl.signal };
     try {
-      res = await fetch(path, { ...fetchOpts, signal: reqCtrl.signal });
+      res = await fetch(path, attemptFetchOpts);
       clearTimeout(timer);
       if (!opts.skipAuth) authAbortCtrl.signal.removeEventListener("abort", onAuthAbort);
+      if (boundNavSignal) boundNavSignal.removeEventListener("abort", onNavAbort);
       if (externalSig) externalSig.removeEventListener("abort", onExtAbort);
       break;
     } catch (e) {
       clearTimeout(timer);
       if (!opts.skipAuth) authAbortCtrl.signal.removeEventListener("abort", onAuthAbort);
+      if (boundNavSignal) boundNavSignal.removeEventListener("abort", onNavAbort);
       if (externalSig) externalSig.removeEventListener("abort", onExtAbort);
       if (!opts.skipAuth && authExpired) throw make401Error();
+      if (navAborted || (boundNavSignal && boundNavSignal.aborted)) {
+        const abErr = new Error("navigation aborted");
+        abErr.name = "AbortError";
+        abErr.navAborted = true;
+        throw abErr;
+      }
       if (externalSig && externalSig.aborted) throw e;
       if (attempt + 1 < maxAttempts) {
-        await new Promise(r => setTimeout(r, 300));
+        await new Promise(r => setTimeout(r, 150));
         continue;
       }
       if (timedOut) {
-        throw new Error("请求超时（网络波动或隧道暂时断开），请稍后重试");
+        throw new Error("请求超时（网络波动或旧连接中断），请点击重试");
       }
       throw e;
     }

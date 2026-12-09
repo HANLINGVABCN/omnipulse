@@ -1633,11 +1633,11 @@ a.crumb-link:hover { color: var(--ui-accent); text-decoration: underline; }
   top: 0;
   left: 0;
   width: 100%;
-  height: 2.5px;
+  height: 3px;
   z-index: 9999;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.18s ease;
+  transition: opacity 0.16s ease;
   overflow: hidden;
   background: transparent;
 }
@@ -1660,6 +1660,62 @@ a.crumb-link:hover { color: var(--ui-accent); text-decoration: underline; }
 .nav-btn.nav-loading {
   opacity: 0.72;
 }
+.view-loading-skeleton {
+  padding: 18px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  animation: vlsFadeIn 0.14s ease;
+}
+@keyframes vlsFadeIn { from { opacity: 0; } to { opacity: 1; } }
+.vls-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ui-muted);
+}
+.vls-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ui-accent);
+  animation: vlsPulse 0.9s ease-in-out infinite alternate;
+}
+@keyframes vlsPulse { from { opacity: 0.35; transform: scale(0.85); } to { opacity: 1; transform: scale(1.1); } }
+.vls-bar, .vls-card {
+  border-radius: 12px;
+  border: 1px solid var(--ui-border);
+  background: linear-gradient(90deg, var(--ui-surface) 25%, var(--ui-surface-2) 50%, var(--ui-surface) 75%);
+  background-size: 200% 100%;
+  animation: vlsShimmer 1.3s ease-in-out infinite;
+}
+.vls-bar.lg { height: 54px; width: 100%; }
+.vls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+.vls-card { height: 128px; }
+@keyframes vlsShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.view-error-card {
+  margin: 28px auto;
+  max-width: 420px;
+  padding: 22px 20px;
+  border-radius: 14px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.vec-title { font-weight: 700; font-size: 15px; color: var(--ui-text); }
+.vec-msg { font-size: 12.5px; color: var(--ui-muted); line-height: 1.5; word-break: break-word; }
 
 /* ===== Nodes Filter Toolbar, Table View & Copyable Badges ===== */
 .nodes-toolbar {

@@ -1,5 +1,5 @@
-import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=71';
-import { renderQRSvg } from '../qrcode.js?v=71';
+import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=79';
+import { renderQRSvg } from '../qrcode.js?v=79';
 
 let selectedNodeID = '';
 

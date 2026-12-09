@@ -1,16 +1,16 @@
-import { api, cancelAllFollowUpRefreshes, esc, getToken, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, setToken, syncRoutePath, toast } from './api.js?v=71';
-import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=71';
-import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=71';
-import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=71';
-import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=73';
-import { setSecurityTab } from './views/security.js?v=71';
-import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=78';
-import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=71';
-import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=71';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=71';
-import { setDriveShelfVisible } from './drive-shelf.js?v=71';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=71';
-import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=71';
+import { api, cancelAllFollowUpRefreshes, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, syncRoutePath, toast } from './api.js?v=79';
+import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
+import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=79';
+import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=79';
+import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=79';
+import { setSecurityTab } from './views/security.js?v=79';
+import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=79';
+import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79';
+import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=79';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=79';
+import { setDriveShelfVisible } from './drive-shelf.js?v=79';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=79';
+import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
 
 const VIEW_TITLES = {
   nodes: '节点',
@@ -26,13 +26,48 @@ const VIEW_TITLES = {
 };
 
 let activeView = 'nodes';
+let lastRenderedDynamicView = '';
 let pollTimer = null;
+let pollInFlight = false;
+let navBusy = false;
+let hiddenAt = 0;
 let driveInited = false;
 let ipCareMounted = false;
 let booted = false;
 let lastAuthCheckAt = 0;
 let navSeq = 0;
 let topBarEl = null;
+
+function renderViewLoadingSkeleton(container, title) {
+  if (!container) return;
+  container.innerHTML = `
+    <div class="view-loading-skeleton" data-view-skeleton="1">
+      <div class="vls-head">
+        <span class="vls-dot"></span>
+        <span>正在加载「${esc(title || '页面')}」…</span>
+      </div>
+      <div class="vls-bar lg"></div>
+      <div class="vls-grid">
+        <div class="vls-card"></div>
+        <div class="vls-card"></div>
+        <div class="vls-card"></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderViewErrorCard(container, title, errMsg) {
+  if (!container) return;
+  container.innerHTML = `
+    <div class="view-error-card">
+      <div class="vec-title">加载「${esc(title || '页面')}」失败</div>
+      <div class="vec-msg">${esc(errMsg || '网络连接超时或暂时不可达')}</div>
+      <button type="button" class="btn primary sm" id="btnRetryCurrentView">🔄 重新加载</button>
+    </div>
+  `;
+  const btn = container.querySelector('#btnRetryCurrentView');
+  if (btn) btn.onclick = () => switchView(activeView, { fromRouter: true, forceReload: true });
+}
 
 function setTopLoading(on, viewForBtn = '') {
   if (!topBarEl) {
@@ -296,7 +331,9 @@ async function doLogin() {
 
 export async function switchView(view, opts = null) {
   cancelAllFollowUpRefreshes();
+  resetNavAbort();
   if (!VIEW_TITLES[view]) view = 'nodes';
+  const prevView = activeView;
   activeView = view;
 
   if (view === 'nodes') {
@@ -358,11 +395,18 @@ export async function switchView(view, opts = null) {
   paneTerminal.classList.toggle('hidden', view !== 'terminal');
 
   const mySeq = ++navSeq;
+  navBusy = true;
+  if (!isEmbed && (lastRenderedDynamicView !== view || prevView !== view || (opts && (opts.forceReload || opts.nodeId || opts.subView || opts.section)))) {
+    renderViewLoadingSkeleton(paneDynamic, VIEW_TITLES[view]);
+  }
   setTopLoading(true, view);
   try {
     await renderCurrentView(mySeq);
   } finally {
-    if (mySeq === navSeq) setTopLoading(false);
+    if (mySeq === navSeq) {
+      navBusy = false;
+      setTopLoading(false);
+    }
   }
 }
 
@@ -380,10 +424,10 @@ function mountEmbedIframe(container, moduleName, src) {
 }
 
 export async function renderCurrentView(expectedSeq = navSeq) {
+  const viewAtStart = activeView;
   try {
-    if (!(await ensureAuthAlive(15000))) return;
     if (expectedSeq !== navSeq) return;
-    switch (activeView) {
+    switch (viewAtStart) {
       case 'nodes':
         await renderNodesView(paneDynamic, { switchView });
         break;
@@ -424,9 +468,18 @@ export async function renderCurrentView(expectedSeq = navSeq) {
         await renderSettingsView(paneDynamic);
         break;
     }
+    if (expectedSeq === navSeq && viewAtStart !== 'drive' && viewAtStart !== 'ipcare' && viewAtStart !== 'terminal') {
+      lastRenderedDynamicView = viewAtStart;
+    }
   } catch (err) {
-    if (expectedSeq !== navSeq) return;
-    if (err && err.status !== 401) toast(err.message || '加载失败，请重试', 'err');
+    if (expectedSeq !== navSeq || isNavAbortedError(err)) return;
+    if (err && err.status === 401) return;
+    const isEmbed = viewAtStart === 'drive' || viewAtStart === 'ipcare' || viewAtStart === 'terminal';
+    if (!isEmbed && paneDynamic && paneDynamic.querySelector('[data-view-skeleton]')) {
+      renderViewErrorCard(paneDynamic, VIEW_TITLES[viewAtStart], err?.message);
+    } else {
+      toast(err?.message || '加载失败，请重试', 'err');
+    }
   }
 }
 
@@ -652,15 +705,21 @@ async function bootAfterAuth() {
   stopPolling();
   pollTimer = setInterval(async () => {
     const loginOpen = !document.getElementById('loginModal').classList.contains('hidden');
-    if (loginOpen || document.hidden) return;
-    if (!(await ensureAuthAlive(0))) return;
-    const modalOpen = !document.getElementById('modalRoot').classList.contains('hidden');
-    const cmdOpen = !document.getElementById('cmdPaletteRoot')?.classList.contains('hidden');
-    const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-    if (!modalOpen && !cmdOpen && !typing && activeView === 'nodes' && !isNodeDetailOpen()) {
-      renderCurrentView();
+    if (loginOpen || document.hidden || navBusy || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const modalOpen = !document.getElementById('modalRoot').classList.contains('hidden');
+      const cmdOpen = !document.getElementById('cmdPaletteRoot')?.classList.contains('hidden');
+      const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+      if (!modalOpen && !cmdOpen && !typing && activeView === 'nodes' && !isNodeDetailOpen()) {
+        await renderCurrentView(navSeq);
+      }
+      if (!navBusy) {
+        api('/api/overview', { skipNavAbort: true, timeoutMs: 6000 }).then(renderMasterStatusLabel).catch(() => {});
+      }
+    } finally {
+      pollInFlight = false;
     }
-    api('/api/overview').then(renderMasterStatusLabel).catch(() => {});
   }, 5000);
 }
 
@@ -707,6 +766,24 @@ async function main() {
     const target = parseRouteURL();
     const cleanPath = '/' + buildRoutePath(target.view, target.opts);
     navigatePath(cleanPath, true);
+  });
+
+  // Mobile wake-up recovery: abort stale pre-sleep GETs after returning from background
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      hiddenAt = Date.now();
+      return;
+    }
+    if (!booted || !hiddenAt) return;
+    const awayMs = Date.now() - hiddenAt;
+    hiddenAt = 0;
+    if (awayMs < 15000) return;
+    const loginOpen = !document.getElementById('loginModal').classList.contains('hidden');
+    if (loginOpen) return;
+    if (navBusy) {
+      // Previous navigation hung across sleep — abort dead socket and retry cleanly
+      switchView(activeView, { fromRouter: true, forceReload: true });
+    }
   });
 
   window.addEventListener('message', (e) => {
