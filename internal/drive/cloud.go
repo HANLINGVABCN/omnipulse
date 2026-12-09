@@ -1649,17 +1649,41 @@ func copyCloudPath(ctx context.Context, p CloudProvider, srcRel, dstRel string, 
 	if maxDepth <= 0 {
 		return errors.New("copy depth limit exceeded")
 	}
+	srcRel = cleanRelPath(srcRel)
+	dstRel = cleanRelPath(dstRel)
 	if srcRel == "" || dstRel == "" || srcRel == dstRel {
 		return errors.New("invalid copy source or destination")
 	}
-	// Try listing as directory first
-	entries, listErr := p.List(ctx, srcRel)
-	if listErr == nil {
+	// Resolve source type reliably from parent directory listing (some providers return empty List() on files)
+	parent := path.Dir(srcRel)
+	if parent == "." {
+		parent = ""
+	}
+	base := path.Base(srcRel)
+	parentEntries, err := p.List(ctx, parent)
+	if err != nil {
+		return err
+	}
+	var srcEntry *CloudEntry
+	for i := range parentEntries {
+		if parentEntries[i].Name == base {
+			srcEntry = &parentEntries[i]
+			break
+		}
+	}
+	if srcEntry == nil {
+		return fmt.Errorf("source not found: %s", srcRel)
+	}
+	if srcEntry.IsDir {
 		if err := p.Mkdir(ctx, dstRel); err != nil {
 			return err
 		}
 		if depth == "0" {
 			return nil
+		}
+		entries, err := p.List(ctx, srcRel)
+		if err != nil {
+			return err
 		}
 		for _, it := range entries {
 			childSrc := cleanRelPath(it.Path)
