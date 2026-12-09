@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"github.com/HANLINGVABCN/omnipulse/internal/proxydeploy"
 	"github.com/HANLINGVABCN/omnipulse/internal/security"
 	"github.com/HANLINGVABCN/omnipulse/internal/sites"
 )
@@ -138,6 +139,7 @@ func (s *Server) checkAndRenewCFDNSSites(ctx context.Context) {
 		return
 	}
 	touchedNodes := make(map[string]bool)
+	touchedProxyNodes := make(map[string]bool)
 
 	// 1. Renew shared certificate library entries (source == "cf_dns")
 	if certs, err := s.store.ListSiteCerts(); err == nil {
@@ -164,6 +166,16 @@ func (s *Server) checkAndRenewCFDNSSites(ctx context.Context) {
 				if usedSites, uErr := s.store.ListSitesUsingCert(c.ID); uErr == nil {
 					for _, us := range usedSites {
 						touchedNodes[us.NodeID] = true
+					}
+				}
+				if allInbs, pErr := s.store.ListProxyInbounds(""); pErr == nil {
+					for _, inb := range allInbs {
+						if !inb.Enabled {
+							continue
+						}
+						if spec, sErr := proxydeploy.ParseInboundSpec(inb.ConfigJSON); sErr == nil && spec.CertID == c.ID {
+							touchedProxyNodes[inb.NodeID] = true
+						}
 					}
 				}
 			}
@@ -196,6 +208,9 @@ func (s *Server) checkAndRenewCFDNSSites(ctx context.Context) {
 
 	for nid := range touchedNodes {
 		_ = s.hub.SyncSiteAndFirewall(nid)
+	}
+	for nid := range touchedProxyNodes {
+		_ = s.hub.PushProxyNode(nid)
 	}
 }
 

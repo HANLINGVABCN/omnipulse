@@ -372,29 +372,41 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 	detail := ""
 	agentChecked := false
 	if s.hub.IsNodeOnline(nodeID) {
-		c, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		resp, rErr := s.hub.SendRPC(c, nodeID, protocol.RPCRequestPayload{
-			Service: "sys",
-			Method:  "check_port",
-			Params: map[string]string{
-				"proto": proto,
-				"port":  strconv.Itoa(port),
-			},
-		})
-		cancel()
-		if rErr == nil && resp.OK {
-			if raw, dErr := base64.StdEncoding.DecodeString(resp.BodyBase64); dErr == nil {
-				var parsed struct {
-					InUse  bool   `json:"in_use"`
-					Detail string `json:"detail"`
-				}
-				if json.Unmarshal(raw, &parsed) == nil {
-					agentChecked = true
-					inUse = parsed.InUse
-					detail = parsed.Detail
+		checkProtos := []string{proto}
+		if proto == "both" {
+			checkProtos = []string{"tcp", "udp"}
+		}
+		var details []string
+		for _, cp := range checkProtos {
+			c, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			resp, rErr := s.hub.SendRPC(c, nodeID, protocol.RPCRequestPayload{
+				Service: "sys",
+				Method:  "check_port",
+				Params: map[string]string{
+					"proto": cp,
+					"port":  strconv.Itoa(port),
+				},
+			})
+			cancel()
+			if rErr == nil && resp.OK {
+				if raw, dErr := base64.StdEncoding.DecodeString(resp.BodyBase64); dErr == nil {
+					var parsed struct {
+						InUse  bool   `json:"in_use"`
+						Detail string `json:"detail"`
+					}
+					if json.Unmarshal(raw, &parsed) == nil {
+						agentChecked = true
+						if parsed.InUse {
+							inUse = true
+							if parsed.Detail != "" {
+								details = append(details, strings.ToUpper(cp)+": "+parsed.Detail)
+							}
+						}
+					}
 				}
 			}
 		}
+		detail = strings.Join(details, "; ")
 	}
 
 	fp, _ := s.store.GetFirewallPolicy(nodeID)
@@ -402,11 +414,27 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 	fwStrict := fp != nil && fp.StrictWhitelist
 	fwOpen := false
 	if fp != nil {
+		hasTCP, hasUDP := false, false
 		for _, pr := range fp.PublicPorts {
-			if pr.Port == port && (strings.EqualFold(pr.Proto, proto) || proto == "both") {
-				fwOpen = true
-				break
+			if pr.Port != port {
+				continue
 			}
+			switch strings.ToLower(pr.Proto) {
+			case "both":
+				hasTCP, hasUDP = true, true
+			case "tcp":
+				hasTCP = true
+			case "udp":
+				hasUDP = true
+			}
+		}
+		switch proto {
+		case "both":
+			fwOpen = hasTCP && hasUDP
+		case "udp":
+			fwOpen = hasUDP
+		default:
+			fwOpen = hasTCP
 		}
 	}
 	willAutoOpen := fwTakeover && fwStrict && !fwOpen

@@ -11,7 +11,12 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 	var specs []InboundSpec
 	var items []SubItem
 
-	for _, meta := range Catalog() {
+	cat := Catalog()
+	if len(cat) != 7 {
+		t.Fatalf("expected 7 protocols in catalog, got %d", len(cat))
+	}
+
+	for _, meta := range cat {
 		spec, uri, err := GenerateInbound("vps-1", "Tokyo", "198.51.100.2", meta.ID, 0, "www.apple.com")
 		if err != nil {
 			t.Fatalf("GenerateInbound(%s): %v", meta.ID, err)
@@ -21,16 +26,32 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 		}
 		switch meta.ID {
 		case "vless_reality":
-			if !strings.HasPrefix(uri, "vless://") || spec.PrivateKey == "" || spec.PublicKey == "" {
+			if !strings.HasPrefix(uri, "vless://") || spec.PrivateKey == "" || spec.PublicKey == "" || spec.Fingerprint != "chrome" {
 				t.Fatalf("invalid vless_reality: %s", uri)
 			}
 		case "hysteria2":
 			if !strings.HasPrefix(uri, "hysteria2://") || spec.CertPEM == "" || spec.Transport != "udp" {
 				t.Fatalf("invalid hysteria2: %s", uri)
 			}
+			if !spec.EffectiveIgnoreClientBandwidth() {
+				t.Fatalf("expected hysteria2 default ignore_client_bandwidth=true for NAT safety")
+			}
+			if spec.Masquerade != DefaultHy2Masquerade {
+				t.Fatalf("expected default masquerade %q, got %q", DefaultHy2Masquerade, spec.Masquerade)
+			}
+		case "tuic":
+			if !strings.HasPrefix(uri, "tuic://") || spec.UUID == "" || spec.Password == "" || spec.CertPEM == "" || spec.Transport != "udp" {
+				t.Fatalf("invalid tuic: %s", uri)
+			}
+			if spec.CongestionControl != "bbr" {
+				t.Fatalf("expected tuic default bbr, got %q", spec.CongestionControl)
+			}
 		case "ss2022":
-			if !strings.HasPrefix(uri, "ss://") || spec.Method != "2022-blake3-aes-128-gcm" {
-				t.Fatalf("invalid ss2022: %s", uri)
+			if !strings.HasPrefix(uri, "ss://") || spec.Method != "2022-blake3-aes-128-gcm" || spec.Transport != "both" {
+				t.Fatalf("invalid ss2022: %s (transport=%s)", uri, spec.Transport)
+			}
+			if keyLenForSS2022Password(spec.Password) != 16 {
+				t.Fatalf("expected 16-byte PSK for aes-128-gcm, got %d", keyLenForSS2022Password(spec.Password))
 			}
 		case "vmess_ws":
 			if !strings.HasPrefix(uri, "vmess://") || spec.WSPath == "" {
@@ -41,8 +62,8 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 				t.Fatalf("invalid trojan: %s", uri)
 			}
 		case "socks5":
-			if !strings.HasPrefix(uri, "socks5://") || spec.Username == "" {
-				t.Fatalf("invalid socks5: %s", uri)
+			if !strings.HasPrefix(uri, "socks5://") || spec.Username == "" || spec.Transport != "both" {
+				t.Fatalf("invalid socks5: %s (transport=%s)", uri, spec.Transport)
 			}
 		}
 		specs = append(specs, spec)
@@ -63,8 +84,24 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 		t.Fatalf("invalid sing-box JSON: %v", err)
 	}
 	inb, _ := parsed["inbounds"].([]any)
-	if len(inb) != len(Catalog()) {
-		t.Fatalf("expected %d inbounds, got %d", len(Catalog()), len(inb))
+	if len(inb) != len(cat) {
+		t.Fatalf("expected %d inbounds, got %d", len(cat), len(inb))
+	}
+
+	cfgText := string(rawCfg)
+	for _, mustContain := range []string{
+		`"action": "sniff"`,
+		`"ip_is_private": true`,
+		`"10.66.0.0/16"`,
+		`"169.254.0.0/16"`,
+		`"protocol": "bittorrent"`,
+		`"ignore_client_bandwidth": true`,
+		`"masquerade": "https://www.bing.com"`,
+		`"type": "tuic"`,
+	} {
+		if !strings.Contains(cfgText, mustContain) {
+			t.Fatalf("expected sing-box config to contain %s, got:\n%s", mustContain, cfgText)
+		}
 	}
 
 	b64Sub := RenderSubscription(items, "base64")
@@ -72,12 +109,130 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode base64 sub: %v", err)
 	}
-	if len(strings.Split(strings.TrimSpace(string(decoded)), "\n")) != len(Catalog()) {
-		t.Fatalf("expected %d lines in decoded sub", len(Catalog()))
+	if len(strings.Split(strings.TrimSpace(string(decoded)), "\n")) != len(cat) {
+		t.Fatalf("expected %d lines in decoded sub", len(cat))
 	}
 
 	clashYAML := RenderSubscription(items, "clash")
-	if !strings.Contains(clashYAML, "proxies:") || !strings.Contains(clashYAML, "reality-opts:") {
-		t.Fatalf("unexpected clash YAML:\n%s", clashYAML)
+	for _, kw := range []string{"proxies:", "reality-opts:", "type: tuic", "congestion-controller: bbr", "type: hysteria2"} {
+		if !strings.Contains(clashYAML, kw) {
+			t.Fatalf("expected clash YAML to contain %q:\n%s", kw, clashYAML)
+		}
+	}
+}
+
+func TestHysteria2BandwidthValidationAndObfs(t *testing.T) {
+	bbrOff := false
+	badLow := 1
+	badHigh := 10000
+	good := 200
+	obfs := "secret-salamander"
+
+	if _, _, err := GenerateInboundWithOptions("n1", "HK", "1.2.3.4", "hysteria2", InboundOptions{
+		IgnoreClientBandwidth: &bbrOff,
+		UpMbps:                &badLow,
+	}); err == nil {
+		t.Fatalf("expected error for up_mbps=1")
+	}
+
+	if _, _, err := GenerateInboundWithOptions("n1", "HK", "1.2.3.4", "hysteria2", InboundOptions{
+		IgnoreClientBandwidth: &bbrOff,
+		DownMbps:              &badHigh,
+	}); err == nil {
+		t.Fatalf("expected error for down_mbps=10000")
+	}
+
+	spec, uri, err := GenerateInboundWithOptions("n1", "HK", "1.2.3.4", "hysteria2", InboundOptions{
+		Port:                  24443,
+		SNI:                   "hy2.example.com",
+		IgnoreClientBandwidth: &bbrOff,
+		UpMbps:                &good,
+		DownMbps:              &good,
+		ObfsPassword:          &obfs,
+		CertID:                "cert-1",
+		CertPEM:               "FAKE-CERT",
+		KeyPEM:                "FAKE-KEY",
+		CertTrusted:           true,
+	})
+	if err != nil {
+		t.Fatalf("valid hy2 options failed: %v", err)
+	}
+	if !strings.Contains(uri, "insecure=0") || !strings.Contains(uri, "obfs=salamander") {
+		t.Fatalf("unexpected hy2 URI: %s", uri)
+	}
+	rawCfg, err := RenderSingBoxConfig([]InboundSpec{spec}, "/tmp/sb-certs")
+	if err != nil {
+		t.Fatalf("RenderSingBoxConfig: %v", err)
+	}
+	cfgStr := string(rawCfg)
+	if !strings.Contains(cfgStr, `"up_mbps": 200`) || !strings.Contains(cfgStr, `"salamander"`) || strings.Contains(cfgStr, `"ignore_client_bandwidth"`) {
+		t.Fatalf("unexpected hy2 sing-box config:\n%s", cfgStr)
+	}
+}
+
+func TestApplyInboundOptionsPreservesCredentials(t *testing.T) {
+	orig, _, err := GenerateInboundWithOptions("n1", "JP", "198.51.100.9", "vless_reality", InboundOptions{
+		Port: 23456,
+		SNI:  "www.apple.com",
+	})
+	if err != nil {
+		t.Fatalf("GenerateInboundWithOptions: %v", err)
+	}
+
+	updated, uri, err := ApplyInboundOptions(orig, "JP", "198.51.100.9", InboundOptions{
+		Port:        34567,
+		SNI:         "www.icloud.com",
+		Fingerprint: "safari",
+	})
+	if err != nil {
+		t.Fatalf("ApplyInboundOptions: %v", err)
+	}
+	if updated.UUID != orig.UUID || updated.PrivateKey != orig.PrivateKey || updated.PublicKey != orig.PublicKey || updated.ShortID != orig.ShortID {
+		t.Fatalf("expected credentials to be preserved on port/options update")
+	}
+	if updated.ListenPort != 34567 || updated.SNI != "www.icloud.com" || updated.Fingerprint != "safari" {
+		t.Fatalf("updated fields not applied: %+v", updated)
+	}
+	if !strings.Contains(uri, "fp=safari") || !strings.Contains(uri, "sni=www.icloud.com") || !strings.Contains(uri, ":34567?") {
+		t.Fatalf("unexpected updated URI: %s", uri)
+	}
+
+	// SS2022 cipher upgrade from 16-byte to 32-byte key auto-adjusts PSK length
+	ssOrig, _, err := GenerateInboundWithOptions("n1", "JP", "198.51.100.9", "ss2022", InboundOptions{Port: 25000})
+	if err != nil {
+		t.Fatalf("ss2022 generate: %v", err)
+	}
+	ss256, _, err := ApplyInboundOptions(ssOrig, "JP", "198.51.100.9", InboundOptions{
+		Port:   25001,
+		Method: "2022-blake3-aes-256-gcm",
+	})
+	if err != nil {
+		t.Fatalf("ss2022 apply: %v", err)
+	}
+	if ss256.Method != "2022-blake3-aes-256-gcm" || keyLenForSS2022Password(ss256.Password) != 32 {
+		t.Fatalf("expected 32-byte key for aes-256-gcm, got method=%s len=%d", ss256.Method, keyLenForSS2022Password(ss256.Password))
+	}
+
+	// VMess + WS + TLS with trusted cert
+	tlsOn := true
+	vm, vmURI, err := GenerateInboundWithOptions("n1", "JP", "198.51.100.9", "vmess_ws", InboundOptions{
+		Port:        26000,
+		WSPath:      "/cdn-ws",
+		WSHost:      "ws.example.com",
+		TLSEnabled:  &tlsOn,
+		CertID:      "cert-cdn",
+		CertPEM:     "CERT",
+		KeyPEM:      "KEY",
+		CertTrusted: true,
+	})
+	if err != nil {
+		t.Fatalf("vmess_ws generate: %v", err)
+	}
+	if !vm.TLSEnabled || vm.SNI != "ws.example.com" || vm.WSPath != "/cdn-ws" {
+		t.Fatalf("unexpected vmess spec: %+v", vm)
+	}
+	clash := RenderSubscription([]SubItem{{NodeAlias: "JP", ServerHost: "198.51.100.9", Spec: vm, ShareURI: vmURI}}, "clash")
+	if !strings.Contains(clash, "Host: ws.example.com") || !strings.Contains(clash, "skip-cert-verify: false") {
+		t.Fatalf("unexpected vmess clash YAML:\n%s", clash)
 	}
 }

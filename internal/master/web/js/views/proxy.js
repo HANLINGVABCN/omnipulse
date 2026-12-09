@@ -7,6 +7,12 @@ export function setProxySelectedNode(nodeID) {
   selectedNodeID = nodeID || '';
 }
 
+function fmtTransport(tr) {
+  const t = (tr || 'tcp').toLowerCase();
+  if (t === 'both') return 'TCP + UDP';
+  return t.toUpperCase();
+}
+
 function renderEnvBadges(sm, natRange) {
   const badges = [];
   if (sm) {
@@ -46,6 +52,311 @@ function pickRandomPort(natRange) {
   return Math.floor(Math.random() * (hi - lo + 1)) + lo;
 }
 
+function isPortCovered(list, port, tr) {
+  if (!port || !Array.isArray(list)) return false;
+  const matchRange = fp => fp.port <= port && (fp.port_end >= port || (!fp.port_end && fp.port === port));
+  const t = (tr || '').toLowerCase();
+  if (!t) return list.some(matchRange);
+  let hasTCP = false;
+  let hasUDP = false;
+  for (const fp of list) {
+    if (!matchRange(fp)) continue;
+    const p = (fp.proto || '').toLowerCase();
+    if (p === 'both') {
+      hasTCP = true;
+      hasUDP = true;
+    } else if (p === 'tcp') {
+      hasTCP = true;
+    } else if (p === 'udp') {
+      hasUDP = true;
+    }
+  }
+  if (t === 'both') return hasTCP && hasUDP;
+  if (t === 'udp') return hasUDP;
+  return hasTCP;
+}
+
+function deriveHintSNI(domainsRaw, proto) {
+  if (!domainsRaw) return '';
+  const parts = String(domainsRaw).split(/[,;\s]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+  let wildcardBase = '';
+  for (const d of parts) {
+    if (!d.startsWith('*.')) return d;
+    if (!wildcardBase) wildcardBase = d.slice(2);
+  }
+  if (!wildcardBase) return '';
+  const subMap = { hysteria2: 'hy2', tuic: 'tuic', trojan: 'tr', vmess_ws: 'ws' };
+  return `${subMap[proto] || 'proxy'}.${wildcardBase}`;
+}
+
+function renderCertOptions(siteCerts, selectedID) {
+  const opts = [`<option value="" ${!selectedID ? 'selected' : ''}>自签证书（客户端需跳过校验）</option>`];
+  for (const c of siteCerts) {
+    const label = c.name && c.name !== c.domains ? `${c.name} (${c.domains})` : (c.domains || c.id);
+    opts.push(`<option value="${esc(c.id)}" data-domains="${esc(c.domains || '')}" ${selectedID === c.id ? 'selected' : ''}>🔒 ${esc(label)}</option>`);
+  }
+  return opts.join('');
+}
+
+function renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked) {
+  const dis = locked ? 'disabled' : '';
+  const portField = `
+    <div class="form-row">
+      <label>监听端口（自选或随机）</label>
+      <div style="display:flex;gap:6px">
+        <input class="input mono proto-port-input" data-proto="${esc(p.id)}" type="number" min="1" max="65535" value="${curPort}" placeholder="${natRange ? esc(natRange) : '留空随机'}" ${dis}>
+        <button type="button" class="btn sm proto-rand-port" data-proto="${esc(p.id)}" title="随机可用端口" ${dis}>🎲</button>
+      </div>
+    </div>
+  `;
+
+  switch (p.id) {
+    case 'vless_reality': {
+      const fp = spec.fingerprint || 'chrome';
+      return `
+        <div class="form-grid" style="margin-top:8px">
+          ${portField}
+          <div class="form-row">
+            <label>Reality 偷取目标 SNI</label>
+            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="默认 www.apple.com" ${dis}>
+          </div>
+          <div class="form-row">
+            <label>客户端 uTLS 指纹</label>
+            <select class="input proto-fp-select" data-proto="${esc(p.id)}" ${dis}>
+              <option value="chrome" ${fp === 'chrome' ? 'selected' : ''}>Chrome（推荐）</option>
+              <option value="firefox" ${fp === 'firefox' ? 'selected' : ''}>Firefox</option>
+              <option value="safari" ${fp === 'safari' ? 'selected' : ''}>Safari</option>
+              <option value="ios" ${fp === 'ios' ? 'selected' : ''}>iOS</option>
+              <option value="edge" ${fp === 'edge' ? 'selected' : ''}>Edge</option>
+              <option value="random" ${fp === 'random' ? 'selected' : ''}>Random 随机</option>
+            </select>
+          </div>
+        </div>
+      `;
+    }
+
+    case 'hysteria2': {
+      const ignoreBW = spec.ignore_client_bandwidth !== false;
+      const masq = spec.masquerade !== undefined ? spec.masquerade : 'https://www.bing.com';
+      const upVal = spec.up_mbps > 0 ? spec.up_mbps : '';
+      const downVal = spec.down_mbps > 0 ? spec.down_mbps : '';
+      return `
+        <div class="form-grid" style="margin-top:8px">
+          ${portField}
+          <div class="form-row">
+            <label>TLS 证书来源</label>
+            <select class="input proto-cert-select" data-proto="${esc(p.id)}" ${dis}>
+              ${renderCertOptions(siteCerts, spec.cert_id || '')}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>TLS 域名 SNI</label>
+            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="默认 www.bing.com 或所选证书域名" ${dis}>
+          </div>
+          <div class="form-row" style="display:flex;align-items:flex-end">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;margin-bottom:6px">
+              <input type="checkbox" class="proto-hy2-bbr" data-proto="${esc(p.id)}" ${ignoreBW ? 'checked' : ''} ${dis}>
+              <span>启用 BBR 拥塞控制（忽略暴力带宽，防打爆 NAT）</span>
+            </label>
+          </div>
+        </div>
+        <div class="form-grid proto-hy2-bw-wrap ${ignoreBW ? 'hidden' : ''}" data-proto="${esc(p.id)}" style="margin-top:6px">
+          <div class="form-row">
+            <label>服务端上行限速 Mbps（0 不限，仅限 10~2000）</label>
+            <input class="input mono proto-hy2-up" data-proto="${esc(p.id)}" type="number" min="0" max="2000" value="${upVal}" placeholder="留空或 0 不限（严禁填 1 或 10000）" ${dis}>
+          </div>
+          <div class="form-row">
+            <label>服务端下行限速 Mbps（0 不限，仅限 10~2000）</label>
+            <input class="input mono proto-hy2-down" data-proto="${esc(p.id)}" type="number" min="0" max="2000" value="${downVal}" placeholder="留空或 0 不限（严禁填 1 或 10000）" ${dis}>
+          </div>
+        </div>
+        <details style="margin-top:8px;font-size:12px">
+          <summary class="muted" style="cursor:pointer;user-select:none">高级伪装配置（网页回落 Masquerade / Salamander 混淆）</summary>
+          <div class="form-grid" style="margin-top:8px">
+            <div class="form-row">
+              <label>HTTP/3 回落伪装站点 (Masquerade)</label>
+              <input class="input mono proto-hy2-masq" data-proto="${esc(p.id)}" value="${esc(masq)}" placeholder="https://www.bing.com（留空关闭）" ${dis}>
+            </div>
+            <div class="form-row">
+              <label>Salamander 混淆密码（可选）</label>
+              <input class="input mono proto-hy2-obfs" data-proto="${esc(p.id)}" value="${esc(spec.obfs_password || '')}" placeholder="留空不启用混淆" ${dis}>
+            </div>
+          </div>
+        </details>
+      `;
+    }
+
+    case 'tuic': {
+      const cc = spec.congestion_control || 'bbr';
+      return `
+        <div class="form-grid" style="margin-top:8px">
+          ${portField}
+          <div class="form-row">
+            <label>TLS 证书来源</label>
+            <select class="input proto-cert-select" data-proto="${esc(p.id)}" ${dis}>
+              ${renderCertOptions(siteCerts, spec.cert_id || '')}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>TLS 域名 SNI</label>
+            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="默认 www.bing.com 或所选证书域名" ${dis}>
+          </div>
+          <div class="form-row">
+            <label>拥塞控制算法</label>
+            <select class="input proto-cc-select" data-proto="${esc(p.id)}" ${dis}>
+              <option value="bbr" ${cc === 'bbr' ? 'selected' : ''}>BBR（推荐 · 温和抗丢包）</option>
+              <option value="cubic" ${cc === 'cubic' ? 'selected' : ''}>Cubic</option>
+              <option value="new_reno" ${cc === 'new_reno' ? 'selected' : ''}>NewReno</option>
+            </select>
+          </div>
+        </div>
+      `;
+    }
+
+    case 'ss2022': {
+      const m = spec.method || '2022-blake3-aes-128-gcm';
+      return `
+        <div class="form-grid" style="margin-top:8px">
+          ${portField}
+          <div class="form-row">
+            <label>AEAD-2022 加密套件</label>
+            <select class="input mono proto-method-select" data-proto="${esc(p.id)}" ${dis}>
+              <option value="2022-blake3-aes-128-gcm" ${m === '2022-blake3-aes-128-gcm' ? 'selected' : ''}>2022-blake3-aes-128-gcm（极速推荐）</option>
+              <option value="2022-blake3-aes-256-gcm" ${m === '2022-blake3-aes-256-gcm' ? 'selected' : ''}>2022-blake3-aes-256-gcm（高强度）</option>
+              <option value="2022-blake3-chacha20-poly1305" ${m === '2022-blake3-chacha20-poly1305' ? 'selected' : ''}>2022-blake3-chacha20-poly1305（无AES-NI推荐）</option>
+            </select>
+          </div>
+        </div>
+      `;
+    }
+
+    case 'vmess_ws': {
+      const tlsOn = !!spec.tls_enabled;
+      return `
+        <div class="form-grid" style="margin-top:8px">
+          ${portField}
+          <div class="form-row">
+            <label>WebSocket 路径 (Path)</label>
+            <input class="input mono proto-wspath-input" data-proto="${esc(p.id)}" value="${esc(spec.ws_path || '')}" placeholder="留空自动生成，如 /ws/xxxxxx" ${dis}>
+          </div>
+          <div class="form-row">
+            <label>CDN Host 域名（可选）</label>
+            <input class="input mono proto-wshost-input" data-proto="${esc(p.id)}" value="${esc(spec.ws_host || '')}" placeholder="套 Cloudflare 时填写域名" ${dis}>
+          </div>
+          <div class="form-row" style="display:flex;align-items:flex-end">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;margin-bottom:6px">
+              <input type="checkbox" class="proto-vmess-tls" data-proto="${esc(p.id)}" ${tlsOn ? 'checked' : ''} ${dis}>
+              <span>启用服务端 TLS 加密（直连或 CF Full 模式）</span>
+            </label>
+          </div>
+        </div>
+        <div class="form-grid proto-vmess-tls-wrap ${tlsOn ? '' : 'hidden'}" data-proto="${esc(p.id)}" style="margin-top:6px">
+          <div class="form-row">
+            <label>TLS 证书来源</label>
+            <select class="input proto-cert-select" data-proto="${esc(p.id)}" ${dis}>
+              ${renderCertOptions(siteCerts, spec.cert_id || '')}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>TLS 域名 SNI</label>
+            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="留空复用 Host 或证书域名" ${dis}>
+          </div>
+        </div>
+      `;
+    }
+
+    case 'trojan': {
+      return `
+        <div class="form-grid" style="margin-top:8px">
+          ${portField}
+          <div class="form-row">
+            <label>TLS 证书来源</label>
+            <select class="input proto-cert-select" data-proto="${esc(p.id)}" ${dis}>
+              ${renderCertOptions(siteCerts, spec.cert_id || '')}
+            </select>
+          </div>
+          <div class="form-row">
+            <label>TLS 域名 SNI</label>
+            <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" value="${esc(spec.sni || '')}" placeholder="默认 www.bing.com 或所选证书域名" ${dis}>
+          </div>
+        </div>
+      `;
+    }
+
+    case 'socks5': {
+      return `
+        <div class="form-grid" style="margin-top:8px">
+          ${portField}
+        </div>
+      `;
+    }
+
+    default:
+      return `<div class="form-grid" style="margin-top:8px">${portField}</div>`;
+  }
+}
+
+function collectProtocolPayload(container, proto, natRange) {
+  const portInp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
+  let port = Number(portInp?.value || 0);
+  if (!port || port <= 0 || port > 65535) {
+    port = pickRandomPort(natRange);
+    if (portInp) portInp.value = String(port);
+  }
+  const payload = { protocol: proto, enabled: true, port };
+
+  const sniInp = container.querySelector(`.proto-sni-input[data-proto="${proto}"]`);
+  if (sniInp) payload.sni = sniInp.value.trim();
+
+  const certSel = container.querySelector(`.proto-cert-select[data-proto="${proto}"]`);
+  if (certSel) payload.cert_id = certSel.value;
+
+  if (proto === 'vless_reality') {
+    const fpSel = container.querySelector(`.proto-fp-select[data-proto="${proto}"]`);
+    if (fpSel) payload.fingerprint = fpSel.value;
+  } else if (proto === 'hysteria2') {
+    const bbrEl = container.querySelector(`.proto-hy2-bbr[data-proto="${proto}"]`);
+    const ignoreBW = bbrEl ? !!bbrEl.checked : true;
+    payload.ignore_client_bandwidth = ignoreBW;
+    if (!ignoreBW) {
+      const upRaw = (container.querySelector(`.proto-hy2-up[data-proto="${proto}"]`)?.value || '').trim();
+      const downRaw = (container.querySelector(`.proto-hy2-down[data-proto="${proto}"]`)?.value || '').trim();
+      const up = upRaw === '' ? 0 : Number(upRaw);
+      const down = downRaw === '' ? 0 : Number(downRaw);
+      if ((up !== 0 && (up < 10 || up > 2000)) || (down !== 0 && (down < 10 || down > 2000))) {
+        throw new Error('Hysteria2 带宽上限仅允许填 0（不限）或 10~2000 Mbps，严禁填 1 或 10000 等极端值');
+      }
+      payload.up_mbps = up;
+      payload.down_mbps = down;
+    } else {
+      payload.up_mbps = 0;
+      payload.down_mbps = 0;
+    }
+    const masqEl = container.querySelector(`.proto-hy2-masq[data-proto="${proto}"]`);
+    if (masqEl) payload.masquerade = masqEl.value.trim();
+    const obfsEl = container.querySelector(`.proto-hy2-obfs[data-proto="${proto}"]`);
+    if (obfsEl) payload.obfs_password = obfsEl.value.trim();
+  } else if (proto === 'tuic') {
+    const ccSel = container.querySelector(`.proto-cc-select[data-proto="${proto}"]`);
+    if (ccSel) payload.congestion_control = ccSel.value;
+  } else if (proto === 'ss2022') {
+    const mSel = container.querySelector(`.proto-method-select[data-proto="${proto}"]`);
+    if (mSel) payload.method = mSel.value;
+  } else if (proto === 'vmess_ws') {
+    const wpEl = container.querySelector(`.proto-wspath-input[data-proto="${proto}"]`);
+    if (wpEl) payload.ws_path = wpEl.value.trim();
+    const whEl = container.querySelector(`.proto-wshost-input[data-proto="${proto}"]`);
+    if (whEl) payload.ws_host = whEl.value.trim();
+    const tlsEl = container.querySelector(`.proto-vmess-tls[data-proto="${proto}"]`);
+    payload.tls_enabled = tlsEl ? !!tlsEl.checked : false;
+    if (!payload.tls_enabled) {
+      payload.cert_id = '';
+    }
+  }
+
+  return payload;
+}
+
 export async function renderProxyView(container, ctx = {}) {
   if (selectedNodeID) {
     syncHashRoute(`proxy/${encodeURIComponent(selectedNodeID)}`);
@@ -76,7 +387,7 @@ async function renderProxyNodeList(container, ctx) {
     <div class="page-head">
       <div>
         <div class="page-title">代理协议部署（节点列表）</div>
-        <div class="page-desc">已联动 IP 养护风险评估；支持一键复制「纯净订阅」（自动剔除 Google 送中节点），sing-box 缺失时自动从中枢 /dl/ 校验下载</div>
+        <div class="page-desc">已联动 IP 养护风险评估与主控证书库；内置防 BT / 内网隔离安全路由，支持一键复制「纯净订阅」（自动剔除 Google 送中节点）</div>
       </div>
       <div class="btn-row" style="flex-wrap:wrap">
         <button class="btn sm primary" id="btnSubCleanB64" title="自动过滤 Google 送中/CN 锁定节点">复制纯净 Base64 订阅</button>
@@ -139,8 +450,6 @@ async function renderProxyNodeList(container, ctx) {
   document.getElementById('btnSubB64').onclick = () => copyText(sub.base64 || '');
   document.getElementById('btnSubClash').onclick = () => copyText(sub.clash || '');
   document.getElementById('btnSubRaw').onclick = () => copyText(sub.raw || '');
-
-  // Proxy node cards use real <a data-nav href="/proxy/..."> links.
 }
 
 async function renderProxyNodeDetail(container, nodeID, ctx) {
@@ -150,6 +459,8 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   ]);
 
   const inbs = nodeData.inbounds || {};
+  const parsedSpecs = nodeData.parsed_specs || {};
+  const siteCerts = Array.isArray(nodeData.site_certs) ? nodeData.site_certs : [];
   const locked = !!nodeData.protected_lock;
   const sm = nodeData.sys_metrics || null;
   const natRange = nodeData.nat_port_range || '';
@@ -157,8 +468,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   const fwStrict = !!nodeData.firewall_strict;
   const pubPorts = Array.isArray(nodeData.public_ports) ? nodeData.public_ports : [];
   const strictExemptPorts = Array.isArray(nodeData.strict_exempt_ports) ? nodeData.strict_exempt_ports : [];
-  const isPortInList = (list, port, tr) => list.some(fp => fp.port <= port && (fp.port_end >= port || (!fp.port_end && fp.port === port)) && (!tr || fp.proto === tr || fp.proto === 'both' || tr === 'both'));
-  const missingStrictProxyPorts = fwStrict ? Object.values(inbs).filter(r => r && r.enabled && r.listen_port > 0 && !isPortInList(strictExemptPorts, r.listen_port, '')).map(r => r.listen_port) : [];
+  const missingStrictProxyPorts = fwStrict ? Object.values(inbs).filter(r => r && r.enabled && r.listen_port > 0 && !isPortCovered(strictExemptPorts, r.listen_port, '')).map(r => r.listen_port) : [];
   const iph = nodeData.ip_health || null;
   const prt = nodeData.proxy_runtime || null;
 
@@ -184,6 +494,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       <strong>环境与 IP 健康：</strong>
       ${renderIPHealthBadges(iph)}
       ${renderEnvBadges(sm, natRange) || '<span class="muted">等待节点上报环境信息</span>'}
+      <span class="badge ok" title="sing-box 已内置拦截内网/EasyTier(10.66.0.0/16)/云元数据与 BitTorrent 流量">🛡️ 内网隔离 + 防 BT 路由</span>
       ${sm && sm.mem_total ? `<span class="muted mono">内存 ${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} · ${sm.cpu_cores || 1} 核</span>` : ''}
       <div class="btn-row" style="margin-left:auto">
         ${sm?.has_singbox && !locked ? `<button id="btnUninstallSingbox" class="btn sm danger" title="停止代理并删除 sing-box 程序文件释放约 79MB 硬盘">🗑 卸载 sing-box</button>` : ''}
@@ -227,17 +538,18 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     <div class="grid-cards">
       ${(cat.protocols || []).map(p => {
         const rec = inbs[p.id];
+        const spec = parsedSpecs[p.id] || {};
         const isOn = !!(rec && rec.enabled);
         const curPort = (rec && rec.listen_port) ? rec.listen_port : '';
         const transport = (p.transport || 'tcp').toLowerCase();
-        const fwOpened = curPort && (fwStrict ? isPortInList(strictExemptPorts, curPort, transport) : isPortInList(pubPorts, curPort, transport));
+        const fwOpened = curPort && (fwStrict ? isPortCovered(strictExemptPorts, curPort, transport) : isPortCovered(pubPorts, curPort, transport));
 
         return `
           <div class="card" style="${isOn ? 'border-color:var(--ui-border-hi)' : ''}" data-proto-card="${esc(p.id)}">
             <div class="card-head">
               <div>
                 <div class="card-title">${esc(p.name)}</div>
-                <div class="muted" style="font-size:11.5px">${esc(p.description)} · <span class="mono">${esc(transport.toUpperCase())}</span></div>
+                <div class="muted" style="font-size:11.5px">${esc(p.description)} · <span class="mono">${esc(fmtTransport(transport))}</span></div>
               </div>
               <label class="switch">
                 <input type="checkbox" class="proto-toggle" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${isOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
@@ -245,31 +557,27 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
               </label>
             </div>
 
-            <div class="form-grid" style="margin-top:8px">
-              <div class="form-row">
-                <label>监听端口（自选或随机）</label>
-                <div style="display:flex;gap:6px">
-                  <input class="input mono proto-port-input" data-proto="${esc(p.id)}" type="number" min="1" max="65535" value="${curPort}" placeholder="${natRange ? esc(natRange) : '留空随机'}" ${locked ? 'disabled' : ''}>
-                  <button class="btn sm proto-rand-port" data-proto="${esc(p.id)}" title="随机可用端口" ${locked ? 'disabled' : ''}>🎲</button>
-                </div>
-              </div>
-              <div class="form-row">
-                <label>伪装域名 SNI（可选）</label>
-                <input class="input mono proto-sni-input" data-proto="${esc(p.id)}" placeholder="默认自动配置" ${locked ? 'disabled' : ''}>
-              </div>
-            </div>
+            ${p.id === 'socks5' && p.security_note ? `
+              <div class="callout-warn" style="margin:8px 0 4px;padding:7px 10px;font-size:11.5px">${esc(p.security_note)}</div>
+            ` : (p.security_note ? `
+              <div class="muted" style="font-size:11px;margin-top:6px;line-height:1.45">${esc(p.security_note)}</div>
+            ` : '')}
+
+            ${renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked)}
 
             ${isOn ? `
               <div style="display:flex;flex-direction:column;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--ui-border)">
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;flex-wrap:wrap;gap:6px">
-                  <span>
-                    监听端口：<strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong>
-                    ${fwTakeover ? (fwOpened ? `<span class="badge ok" style="margin-left:6px">${fwStrict ? '严格白名单已手动放行' : '防火墙已放行'}</span>` : `<span class="badge warn" style="margin-left:6px">${fwStrict ? '严格白名单未放行' : '待放行'}</span>`) : ''}
+                  <span style="display:flex;align-items:center;flex-wrap:wrap;gap:6px">
+                    <span>监听端口：<strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>
+                    ${spec.cert_trusted ? `<span class="badge ok">🔒 真实证书</span>` : ''}
+                    ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR 合规</span>` : ''}
+                    ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '严格白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '严格白名单未放行' : '待放行'}</span>`) : ''}
                   </span>
                   <div class="btn-row">
                     <button class="btn sm primary proto-copy" data-uri="${esc(rec.share_uri)}">复制链接</button>
-                    <button class="btn sm proto-apply-port" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${locked ? 'disabled' : ''}>应用新端口</button>
-                    <button class="btn sm proto-regen" data-proto="${esc(p.id)}" ${locked ? 'disabled' : ''}>重置密钥</button>
+                    <button class="btn sm proto-apply-cfg" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" title="保存端口与协议参数（保留现有 UUID / 密码 / 密钥）" ${locked ? 'disabled' : ''}>保存配置</button>
+                    <button class="btn sm proto-regen" data-proto="${esc(p.id)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
                   </div>
                 </div>
                 <div class="code-box" style="font-size:11px;max-height:78px;overflow-y:auto">${esc(rec.share_uri)}</div>
@@ -279,7 +587,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
               </div>
             ` : `
               <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
-                <span class="muted" style="font-size:11.5px">开启前将自动检测端口占用与防火墙放行状态</span>
+                <span class="muted" style="font-size:11.5px">开启前将自动检测 ${esc(fmtTransport(transport))} 端口占用与防火墙状态</span>
                 <button class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${locked ? 'disabled' : ''}>检测并开启</button>
               </div>
             `}
@@ -289,7 +597,35 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     </div>
   `;
 
-  // Back and IP Care jump buttons use real <a data-nav href="/..."> links.
+  // Dynamic UI bindings inside protocol cards
+  container.querySelectorAll('.proto-hy2-bbr').forEach(cb => {
+    cb.onchange = () => {
+      const wrap = container.querySelector(`.proto-hy2-bw-wrap[data-proto="${cb.dataset.proto}"]`);
+      if (wrap) wrap.classList.toggle('hidden', !!cb.checked);
+    };
+  });
+
+  container.querySelectorAll('.proto-vmess-tls').forEach(cb => {
+    cb.onchange = () => {
+      const wrap = container.querySelector(`.proto-vmess-tls-wrap[data-proto="${cb.dataset.proto}"]`);
+      if (wrap) wrap.classList.toggle('hidden', !cb.checked);
+    };
+  });
+
+  container.querySelectorAll('.proto-cert-select').forEach(sel => {
+    sel.onchange = () => {
+      const opt = sel.selectedOptions && sel.selectedOptions[0];
+      const domains = opt ? (opt.dataset.domains || '') : '';
+      const sniInp = container.querySelector(`.proto-sni-input[data-proto="${sel.dataset.proto}"]`);
+      if (sniInp && domains) {
+        const cur = sniInp.value.trim();
+        if (!cur || cur === 'www.bing.com') {
+          const hint = deriveHintSNI(domains, sel.dataset.proto);
+          if (hint) sniInp.value = hint;
+        }
+      }
+    };
+  });
 
   document.getElementById('btnEditNatRange').onclick = () => {
     const card = showModal(`
@@ -340,19 +676,23 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     };
   });
 
-  const enableWithPreflight = async (proto, transport, checkboxEl = null) => {
-    const portInp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
-    const sniInp = container.querySelector(`.proto-sni-input[data-proto="${proto}"]`);
-    let port = Number(portInp?.value || 0);
-    if (!port || port <= 0 || port > 65535) {
-      port = pickRandomPort(natRange);
-      if (portInp) portInp.value = String(port);
+  const enableWithPreflight = async (proto, transport, checkboxEl = null, isApplyExisting = false) => {
+    let payload;
+    try {
+      payload = collectProtocolPayload(container, proto, natRange);
+    } catch (vErr) {
+      if (checkboxEl) checkboxEl.checked = false;
+      toast(vErr.message, 'err');
+      return;
     }
-    const sni = (sniInp?.value || '').trim();
+
+    const port = payload.port;
+    const prevRec = inbs[proto];
+    const isSameActivePort = !!(isApplyExisting && prevRec && prevRec.enabled && prevRec.listen_port === port);
 
     try {
-      const chk = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/check-port?port=${port}&proto=${encodeURIComponent(transport === 'both' ? 'tcp' : transport)}`);
-      if (chk.in_use) {
+      const chk = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/check-port?port=${port}&proto=${encodeURIComponent(transport)}`);
+      if (chk.in_use && !isSameActivePort) {
         if (checkboxEl) checkboxEl.checked = false;
         toast(`端口 ${port} 已被本机占用 (${chk.detail || 'in use'})，请更换其他端口`, 'err');
         return;
@@ -364,38 +704,43 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       }
 
       const warnings = [];
-      if (iph && iph.cn_locked) {
+      if (iph && iph.cn_locked && !isApplyExisting) {
         warnings.push(`🚨 该节点当前 IP 已被检测为 <strong>Google 送中 (CN_LOCKED)</strong>，仍要部署代理协议吗？（纯净订阅会自动过滤该节点）`);
       }
       if (chk.is_nat && chk.nat_port_range && !chk.in_nat_range) {
         warnings.push(`⚠️ 该机为 NAT 小鸡，端口 <strong>${port}</strong> 不在已配置的可用端口段 <code>${esc(chk.nat_port_range)}</code> 内，公网可能无法连入。`);
-      } else if (chk.is_nat && !chk.nat_port_range) {
+      } else if (chk.is_nat && !chk.nat_port_range && !isSameActivePort) {
         warnings.push(`⚠️ 检测到该机为 NAT 小鸡，请确认商家已将公网端口 <strong>${port}</strong> 映射到本机。`);
       }
-      if (chk.firewall_takeover && fwStrict && !isPortInList(strictExemptPorts, port, transport)) {
-        warnings.push(`🛡️ 当前节点处于<strong>严格白名单模式</strong>，系统<strong>不会自动</strong>在严格白名单里放行端口 <strong>${port}</strong>；启动后如需外网连接，请亲手前往「防火墙联防」放行该端口。`);
+      if (chk.firewall_takeover && fwStrict && !isPortCovered(strictExemptPorts, port, transport)) {
+        warnings.push(`🛡️ 当前节点处于<strong>严格白名单模式</strong>，系统<strong>不会自动</strong>在严格白名单里放行端口 <strong>${port} (${esc(fmtTransport(transport))})</strong>；启动后如需外网连接，请亲手前往「防火墙联防」放行该端口。`);
       } else if (chk.firewall_takeover && !fwStrict && !chk.firewall_open) {
-        warnings.push(`🛡️ 端口 <strong>${port} (${esc(transport.toUpperCase())})</strong> 当前未在普通防火墙开放，确认后将自动打开该端口并启动协议。`);
+        warnings.push(`🛡️ 端口 <strong>${port} (${esc(fmtTransport(transport))})</strong> 当前未在普通防火墙开放，确认后将自动放行并应用。`);
       }
 
       const doEnable = async () => {
         await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/toggle`, {
           method: 'POST',
-          json: { protocol: proto, enabled: true, port, sni },
+          json: payload,
         });
-        toast(`协议已开启（端口 ${port}${chk.firewall_takeover && !chk.firewall_open ? '，已自动通过防火墙放行' : ''}）`, 'ok');
+        toast(
+          isApplyExisting
+            ? `配置已保存并热重载（端口 ${port}，现有密钥已保留）`
+            : `协议已开启（端口 ${port}${chk.firewall_takeover && !fwStrict && !chk.firewall_open ? '，已自动通过防火墙放行' : ''}）`,
+          'ok'
+        );
         renderProxyView(container, ctx);
       };
 
       if (warnings.length > 0) {
         const card = showModal(`
-          <h3>开启前环境与端口确认</h3>
+          <h3>${isApplyExisting ? '配置更新确认' : '开启前环境与端口确认'}</h3>
           <div style="display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:1.55">
             ${warnings.map(w => `<div style="padding:8px 10px;border-radius:6px;background:var(--ui-surface-2);border:1px solid var(--ui-border-hi)">${w}</div>`).join('')}
           </div>
           <div class="btn-row" style="justify-content:flex-end">
             <button class="btn" id="pfCancel">取消</button>
-            <button class="btn primary" id="pfConfirm">确认自动放行并开启</button>
+            <button class="btn primary" id="pfConfirm">${isApplyExisting ? '确认保存并应用' : '确认并开启'}</button>
           </div>
         `);
         card.querySelector('#pfCancel').onclick = () => {
@@ -423,7 +768,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   container.querySelectorAll('.proto-toggle').forEach(el => {
     el.onchange = async () => {
       if (el.checked) {
-        await enableWithPreflight(el.dataset.proto, el.dataset.transport, el);
+        await enableWithPreflight(el.dataset.proto, el.dataset.transport, el, false);
       } else {
         try {
           await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/toggle`, {
@@ -441,23 +786,33 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   });
 
   container.querySelectorAll('.proto-open-btn').forEach(btn => {
-    btn.onclick = () => enableWithPreflight(btn.dataset.proto, btn.dataset.transport, null);
+    btn.onclick = () => enableWithPreflight(btn.dataset.proto, btn.dataset.transport, null, false);
   });
 
-  container.querySelectorAll('.proto-apply-port').forEach(btn => {
-    btn.onclick = () => enableWithPreflight(btn.dataset.proto, btn.dataset.transport, null);
+  container.querySelectorAll('.proto-apply-cfg').forEach(btn => {
+    btn.onclick = () => enableWithPreflight(btn.dataset.proto, btn.dataset.transport, null, true);
   });
 
   container.querySelectorAll('.proto-regen').forEach(btn => {
     btn.onclick = async () => {
-      const portInp = container.querySelector(`.proto-port-input[data-proto="${btn.dataset.proto}"]`);
-      const port = Number(portInp?.value || 0);
-      await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/toggle`, {
-        method: 'POST',
-        json: { protocol: btn.dataset.proto, enabled: true, port, regenerate: true },
-      });
-      toast('已重新生成密钥并刷新分享链接', 'ok');
-      renderProxyView(container, ctx);
+      let payload;
+      try {
+        payload = collectProtocolPayload(container, btn.dataset.proto, natRange);
+      } catch (vErr) {
+        toast(vErr.message, 'err');
+        return;
+      }
+      payload.regenerate = true;
+      try {
+        await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/toggle`, {
+          method: 'POST',
+          json: payload,
+        });
+        toast('已重新生成密钥并刷新分享链接', 'ok');
+        renderProxyView(container, ctx);
+      } catch (err) {
+        toast(err.message, 'err');
+      }
     };
   });
 

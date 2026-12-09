@@ -3,6 +3,7 @@ package proxydeploy
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -66,6 +67,10 @@ func toClashProxy(it SubItem) map[string]any {
 	name := it.NodeAlias + "-" + s.Protocol
 	switch s.Protocol {
 	case "vless_reality":
+		fp := s.Fingerprint
+		if fp == "" {
+			fp = "chrome"
+		}
 		return map[string]any{
 			"name":               name,
 			"type":               "vless",
@@ -77,21 +82,52 @@ func toClashProxy(it SubItem) map[string]any {
 			"udp":                true,
 			"flow":               "xtls-rprx-vision",
 			"servername":         s.SNI,
-			"client-fingerprint": "chrome",
+			"client-fingerprint": fp,
 			"reality-opts": map[string]any{
 				"public-key": s.PublicKey,
 				"short-id":   s.ShortID,
 			},
 		}
 	case "hysteria2":
+		p := map[string]any{
+			"name":             name,
+			"type":             "hysteria2",
+			"server":           it.ServerHost,
+			"port":             s.ListenPort,
+			"password":         s.Password,
+			"sni":              s.SNI,
+			"skip-cert-verify": !s.CertTrusted,
+		}
+		if s.ObfsPassword != "" {
+			p["obfs"] = "salamander"
+			p["obfs-password"] = s.ObfsPassword
+		}
+		if !s.EffectiveIgnoreClientBandwidth() {
+			if s.UpMbps > 0 {
+				p["up"] = fmt.Sprintf("%d Mbps", s.UpMbps)
+			}
+			if s.DownMbps > 0 {
+				p["down"] = fmt.Sprintf("%d Mbps", s.DownMbps)
+			}
+		}
+		return p
+	case "tuic":
+		cc := s.CongestionControl
+		if cc == "" {
+			cc = "bbr"
+		}
 		return map[string]any{
-			"name":            name,
-			"type":            "hysteria2",
-			"server":          it.ServerHost,
-			"port":            s.ListenPort,
-			"password":        s.Password,
-			"sni":             s.SNI,
-			"skip-cert-verify": true,
+			"name":                  name,
+			"type":                  "tuic",
+			"server":                it.ServerHost,
+			"port":                  s.ListenPort,
+			"uuid":                  s.UUID,
+			"password":              s.Password,
+			"sni":                   s.SNI,
+			"alpn":                  []string{"h3"},
+			"congestion-controller": cc,
+			"udp-relay-mode":        "native",
+			"skip-cert-verify":      !s.CertTrusted,
 		}
 	case "ss2022":
 		return map[string]any{
@@ -104,7 +140,13 @@ func toClashProxy(it SubItem) map[string]any {
 			"udp":      true,
 		}
 	case "vmess_ws":
-		return map[string]any{
+		wsOpts := map[string]any{
+			"path": s.WSPath,
+		}
+		if strings.TrimSpace(s.WSHost) != "" {
+			wsOpts["headers"] = map[string]string{"Host": strings.TrimSpace(s.WSHost)}
+		}
+		p := map[string]any{
 			"name":    name,
 			"type":    "vmess",
 			"server":  it.ServerHost,
@@ -113,10 +155,16 @@ func toClashProxy(it SubItem) map[string]any {
 			"alterId": 0,
 			"cipher":  "auto",
 			"network": "ws",
-			"ws-opts": map[string]any{
-				"path": s.WSPath,
-			},
+			"ws-opts": wsOpts,
 		}
+		if s.TLSEnabled {
+			p["tls"] = true
+			if s.SNI != "" {
+				p["servername"] = s.SNI
+			}
+			p["skip-cert-verify"] = !s.CertTrusted
+		}
+		return p
 	case "trojan":
 		return map[string]any{
 			"name":             name,
@@ -125,7 +173,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"port":             s.ListenPort,
 			"password":         s.Password,
 			"sni":              s.SNI,
-			"skip-cert-verify": true,
+			"skip-cert-verify": !s.CertTrusted,
 		}
 	case "socks5":
 		return map[string]any{
@@ -135,6 +183,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"port":     s.ListenPort,
 			"username": s.Username,
 			"password": s.Password,
+			"udp":      true,
 		}
 	}
 	return nil

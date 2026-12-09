@@ -466,6 +466,18 @@ func checkPortInUse(proto string, port int) (bool, string) {
 	}
 	addr := ":" + strconv.Itoa(port)
 	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "both":
+		ln, tcpErr := net.Listen("tcp", addr)
+		if tcpErr != nil {
+			return true, "TCP: " + tcpErr.Error()
+		}
+		_ = ln.Close()
+		pc, udpErr := net.ListenPacket("udp", addr)
+		if udpErr != nil {
+			return true, "UDP: " + udpErr.Error()
+		}
+		_ = pc.Close()
+		return false, ""
 	case "udp":
 		pc, err := net.ListenPacket("udp", addr)
 		if err != nil {

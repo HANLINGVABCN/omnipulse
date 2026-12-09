@@ -1551,8 +1551,45 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		inbs, _ := s.store.ListProxyInbounds(nodeID)
 		byProto := make(map[string]storage.ProxyInboundRecord, len(inbs))
+		parsedSpecs := make(map[string]map[string]any, len(inbs))
 		for _, inb := range inbs {
 			byProto[inb.Protocol] = inb
+			if spec, pErr := proxydeploy.ParseInboundSpec(inb.ConfigJSON); pErr == nil {
+				parsedSpecs[inb.Protocol] = map[string]any{
+					"sni":                     spec.SNI,
+					"fingerprint":             spec.Fingerprint,
+					"method":                  spec.Method,
+					"ws_path":                 spec.WSPath,
+					"ws_host":                 spec.WSHost,
+					"tls_enabled":             spec.TLSEnabled,
+					"ignore_client_bandwidth": spec.EffectiveIgnoreClientBandwidth(),
+					"up_mbps":                 spec.UpMbps,
+					"down_mbps":               spec.DownMbps,
+					"masquerade":              spec.Masquerade,
+					"obfs_password":           spec.ObfsPassword,
+					"congestion_control":      spec.CongestionControl,
+					"cert_id":                 spec.CertID,
+					"cert_trusted":            spec.CertTrusted,
+				}
+			}
+		}
+		type proxyCertSummary struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Domains string `json:"domains"`
+		}
+		var siteCerts []proxyCertSummary
+		if certs, cErr := s.store.ListSiteCerts(); cErr == nil {
+			for _, c := range certs {
+				if strings.TrimSpace(c.CertPEM) == "" || strings.TrimSpace(c.KeyPEM) == "" {
+					continue
+				}
+				siteCerts = append(siteCerts, proxyCertSummary{
+					ID:      c.ID,
+					Name:    c.Name,
+					Domains: c.Domains,
+				})
+			}
 		}
 		natRange, _, _ := s.store.GetKV("node_nat_ports:" + nodeID)
 		fp, _ := s.store.GetFirewallPolicy(nodeID)
@@ -1579,6 +1616,8 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			"firewall_strict":   fwStrict,
 			"public_ports":      pubPorts,
 			"inbounds":          byProto,
+			"parsed_specs":      parsedSpecs,
+			"site_certs":        siteCerts,
 			"ip_health":         buildIPHealthSummary(node.Profiles, s.cfg.AlertRules.RiskScoreHigh),
 			"proxy_runtime":     s.hub.NodeRuntime(nodeID).Proxy,
 		})
@@ -1641,11 +1680,23 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Protocol   string `json:"protocol"`
-			Enabled    bool   `json:"enabled"`
-			Port       int    `json:"port"`
-			SNI        string `json:"sni"`
-			Regenerate bool   `json:"regenerate"`
+			Protocol              string  `json:"protocol"`
+			Enabled               bool    `json:"enabled"`
+			Port                  int     `json:"port"`
+			SNI                   string  `json:"sni"`
+			Fingerprint           string  `json:"fingerprint"`
+			Method                string  `json:"method"`
+			WSPath                string  `json:"ws_path"`
+			WSHost                *string `json:"ws_host"`
+			TLSEnabled            *bool   `json:"tls_enabled"`
+			IgnoreClientBandwidth *bool   `json:"ignore_client_bandwidth"`
+			UpMbps                *int    `json:"up_mbps"`
+			DownMbps              *int    `json:"down_mbps"`
+			Masquerade            *string `json:"masquerade"`
+			ObfsPassword          *string `json:"obfs_password"`
+			CongestionControl     string  `json:"congestion_control"`
+			CertID                *string `json:"cert_id"`
+			Regenerate            bool    `json:"regenerate"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Protocol) == "" {
 			http.Error(w, "protocol required", http.StatusBadRequest)
@@ -1660,31 +1711,132 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			host = "YOUR_SERVER_IP"
 		}
 
+		opts := proxydeploy.InboundOptions{
+			Port:                  req.Port,
+			SNI:                   strings.TrimSpace(req.SNI),
+			Fingerprint:           strings.TrimSpace(req.Fingerprint),
+			Method:                strings.TrimSpace(req.Method),
+			WSPath:                strings.TrimSpace(req.WSPath),
+			TLSEnabled:            req.TLSEnabled,
+			IgnoreClientBandwidth: req.IgnoreClientBandwidth,
+			UpMbps:                req.UpMbps,
+			DownMbps:              req.DownMbps,
+			Masquerade:            req.Masquerade,
+			ObfsPassword:          req.ObfsPassword,
+			CongestionControl:     strings.TrimSpace(req.CongestionControl),
+		}
+		if req.WSHost != nil {
+			opts.WSHost = strings.TrimSpace(*req.WSHost)
+		}
+
 		existing, err := s.store.GetProxyInbound(nodeID, req.Protocol)
-		var rec storage.ProxyInboundRecord
+		var prevSpec proxydeploy.InboundSpec
+		hasPrevSpec := false
+		if err == nil && existing != nil {
+			if ps, pErr := proxydeploy.ParseInboundSpec(existing.ConfigJSON); pErr == nil {
+				prevSpec = ps
+				hasPrevSpec = true
+			}
+		}
+
 		if req.Enabled {
-			if err != nil || req.Regenerate || req.Port > 0 || req.SNI != "" {
-				spec, uri, gErr := proxydeploy.GenerateInbound(nodeID, node.Alias, host, req.Protocol, req.Port, req.SNI)
-				if gErr != nil {
-					http.Error(w, gErr.Error(), http.StatusBadRequest)
+			if hasPrevSpec && req.WSHost == nil {
+				opts.WSHost = prevSpec.WSHost
+			}
+			// Resolve shared certificate selection (nil = keep previous, "" = self-signed, non-empty = load cert from library)
+			effectiveCertID := ""
+			if req.CertID != nil {
+				effectiveCertID = strings.TrimSpace(*req.CertID)
+			} else if hasPrevSpec {
+				effectiveCertID = prevSpec.CertID
+			}
+			if effectiveCertID != "" {
+				certRec, cErr := s.store.GetSiteCert(effectiveCertID)
+				if cErr != nil || strings.TrimSpace(certRec.CertPEM) == "" || strings.TrimSpace(certRec.KeyPEM) == "" {
+					http.Error(w, "所选证书不存在或缺少公钥/私钥内容", http.StatusBadRequest)
 					return
 				}
-				rec = storage.ProxyInboundRecord{
-					ID:         fmt.Sprintf("%s:%s", nodeID, req.Protocol),
-					NodeID:     nodeID,
-					Protocol:   req.Protocol,
-					Tag:        spec.Tag,
-					ListenPort: spec.ListenPort,
-					ConfigJSON: proxydeploy.MarshalSpecJSON(spec),
-					ShareURI:   uri,
-					Enabled:    true,
+				opts.CertID = certRec.ID
+				opts.CertPEM = certRec.CertPEM
+				opts.KeyPEM = certRec.KeyPEM
+				opts.CertTrusted = true
+				if opts.SNI == "" && (!hasPrevSpec || prevSpec.SNI == "" || prevSpec.SNI == proxydeploy.DefaultTLSFakeSNI) {
+					if derived := deriveSNIFromCertDomains(certRec.Domains, req.Protocol); derived != "" {
+						opts.SNI = derived
+					}
 				}
+			}
+		}
+
+		var rec storage.ProxyInboundRecord
+		if req.Enabled {
+			var spec proxydeploy.InboundSpec
+			var uri string
+			var gErr error
+			if !hasPrevSpec || req.Regenerate {
+				// Preserve port & non-secret settings when regenerating credentials unless overridden
+				if hasPrevSpec && req.Regenerate {
+					if opts.Port <= 0 {
+						opts.Port = prevSpec.ListenPort
+					}
+					if opts.SNI == "" {
+						opts.SNI = prevSpec.SNI
+					}
+					if opts.Fingerprint == "" {
+						opts.Fingerprint = prevSpec.Fingerprint
+					}
+					if opts.Method == "" {
+						opts.Method = prevSpec.Method
+					}
+					if opts.WSPath == "" {
+						opts.WSPath = prevSpec.WSPath
+					}
+					if opts.TLSEnabled == nil {
+						v := prevSpec.TLSEnabled
+						opts.TLSEnabled = &v
+					}
+					if opts.IgnoreClientBandwidth == nil && prevSpec.IgnoreClientBandwidth != nil {
+						v := *prevSpec.IgnoreClientBandwidth
+						opts.IgnoreClientBandwidth = &v
+					}
+					if opts.UpMbps == nil && prevSpec.UpMbps > 0 {
+						v := prevSpec.UpMbps
+						opts.UpMbps = &v
+					}
+					if opts.DownMbps == nil && prevSpec.DownMbps > 0 {
+						v := prevSpec.DownMbps
+						opts.DownMbps = &v
+					}
+					if opts.Masquerade == nil && prevSpec.Masquerade != "" {
+						v := prevSpec.Masquerade
+						opts.Masquerade = &v
+					}
+					if opts.ObfsPassword == nil && prevSpec.ObfsPassword != "" {
+						v := prevSpec.ObfsPassword
+						opts.ObfsPassword = &v
+					}
+					if opts.CongestionControl == "" {
+						opts.CongestionControl = prevSpec.CongestionControl
+					}
+				}
+				spec, uri, gErr = proxydeploy.GenerateInboundWithOptions(nodeID, node.Alias, host, req.Protocol, opts)
 			} else {
-				rec = *existing
-				rec.Enabled = true
-				if spec, pErr := proxydeploy.ParseInboundSpec(rec.ConfigJSON); pErr == nil && host != "YOUR_SERVER_IP" {
-					rec.ShareURI = proxydeploy.BuildShareURI(spec, node.Alias, host)
-				}
+				// Preserve existing UUID/Password/Reality keys while applying updated port/protocol options
+				spec, uri, gErr = proxydeploy.ApplyInboundOptions(prevSpec, node.Alias, host, opts)
+			}
+			if gErr != nil {
+				http.Error(w, gErr.Error(), http.StatusBadRequest)
+				return
+			}
+			rec = storage.ProxyInboundRecord{
+				ID:         fmt.Sprintf("%s:%s", nodeID, req.Protocol),
+				NodeID:     nodeID,
+				Protocol:   req.Protocol,
+				Tag:        spec.Tag,
+				ListenPort: spec.ListenPort,
+				ConfigJSON: proxydeploy.MarshalSpecJSON(spec),
+				ShareURI:   uri,
+				Enabled:    true,
 			}
 		} else {
 			if err == nil {
@@ -1712,6 +1864,40 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.NotFound(w, r)
+}
+
+func deriveSNIFromCertDomains(domainsRaw, proto string) string {
+	parts := strings.FieldsFunc(domainsRaw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\n' || r == '\r'
+	})
+	var wildcardBase string
+	for _, p := range parts {
+		d := strings.TrimSpace(strings.ToLower(p))
+		if d == "" {
+			continue
+		}
+		if !strings.HasPrefix(d, "*.") {
+			return d
+		}
+		if wildcardBase == "" {
+			wildcardBase = strings.TrimPrefix(d, "*.")
+		}
+	}
+	if wildcardBase != "" {
+		sub := "proxy"
+		switch proto {
+		case "hysteria2":
+			sub = "hy2"
+		case "tuic":
+			sub = "tuic"
+		case "trojan":
+			sub = "tr"
+		case "vmess_ws":
+			sub = "ws"
+		}
+		return sub + "." + wildcardBase
+	}
+	return ""
 }
 
 func (s *Server) syncProxyFirewallPorts(nodeID string) {

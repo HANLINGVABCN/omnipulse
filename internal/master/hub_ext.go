@@ -18,6 +18,7 @@ import (
 	"github.com/HANLINGVABCN/omnipulse/internal/config"
 	"github.com/HANLINGVABCN/omnipulse/internal/drive"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"github.com/HANLINGVABCN/omnipulse/internal/proxydeploy"
 	"github.com/HANLINGVABCN/omnipulse/internal/sites"
 	"github.com/HANLINGVABCN/omnipulse/internal/security"
 	"github.com/HANLINGVABCN/omnipulse/internal/sshmgmt"
@@ -742,13 +743,26 @@ func (h *Hub) buildProxyAgentConfig(nodeID string) *protocol.ProxyAgentConfig {
 	}
 	var out []protocol.ProxyAgentInbound
 	for _, inb := range inbs {
+		cfgJSON := inb.ConfigJSON
+		if inb.Enabled && len(cfgJSON) > 0 {
+			if spec, pErr := proxydeploy.ParseInboundSpec(cfgJSON); pErr == nil && spec.CertID != "" {
+				if c, cErr := h.store.GetSiteCert(spec.CertID); cErr == nil && strings.TrimSpace(c.CertPEM) != "" && strings.TrimSpace(c.KeyPEM) != "" {
+					if spec.CertPEM != c.CertPEM || spec.KeyPEM != c.KeyPEM || !spec.CertTrusted {
+						spec.CertPEM = c.CertPEM
+						spec.KeyPEM = c.KeyPEM
+						spec.CertTrusted = true
+						cfgJSON = proxydeploy.MarshalSpecJSON(spec)
+					}
+				}
+			}
+		}
 		out = append(out, protocol.ProxyAgentInbound{
 			ID:         inb.ID,
 			Protocol:   inb.Protocol,
 			Tag:        inb.Tag,
 			ListenPort: inb.ListenPort,
 			Enabled:    inb.Enabled,
-			ConfigJSON: inb.ConfigJSON,
+			ConfigJSON: cfgJSON,
 		})
 	}
 	return &protocol.ProxyAgentConfig{Inbounds: out}

@@ -19,29 +19,118 @@ import (
 	"golang.org/x/crypto/curve25519"
 )
 
+const (
+	DefaultRealitySNI     = "www.apple.com"
+	DefaultTLSFakeSNI     = "www.bing.com"
+	DefaultHy2Masquerade  = "https://www.bing.com"
+	MinSafeBandwidthMbps  = 10
+	MaxSafeBandwidthMbps  = 2000
+)
+
 type ProtocolMeta struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Transport   string `json:"transport"` // tcp | udp
-	Description string `json:"description"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Transport    string `json:"transport"` // tcp | udp | both
+	Description  string `json:"description"`
+	SupportsSNI  bool   `json:"supports_sni"`
+	SupportsCert bool   `json:"supports_cert"`
+	SecurityNote string `json:"security_note,omitempty"`
 }
 
 func Catalog() []ProtocolMeta {
 	return []ProtocolMeta{
-		{ID: "vless_reality", Name: "VLESS + Reality", Transport: "tcp", Description: "无需域名证书，XTLS-Vision 抗特征强"},
-		{ID: "hysteria2", Name: "Hysteria2", Transport: "udp", Description: "QUIC 高并发抗丢包，适合跨境高速传输"},
-		{ID: "ss2022", Name: "Shadowsocks-2022", Transport: "tcp", Description: "2022-blake3-aes-128-gcm 轻量极速"},
-		{ID: "vmess_ws", Name: "VMess + WebSocket", Transport: "tcp", Description: "兼容全客户端，支持 CDN 中转"},
-		{ID: "trojan", Name: "Trojan + TLS", Transport: "tcp", Description: "标准 TLS 伪装，全平台通用"},
-		{ID: "socks5", Name: "SOCKS5 代理", Transport: "tcp", Description: "内置鉴权标准 SOCKS5 入口"},
+		{
+			ID:           "vless_reality",
+			Name:         "VLESS + Reality",
+			Transport:    "tcp",
+			Description:  "无需域名证书，XTLS-Vision 抗特征强",
+			SupportsSNI:  true,
+			SupportsCert: false,
+			SecurityNote: "建议优先选用低延迟大站域名作为 Reality 握手目标（如 www.apple.com / www.icloud.com）",
+		},
+		{
+			ID:           "hysteria2",
+			Name:         "Hysteria2",
+			Transport:    "udp",
+			Description:  "QUIC 高并发抗丢包，默认 BBR 防打爆 NAT 母鸡",
+			SupportsSNI:  true,
+			SupportsCert: true,
+			SecurityNote: "默认开启忽略客户端暴力带宽（改走温和 BBR）并启用网页伪装回落，符合 NAT 小鸡合规要求",
+		},
+		{
+			ID:           "tuic",
+			Name:         "TUIC v5",
+			Transport:    "udp",
+			Description:  "基于 QUIC 的低延迟 UDP 多路复用代理，默认 BBR 拥塞控制",
+			SupportsSNI:  true,
+			SupportsCert: true,
+			SecurityNote: "支持复用主控证书库真实证书（免跳过证书校验），UDP 转发体验极佳",
+		},
+		{
+			ID:           "ss2022",
+			Name:         "Shadowsocks-2022",
+			Transport:    "both",
+			Description:  "现代 AEAD-2022 轻量极速（自动放行 TCP + UDP）",
+			SupportsSNI:  false,
+			SupportsCert: false,
+			SecurityNote: "纯加密隧道协议，无需伪装域名；防火墙自动同时放行 TCP 与 UDP",
+		},
+		{
+			ID:           "vmess_ws",
+			Name:         "VMess + WebSocket",
+			Transport:    "tcp",
+			Description:  "支持套 Cloudflare CDN 中转与可选 TLS 加密",
+			SupportsSNI:  false,
+			SupportsCert: true,
+			SecurityNote: "直连建议开启 TLS 或配合 Cloudflare CDN（填写 WS Host 域名），避免明文特征暴露",
+		},
+		{
+			ID:           "trojan",
+			Name:         "Trojan + TLS",
+			Transport:    "tcp",
+			Description:  "标准 TLS 加密伪装，全平台客户端通用",
+			SupportsSNI:  true,
+			SupportsCert: true,
+			SecurityNote: "建议绑定主控证书库中的真实域名证书以关闭客户端 allowInsecure",
+		},
+		{
+			ID:           "socks5",
+			Name:         "SOCKS5 代理",
+			Transport:    "both",
+			Description:  "内置鉴权标准 SOCKS5 入口（TCP + UDP）",
+			SupportsSNI:  false,
+			SupportsCert: false,
+			SecurityNote: "⚠️ 明文传输协议，无 TLS 加密！仅建议配合防火墙严格白名单或内网中转使用",
+		},
 	}
+}
+
+// InboundOptions carries user-configurable protocol parameters passed from the API/UI.
+type InboundOptions struct {
+	Port                  int    `json:"port,omitempty"`
+	SNI                   string `json:"sni,omitempty"`
+	Fingerprint           string `json:"fingerprint,omitempty"`
+	Method                string `json:"method,omitempty"`
+	WSPath                string `json:"ws_path,omitempty"`
+	WSHost                string `json:"ws_host,omitempty"`
+	TLSEnabled            *bool  `json:"tls_enabled,omitempty"`
+	IgnoreClientBandwidth *bool  `json:"ignore_client_bandwidth,omitempty"`
+	UpMbps                *int   `json:"up_mbps,omitempty"`
+	DownMbps              *int   `json:"down_mbps,omitempty"`
+	Masquerade            *string `json:"masquerade,omitempty"`
+	ObfsPassword          *string `json:"obfs_password,omitempty"`
+	CongestionControl     string `json:"congestion_control,omitempty"`
+	CertID                string `json:"cert_id,omitempty"`
+	CertPEM               string `json:"cert_pem,omitempty"`
+	KeyPEM                string `json:"key_pem,omitempty"`
+	CertTrusted           bool   `json:"cert_trusted,omitempty"`
 }
 
 type InboundSpec struct {
 	Protocol   string `json:"protocol"`
 	Tag        string `json:"tag"`
 	ListenPort int    `json:"listen_port"`
-	Transport  string `json:"transport"` // tcp | udp
+	Transport  string `json:"transport"` // tcp | udp | both
 
 	// Credentials / params depending on protocol
 	UUID       string `json:"uuid,omitempty"`
@@ -55,31 +144,135 @@ type InboundSpec struct {
 	WSPath     string `json:"ws_path,omitempty"`
 	CertPEM    string `json:"cert_pem,omitempty"`
 	KeyPEM     string `json:"key_pem,omitempty"`
+
+	// Extended protocol-specific hardened parameters
+	Fingerprint           string `json:"fingerprint,omitempty"`             // vless_reality: chrome/firefox/safari/ios/random
+	IgnoreClientBandwidth *bool  `json:"ignore_client_bandwidth,omitempty"` // hysteria2: default true (BBR, NAT-safe)
+	UpMbps                int    `json:"up_mbps,omitempty"`                 // hysteria2: 0 or 10..2000
+	DownMbps              int    `json:"down_mbps,omitempty"`               // hysteria2: 0 or 10..2000
+	Masquerade            string `json:"masquerade,omitempty"`              // hysteria2: active-probe HTTP/3 camouflage URL
+	ObfsPassword          string `json:"obfs_password,omitempty"`           // hysteria2: optional salamander obfs password
+	CongestionControl     string `json:"congestion_control,omitempty"`      // tuic: bbr | cubic | new_reno
+	WSHost                string `json:"ws_host,omitempty"`                 // vmess_ws: optional CDN Host header
+	TLSEnabled            bool   `json:"tls_enabled,omitempty"`             // vmess_ws: optional TLS
+	CertID                string `json:"cert_id,omitempty"`                 // optional shared OmniPulse cert library ID
+	CertTrusted           bool   `json:"cert_trusted,omitempty"`            // true when backed by real CA cert from library
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// EffectiveIgnoreClientBandwidth defaults to true (BBR, NAT-safe) even for legacy Hysteria2 configs where the pointer is nil.
+func (s InboundSpec) EffectiveIgnoreClientBandwidth() bool {
+	if s.IgnoreClientBandwidth == nil {
+		return true
+	}
+	return *s.IgnoreClientBandwidth
+}
+
+func normalizeSS2022Method(raw string) (string, int) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "2022-blake3-aes-256-gcm":
+		return "2022-blake3-aes-256-gcm", 32
+	case "2022-blake3-chacha20-poly1305":
+		return "2022-blake3-chacha20-poly1305", 32
+	default:
+		return "2022-blake3-aes-128-gcm", 16
+	}
+}
+
+func normalizeFingerprint(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "firefox", "safari", "ios", "edge", "android", "random", "randomized":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "chrome"
+	}
+}
+
+func normalizeCongestionControl(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "cubic", "new_reno":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "bbr"
+	}
+}
+
+func clampSafeBandwidthMbps(v int) (int, error) {
+	if v == 0 {
+		return 0, nil
+	}
+	if v < MinSafeBandwidthMbps || v > MaxSafeBandwidthMbps {
+		return 0, fmt.Errorf("Hysteria2 带宽上限需在 %d～%d Mbps 之间（或填 0 不限/自动 BBR），严禁填 1 或 10000 等极端值", MinSafeBandwidthMbps, MaxSafeBandwidthMbps)
+	}
+	return v, nil
+}
+
+func normalizeMasqueradeURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("Hysteria2 伪装站点必须是合法的 http(s):// 地址（如 https://www.bing.com）")
+	}
+	return s, nil
+}
+
+func normalizeWSPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "/ws/" + randomHex(6)
+	}
+	if !strings.HasPrefix(s, "/") {
+		s = "/" + s
+	}
+	return s
+}
+
+func keyLenForSS2022Password(b64 string) int {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+	if err != nil {
+		return 0
+	}
+	return len(raw)
+}
+
+func generateSS2022Key(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(b), nil
 }
 
 // GenerateInbound creates a fresh cryptographically secure inbound specification and ready-to-copy share URI.
 func GenerateInbound(nodeID, nodeAlias, serverHost, proto string, customPort int, customSNI string) (InboundSpec, string, error) {
+	return GenerateInboundWithOptions(nodeID, nodeAlias, serverHost, proto, InboundOptions{
+		Port: customPort,
+		SNI:  customSNI,
+	})
+}
+
+// GenerateInboundWithOptions creates a fresh hardened inbound specification using optional per-protocol overrides.
+func GenerateInboundWithOptions(nodeID, nodeAlias, serverHost, proto string, opts InboundOptions) (InboundSpec, string, error) {
 	if serverHost == "" {
 		serverHost = "127.0.0.1"
 	}
 	if nodeAlias == "" {
 		nodeAlias = nodeID
 	}
-	port := customPort
+	port := opts.Port
 	if port <= 0 {
 		port = randomHighPort()
-	}
-	sni := strings.TrimSpace(customSNI)
-	if sni == "" {
-		sni = "www.microsoft.com"
 	}
 
 	spec := InboundSpec{
 		Protocol:   proto,
 		Tag:        fmt.Sprintf("%s-%s", nodeID, proto),
 		ListenPort: port,
-		Transport:  "tcp",
-		SNI:        sni,
+		Transport:  TransportForProtocol(proto),
 	}
 
 	switch proto {
@@ -92,98 +285,332 @@ func GenerateInbound(nodeID, nodeAlias, serverHost, proto string, customPort int
 		if err != nil {
 			return spec, "", err
 		}
-		sid := randomHex(4)
+		sni := strings.TrimSpace(opts.SNI)
+		if sni == "" {
+			sni = DefaultRealitySNI
+		}
 		spec.UUID = uuid
 		spec.PrivateKey = priv
 		spec.PublicKey = pub
-		spec.ShortID = sid
-		label := url.QueryEscape(nodeAlias + "-Reality")
-		uri := fmt.Sprintf(
-			"vless://%s@%s:%d?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s",
-			uuid, hostBracket(serverHost), port, url.QueryEscape(sni), url.QueryEscape(pub), sid, label,
-		)
-		return spec, uri, nil
+		spec.ShortID = randomHex(4)
+		spec.SNI = sni
+		spec.Fingerprint = normalizeFingerprint(opts.Fingerprint)
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
 
 	case "hysteria2":
 		pass := randomBase64URL(18)
-		cert, key, err := generateSelfSignedPEM(sni)
+		sni := strings.TrimSpace(opts.SNI)
+		if sni == "" {
+			sni = DefaultTLSFakeSNI
+		}
+		spec.Password = pass
+		spec.SNI = sni
+		spec.IgnoreClientBandwidth = boolPtr(true)
+		spec.Masquerade = DefaultHy2Masquerade
+		if err := applyTLSAndCert(&spec, opts, sni); err != nil {
+			return spec, "", err
+		}
+		if err := applyHy2Options(&spec, opts); err != nil {
+			return spec, "", err
+		}
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
+
+	case "tuic":
+		uuid, err := randomUUIDv4()
 		if err != nil {
 			return spec, "", err
 		}
-		spec.Transport = "udp"
-		spec.Password = pass
-		spec.CertPEM = cert
-		spec.KeyPEM = key
-		label := url.QueryEscape(nodeAlias + "-Hy2")
-		uri := fmt.Sprintf("hysteria2://%s@%s:%d/?insecure=1&sni=%s#%s",
-			url.QueryEscape(pass), hostBracket(serverHost), port, url.QueryEscape(sni), label)
-		return spec, uri, nil
-
-	case "ss2022":
-		keyBytes := make([]byte, 16)
-		if _, err := rand.Read(keyBytes); err != nil {
+		sni := strings.TrimSpace(opts.SNI)
+		if sni == "" {
+			sni = DefaultTLSFakeSNI
+		}
+		spec.UUID = uuid
+		spec.Password = randomBase64URL(16)
+		spec.SNI = sni
+		spec.CongestionControl = normalizeCongestionControl(opts.CongestionControl)
+		if err := applyTLSAndCert(&spec, opts, sni); err != nil {
 			return spec, "", err
 		}
-		keyB64 := base64.StdEncoding.EncodeToString(keyBytes)
-		method := "2022-blake3-aes-128-gcm"
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
+
+	case "ss2022":
+		method, keyLen := normalizeSS2022Method(opts.Method)
+		keyB64, err := generateSS2022Key(keyLen)
+		if err != nil {
+			return spec, "", err
+		}
 		spec.Method = method
 		spec.Password = keyB64
-		cred := base64.RawURLEncoding.EncodeToString([]byte(method + ":" + keyB64))
-		label := url.QueryEscape(nodeAlias + "-SS2022")
-		uri := fmt.Sprintf("ss://%s@%s:%d#%s", cred, hostBracket(serverHost), port, label)
-		return spec, uri, nil
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
 
 	case "vmess_ws":
 		uuid, err := randomUUIDv4()
 		if err != nil {
 			return spec, "", err
 		}
-		wsPath := "/ws/" + randomHex(6)
 		spec.UUID = uuid
-		spec.WSPath = wsPath
-		vmObj := map[string]any{
-			"v":    "2",
-			"ps":   nodeAlias + "-VMess",
-			"add":  serverHost,
-			"port": port,
-			"id":   uuid,
-			"aid":  0,
-			"net":  "ws",
-			"type": "none",
-			"path": wsPath,
-			"tls":  "",
+		spec.WSPath = normalizeWSPath(opts.WSPath)
+		spec.WSHost = strings.TrimSpace(opts.WSHost)
+		if opts.TLSEnabled != nil && *opts.TLSEnabled {
+			spec.TLSEnabled = true
+			sni := strings.TrimSpace(opts.SNI)
+			if sni == "" {
+				sni = spec.WSHost
+			}
+			if sni == "" {
+				sni = DefaultTLSFakeSNI
+			}
+			spec.SNI = sni
+			if err := applyTLSAndCert(&spec, opts, sni); err != nil {
+				return spec, "", err
+			}
 		}
-		raw, _ := json.Marshal(vmObj)
-		uri := "vmess://" + base64.StdEncoding.EncodeToString(raw)
-		return spec, uri, nil
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
 
 	case "trojan":
-		pass := randomBase64URL(18)
-		cert, key, err := generateSelfSignedPEM(sni)
-		if err != nil {
+		sni := strings.TrimSpace(opts.SNI)
+		if sni == "" {
+			sni = DefaultTLSFakeSNI
+		}
+		spec.Password = randomBase64URL(18)
+		spec.SNI = sni
+		if err := applyTLSAndCert(&spec, opts, sni); err != nil {
 			return spec, "", err
 		}
-		spec.Password = pass
-		spec.CertPEM = cert
-		spec.KeyPEM = key
-		label := url.QueryEscape(nodeAlias + "-Trojan")
-		uri := fmt.Sprintf("trojan://%s@%s:%d?allowInsecure=1&sni=%s#%s",
-			url.QueryEscape(pass), hostBracket(serverHost), port, url.QueryEscape(sni), label)
-		return spec, uri, nil
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
 
 	case "socks5":
-		user := "op_" + randomHex(4)
-		pass := randomBase64URL(14)
-		spec.Username = user
-		spec.Password = pass
-		label := url.QueryEscape(nodeAlias + "-SOCKS5")
-		uri := fmt.Sprintf("socks5://%s:%s@%s:%d#%s",
-			url.QueryEscape(user), url.QueryEscape(pass), hostBracket(serverHost), port, label)
-		return spec, uri, nil
+		spec.Username = "op_" + randomHex(4)
+		spec.Password = randomBase64URL(14)
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
 
 	default:
 		return spec, "", fmt.Errorf("unsupported protocol: %s", proto)
 	}
+}
+
+// ApplyInboundOptions updates port and protocol-specific settings on an existing InboundSpec
+// WITHOUT regenerating UUIDs, passwords, or Reality private keys.
+func ApplyInboundOptions(existing InboundSpec, nodeAlias, serverHost string, opts InboundOptions) (InboundSpec, string, error) {
+	spec := existing
+	spec.Transport = TransportForProtocol(spec.Protocol)
+	if opts.Port > 0 && opts.Port <= 65535 {
+		spec.ListenPort = opts.Port
+	}
+	if spec.ListenPort <= 0 {
+		spec.ListenPort = randomHighPort()
+	}
+
+	switch spec.Protocol {
+	case "vless_reality":
+		if strings.TrimSpace(opts.SNI) != "" {
+			spec.SNI = strings.TrimSpace(opts.SNI)
+		}
+		if spec.SNI == "" {
+			spec.SNI = DefaultRealitySNI
+		}
+		if strings.TrimSpace(opts.Fingerprint) != "" {
+			spec.Fingerprint = normalizeFingerprint(opts.Fingerprint)
+		}
+		if spec.Fingerprint == "" {
+			spec.Fingerprint = "chrome"
+		}
+
+	case "hysteria2":
+		if strings.TrimSpace(opts.SNI) != "" {
+			spec.SNI = strings.TrimSpace(opts.SNI)
+		}
+		if spec.SNI == "" {
+			spec.SNI = DefaultTLSFakeSNI
+		}
+		if err := applyHy2Options(&spec, opts); err != nil {
+			return spec, "", err
+		}
+		if opts.CertPEM != "" && opts.KeyPEM != "" {
+			spec.CertID = opts.CertID
+			spec.CertPEM = opts.CertPEM
+			spec.KeyPEM = opts.KeyPEM
+			spec.CertTrusted = opts.CertTrusted
+		} else if opts.CertID == "" && spec.CertID != "" {
+			// Switched back from library cert to self-signed
+			cert, key, err := generateSelfSignedPEM(spec.SNI)
+			if err != nil {
+				return spec, "", err
+			}
+			spec.CertID = ""
+			spec.CertPEM = cert
+			spec.KeyPEM = key
+			spec.CertTrusted = false
+		} else if spec.CertPEM == "" || spec.KeyPEM == "" {
+			cert, key, err := generateSelfSignedPEM(spec.SNI)
+			if err != nil {
+				return spec, "", err
+			}
+			spec.CertPEM = cert
+			spec.KeyPEM = key
+		}
+
+	case "tuic":
+		if strings.TrimSpace(opts.SNI) != "" {
+			spec.SNI = strings.TrimSpace(opts.SNI)
+		}
+		if spec.SNI == "" {
+			spec.SNI = DefaultTLSFakeSNI
+		}
+		if strings.TrimSpace(opts.CongestionControl) != "" {
+			spec.CongestionControl = normalizeCongestionControl(opts.CongestionControl)
+		}
+		if spec.CongestionControl == "" {
+			spec.CongestionControl = "bbr"
+		}
+		if opts.CertPEM != "" && opts.KeyPEM != "" {
+			spec.CertID = opts.CertID
+			spec.CertPEM = opts.CertPEM
+			spec.KeyPEM = opts.KeyPEM
+			spec.CertTrusted = opts.CertTrusted
+		} else if opts.CertID == "" && spec.CertID != "" {
+			cert, key, err := generateSelfSignedPEM(spec.SNI)
+			if err != nil {
+				return spec, "", err
+			}
+			spec.CertID = ""
+			spec.CertPEM = cert
+			spec.KeyPEM = key
+			spec.CertTrusted = false
+		}
+
+	case "ss2022":
+		if strings.TrimSpace(opts.Method) != "" {
+			method, keyLen := normalizeSS2022Method(opts.Method)
+			spec.Method = method
+			if keyLenForSS2022Password(spec.Password) != keyLen {
+				k, err := generateSS2022Key(keyLen)
+				if err != nil {
+					return spec, "", err
+				}
+				spec.Password = k
+			}
+		}
+
+	case "vmess_ws":
+		if strings.TrimSpace(opts.WSPath) != "" {
+			spec.WSPath = normalizeWSPath(opts.WSPath)
+		}
+		spec.WSHost = strings.TrimSpace(opts.WSHost)
+		if opts.TLSEnabled != nil {
+			spec.TLSEnabled = *opts.TLSEnabled
+		}
+		if spec.TLSEnabled {
+			if strings.TrimSpace(opts.SNI) != "" {
+				spec.SNI = strings.TrimSpace(opts.SNI)
+			}
+			if spec.SNI == "" {
+				spec.SNI = spec.WSHost
+			}
+			if spec.SNI == "" {
+				spec.SNI = DefaultTLSFakeSNI
+			}
+			if opts.CertPEM != "" && opts.KeyPEM != "" {
+				spec.CertID = opts.CertID
+				spec.CertPEM = opts.CertPEM
+				spec.KeyPEM = opts.KeyPEM
+				spec.CertTrusted = opts.CertTrusted
+			} else if spec.CertPEM == "" || spec.KeyPEM == "" || (opts.CertID == "" && spec.CertID != "") {
+				cert, key, err := generateSelfSignedPEM(spec.SNI)
+				if err != nil {
+					return spec, "", err
+				}
+				spec.CertID = ""
+				spec.CertPEM = cert
+				spec.KeyPEM = key
+				spec.CertTrusted = false
+			}
+		} else {
+			spec.CertID = ""
+			spec.CertTrusted = false
+		}
+
+	case "trojan":
+		if strings.TrimSpace(opts.SNI) != "" {
+			spec.SNI = strings.TrimSpace(opts.SNI)
+		}
+		if spec.SNI == "" {
+			spec.SNI = DefaultTLSFakeSNI
+		}
+		if opts.CertPEM != "" && opts.KeyPEM != "" {
+			spec.CertID = opts.CertID
+			spec.CertPEM = opts.CertPEM
+			spec.KeyPEM = opts.KeyPEM
+			spec.CertTrusted = opts.CertTrusted
+		} else if opts.CertID == "" && spec.CertID != "" {
+			cert, key, err := generateSelfSignedPEM(spec.SNI)
+			if err != nil {
+				return spec, "", err
+			}
+			spec.CertID = ""
+			spec.CertPEM = cert
+			spec.KeyPEM = key
+			spec.CertTrusted = false
+		}
+
+	case "socks5":
+		// Port update only; credentials preserved
+	}
+
+	return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
+}
+
+func applyTLSAndCert(spec *InboundSpec, opts InboundOptions, sni string) error {
+	if opts.CertPEM != "" && opts.KeyPEM != "" {
+		spec.CertID = opts.CertID
+		spec.CertPEM = opts.CertPEM
+		spec.KeyPEM = opts.KeyPEM
+		spec.CertTrusted = opts.CertTrusted
+		return nil
+	}
+	cert, key, err := generateSelfSignedPEM(sni)
+	if err != nil {
+		return err
+	}
+	spec.CertID = ""
+	spec.CertPEM = cert
+	spec.KeyPEM = key
+	spec.CertTrusted = false
+	return nil
+}
+
+func applyHy2Options(spec *InboundSpec, opts InboundOptions) error {
+	if opts.IgnoreClientBandwidth != nil {
+		v := *opts.IgnoreClientBandwidth
+		spec.IgnoreClientBandwidth = &v
+	} else if spec.IgnoreClientBandwidth == nil {
+		spec.IgnoreClientBandwidth = boolPtr(true)
+	}
+	if opts.UpMbps != nil {
+		u, err := clampSafeBandwidthMbps(*opts.UpMbps)
+		if err != nil {
+			return err
+		}
+		spec.UpMbps = u
+	}
+	if opts.DownMbps != nil {
+		d, err := clampSafeBandwidthMbps(*opts.DownMbps)
+		if err != nil {
+			return err
+		}
+		spec.DownMbps = d
+	}
+	if opts.Masquerade != nil {
+		m, err := normalizeMasqueradeURL(*opts.Masquerade)
+		if err != nil {
+			return err
+		}
+		spec.Masquerade = m
+	}
+	if opts.ObfsPassword != nil {
+		spec.ObfsPassword = strings.TrimSpace(*opts.ObfsPassword)
+	}
+	return nil
 }
 
 func BuildShareURI(spec InboundSpec, nodeAlias, serverHost string) string {
@@ -195,27 +622,88 @@ func BuildShareURI(spec InboundSpec, nodeAlias, serverHost string) string {
 	}
 	switch spec.Protocol {
 	case "vless_reality":
-		return fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=tcp#%s",
-			spec.UUID, hostBracket(serverHost), spec.ListenPort, url.QueryEscape(spec.SNI), url.QueryEscape(spec.PublicKey), spec.ShortID, url.QueryEscape(nodeAlias+"-Reality"))
+		fp := spec.Fingerprint
+		if fp == "" {
+			fp = "chrome"
+		}
+		return fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=%s&pbk=%s&sid=%s&type=tcp#%s",
+			spec.UUID, hostBracket(serverHost), spec.ListenPort, url.QueryEscape(spec.SNI), url.QueryEscape(fp), url.QueryEscape(spec.PublicKey), spec.ShortID, url.QueryEscape(nodeAlias+"-Reality"))
+
 	case "hysteria2":
-		return fmt.Sprintf("hysteria2://%s@%s:%d/?insecure=1&sni=%s#%s",
-			url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, url.QueryEscape(spec.SNI), url.QueryEscape(nodeAlias+"-Hy2"))
+		q := url.Values{}
+		if spec.CertTrusted {
+			q.Set("insecure", "0")
+		} else {
+			q.Set("insecure", "1")
+		}
+		if spec.SNI != "" {
+			q.Set("sni", spec.SNI)
+		}
+		if spec.ObfsPassword != "" {
+			q.Set("obfs", "salamander")
+			q.Set("obfs-password", spec.ObfsPassword)
+		}
+		return fmt.Sprintf("hysteria2://%s@%s:%d/?%s#%s",
+			url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, q.Encode(), url.QueryEscape(nodeAlias+"-Hy2"))
+
+	case "tuic":
+		cc := spec.CongestionControl
+		if cc == "" {
+			cc = "bbr"
+		}
+		q := url.Values{}
+		q.Set("congestion_control", cc)
+		q.Set("alpn", "h3")
+		q.Set("udp_relay_mode", "native")
+		if spec.SNI != "" {
+			q.Set("sni", spec.SNI)
+		}
+		if !spec.CertTrusted {
+			q.Set("allow_insecure", "1")
+		}
+		return fmt.Sprintf("tuic://%s:%s@%s:%d?%s#%s",
+			url.QueryEscape(spec.UUID), url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, q.Encode(), url.QueryEscape(nodeAlias+"-TUIC"))
+
 	case "ss2022":
 		cred := base64.RawURLEncoding.EncodeToString([]byte(spec.Method + ":" + spec.Password))
 		return fmt.Sprintf("ss://%s@%s:%d#%s", cred, hostBracket(serverHost), spec.ListenPort, url.QueryEscape(nodeAlias+"-SS2022"))
+
 	case "vmess_ws":
+		tlsStr := ""
+		sniStr := ""
+		if spec.TLSEnabled {
+			tlsStr = "tls"
+			sniStr = spec.SNI
+		}
 		vmObj := map[string]any{
-			"v": "2", "ps": nodeAlias + "-VMess", "add": serverHost, "port": spec.ListenPort,
-			"id": spec.UUID, "aid": 0, "net": "ws", "type": "none", "path": spec.WSPath, "tls": "",
+			"v":    "2",
+			"ps":   nodeAlias + "-VMess",
+			"add":  serverHost,
+			"port": spec.ListenPort,
+			"id":   spec.UUID,
+			"aid":  0,
+			"net":  "ws",
+			"type": "none",
+			"host": spec.WSHost,
+			"path": spec.WSPath,
+			"tls":  tlsStr,
+			"sni":  sniStr,
 		}
 		raw, _ := json.Marshal(vmObj)
 		return "vmess://" + base64.StdEncoding.EncodeToString(raw)
+
 	case "trojan":
-		return fmt.Sprintf("trojan://%s@%s:%d?allowInsecure=1&sni=%s#%s",
-			url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, url.QueryEscape(spec.SNI), url.QueryEscape(nodeAlias+"-Trojan"))
+		insec := "1"
+		if spec.CertTrusted {
+			insec = "0"
+		}
+		return fmt.Sprintf("trojan://%s@%s:%d?allowInsecure=%s&sni=%s#%s",
+			url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, insec, url.QueryEscape(spec.SNI), url.QueryEscape(nodeAlias+"-Trojan"))
+
 	case "socks5":
 		return fmt.Sprintf("socks5://%s:%s@%s:%d#%s",
 			url.QueryEscape(spec.Username), url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, url.QueryEscape(nodeAlias+"-SOCKS5"))
+
 	default:
 		return ""
 	}
