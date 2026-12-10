@@ -1,7 +1,10 @@
 import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=79';
 import { renderQRSvg } from '../qrcode.js?v=79';
+import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=92';
 
 let selectedNodeID = '';
+let proxyCustomMode = false;
+let proxyCustomSubID = '';
 
 function getProxyViewMode() {
   try {
@@ -35,7 +38,15 @@ function showQRModal(title, port, uri) {
 }
 
 export function setProxySelectedNode(nodeID) {
+  proxyCustomMode = false;
+  proxyCustomSubID = '';
   selectedNodeID = nodeID || '';
+}
+
+export function setProxyCustomRoute(enabled, subID = '') {
+  proxyCustomMode = !!enabled;
+  proxyCustomSubID = subID || '';
+  if (proxyCustomMode) selectedNodeID = '';
 }
 
 function fmtTransport(tr) {
@@ -466,6 +477,34 @@ function collectProtocolPayload(container, proto, natRange) {
 }
 
 export async function renderProxyView(container, ctx = {}) {
+  const customNav = {
+    goProxyOverview: () => {
+      proxyCustomMode = false;
+      proxyCustomSubID = '';
+      selectedNodeID = '';
+      renderProxyView(container, ctx);
+    },
+    openCustomManager: () => {
+      proxyCustomMode = true;
+      proxyCustomSubID = '';
+      selectedNodeID = '';
+      renderProxyView(container, ctx);
+    },
+    openCustomSubEditor: (subID) => {
+      proxyCustomMode = true;
+      proxyCustomSubID = subID || '';
+      selectedNodeID = '';
+      renderProxyView(container, ctx);
+    },
+  };
+  if (proxyCustomMode) {
+    if (proxyCustomSubID) {
+      await renderCustomProxyEditorView(container, proxyCustomSubID, customNav);
+    } else {
+      await renderCustomProxyManagerView(container, customNav);
+    }
+    return;
+  }
   if (selectedNodeID) {
     syncHashRoute(`proxy/${encodeURIComponent(selectedNodeID)}`);
     try {
@@ -481,10 +520,10 @@ export async function renderProxyView(container, ctx = {}) {
     }
   }
   syncHashRoute('proxy');
-  await renderProxyNodeList(container, ctx);
+  await renderProxyNodeList(container, ctx, customNav);
 }
 
-async function renderProxyNodeList(container, ctx) {
+async function renderProxyNodeList(container, ctx, customNav) {
   const ov = await api('/api/proxy/overview');
   const nodes = Array.isArray(ov.nodes) ? ov.nodes : [];
   const sub = ov.sub_urls || {};
@@ -498,6 +537,7 @@ async function renderProxyNodeList(container, ctx) {
         <div class="page-desc">已联动 IP 养护风险评估与主控证书库；内置防 BT / 内网隔离安全路由，支持一键复制「纯净订阅」（自动剔除 Google 送中节点）</div>
       </div>
       <div class="btn-row" style="flex-wrap:wrap">
+        <button class="btn sm accent" id="btnOpenCustomProxy" title="自由拖拽编排多套自定义订阅、导入外部代理、搭建链式代理并选机测速">🧩 自定义节点链接</button>
         <button class="btn sm primary" id="btnSubCleanB64" title="自动过滤 Google 送中/CN 锁定节点">复制纯净 Base64 订阅</button>
         <button class="btn sm primary" id="btnSubCleanClash" title="自动过滤 Google 送中/CN 锁定节点">复制纯净 Clash 订阅</button>
         <button class="btn sm" id="btnSubB64">全量 Base64</button>
@@ -553,6 +593,7 @@ async function renderProxyNodeList(container, ctx) {
     `}
   `;
 
+  document.getElementById('btnOpenCustomProxy').onclick = () => customNav.openCustomManager();
   document.getElementById('btnSubCleanB64').onclick = () => copyText(sub.clean_base64 || sub.base64 || '');
   document.getElementById('btnSubCleanClash').onclick = () => copyText(sub.clean_clash || sub.clash || '');
   document.getElementById('btnSubB64').onclick = () => copyText(sub.base64 || '');
@@ -1163,10 +1204,135 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     const isSameActivePort = !!(isApplyExisting && prevRec && prevRec.enabled && prevRec.listen_port === port);
 
     try {
-      const chk = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/check-port?port=${port}&proto=${encodeURIComponent(transport)}`);
+      const chk = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/check-port?port=${port}&proto=${encodeURIComponent(transport)}&exclude_proto=${encodeURIComponent(proto)}`);
       if (chk.in_use && !isSameActivePort) {
-        if (checkboxEl) checkboxEl.checked = false;
-        toast(`端口 ${port} 已被本机占用 (${chk.detail || 'in use'})，请更换其他端口`, 'err');
+        if (chk.occupied_by_proxy && chk.occupied_protocol) {
+          const occProto = chk.occupied_protocol;
+          const occName = chk.occupied_protocol_name || occProto;
+          const occTrans = chk.occupied_transport || 'tcp';
+          const curMeta = (cat.protocols || []).find(p => p.id === proto);
+          const curName = (curMeta && curMeta.name) || proto;
+          const overlapTrans = (a, b) => a === 'both' || b === 'both' || a === b;
+          const card = showModal(`
+            <h3>⚠️ 端口 ${port} 已被「${esc(occName)}」占用</h3>
+            <div class="muted" style="font-size:12.5px;margin-bottom:12px">可直接修改下方任意一方的端口后保存并应用（修改已占用协议端口会保留原有密钥与证书）。</div>
+            <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:10px">
+              <div style="padding:10px 12px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border)">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+                  <span style="font-weight:600;font-size:13px">已占用协议：${esc(occName)}</span>
+                  <span class="badge warn">${esc(fmtTransport(occTrans))}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="muted" style="font-size:12px;white-space:nowrap">端口</span>
+                  <input id="pcOccPort" type="number" min="1" max="65535" class="input mono" value="${chk.occupied_port || port}">
+                  <button type="button" class="btn sm" id="pcOccRand" title="随机端口">🎲 随机</button>
+                </div>
+              </div>
+              <div style="padding:10px 12px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-accent)">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+                  <span style="font-weight:600;font-size:13px">正在创建：${esc(curName)}</span>
+                  <span class="badge accent">${esc(fmtTransport(transport))}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="muted" style="font-size:12px;white-space:nowrap">端口</span>
+                  <input id="pcCurPort" type="number" min="1" max="65535" class="input mono" value="${port}">
+                  <button type="button" class="btn sm" id="pcCurRand" title="随机端口">🎲 随机</button>
+                </div>
+              </div>
+            </div>
+            <div id="pcErrHint" style="color:var(--ui-danger);font-size:12px;min-height:18px;margin-bottom:8px"></div>
+            <div class="btn-row" style="justify-content:flex-end">
+              <button type="button" class="btn" id="pcCancel">取消</button>
+              <button type="button" class="btn primary" id="pcApply">保存并应用</button>
+            </div>
+          `);
+          const modalRoot = document.getElementById('modalRoot');
+          const restoreToggle = () => { if (checkboxEl && !isApplyExisting) checkboxEl.checked = false; };
+          if (modalRoot) {
+            const origBackdropClick = modalRoot.onclick;
+            modalRoot.onclick = (ev) => {
+              if (ev.target === modalRoot) { restoreToggle(); closeModal(); }
+              else if (origBackdropClick) origBackdropClick(ev);
+            };
+          }
+          const occInp = card.querySelector('#pcOccPort');
+          const curInp = card.querySelector('#pcCurPort');
+          const errHint = card.querySelector('#pcErrHint');
+          const applyBtn = card.querySelector('#pcApply');
+          const validateBoth = () => {
+            const p1 = Number(occInp.value);
+            const p2 = Number(curInp.value);
+            if (!Number.isInteger(p1) || p1 < 1 || p1 > 65535 || !Number.isInteger(p2) || p2 < 1 || p2 > 65535) {
+              errHint.textContent = '端口必须在 1～65535 之间';
+              applyBtn.disabled = true;
+              return false;
+            }
+            if (p1 === p2 && overlapTrans(occTrans, transport)) {
+              errHint.textContent = '两个协议端口仍然相同，请至少修改其中一个端口';
+              applyBtn.disabled = true;
+              return false;
+            }
+            errHint.textContent = '';
+            applyBtn.disabled = false;
+            return true;
+          };
+          occInp.oninput = validateBoth;
+          curInp.oninput = validateBoth;
+          card.querySelector('#pcOccRand').onclick = () => { occInp.value = String(pickRandomPort(natRange)); validateBoth(); };
+          card.querySelector('#pcCurRand').onclick = () => { curInp.value = String(pickRandomPort(natRange)); validateBoth(); };
+          validateBoth();
+          card.querySelector('#pcCancel').onclick = () => { restoreToggle(); closeModal(); };
+          applyBtn.onclick = async () => {
+            if (!validateBoth()) return;
+            const newOccPort = Number(occInp.value);
+            const newCurPort = Number(curInp.value);
+            applyBtn.disabled = true;
+            applyBtn.textContent = '应用中…';
+            try {
+              if (newOccPort !== (chk.occupied_port || port)) {
+                const occChk = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/check-port?port=${newOccPort}&proto=${encodeURIComponent(occTrans)}&exclude_proto=${encodeURIComponent(occProto)}`);
+                if (occChk.in_use) {
+                  errHint.textContent = `原协议新端口 ${newOccPort} 已被占用（${occChk.detail || 'in use'}），请换一个`;
+                  applyBtn.disabled = false;
+                  applyBtn.textContent = '保存并应用';
+                  return;
+                }
+                await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/toggle`, {
+                  method: 'POST',
+                  json: { protocol: occProto, enabled: true, port: newOccPort },
+                });
+                const domOccInp = container.querySelector(`.proto-port-input[data-proto="${occProto}"]`);
+                if (domOccInp) domOccInp.value = String(newOccPort);
+                if (inbs[occProto]) inbs[occProto].listen_port = newOccPort;
+                toast(`已将「${occName}」切换至端口 ${newOccPort}`, 'ok');
+              }
+              const domCurInp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
+              if (domCurInp) domCurInp.value = String(newCurPort);
+              closeModal();
+              await enableWithPreflight(proto, transport, checkboxEl, isApplyExisting);
+            } catch (e) {
+              errHint.textContent = e.message || '修改失败';
+              applyBtn.disabled = false;
+              applyBtn.textContent = '保存并应用';
+            }
+          };
+          return;
+        }
+
+        // Occupied by a non-proxy service: modal alert, close on Confirm or clicking outside
+        if (checkboxEl && !isApplyExisting) checkboxEl.checked = false;
+        const card = showModal(`
+          <h3>⚠️ 端口 ${port} 已被其他服务占用</h3>
+          <div style="padding:10px 12px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border);font-size:13px;line-height:1.6;margin-bottom:12px">
+            <div>该端口当前并非由本面板代理协议占用，已被宿主机其他进程监听：</div>
+            <div class="mono" style="margin-top:6px;color:var(--ui-danger);word-break:break-all">${esc(chk.detail || '端口已被其他服务占用')}</div>
+            <div class="muted" style="font-size:12px;margin-top:6px">请更换一个空闲端口后再开启（点击「确认」或点击弹窗外部关闭）。</div>
+          </div>
+          <div class="btn-row" style="justify-content:flex-end">
+            <button type="button" class="btn primary" id="pcNonProxyOk">确认</button>
+          </div>
+        `);
+        card.querySelector('#pcNonProxyOk').onclick = closeModal;
         return;
       }
       if (chk.needs_root_port) {

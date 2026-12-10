@@ -2,14 +2,14 @@ import { api, cancelAllFollowUpRefreshes, esc, getToken, isNavAbortedError, mark
 import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
 import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=79';
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
-import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=90';
-import { setSecurityTab } from './views/security.js?v=90';
-import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=79';
+import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=91';
+import { setSecurityTab } from './views/security.js?v=91';
+import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=92';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79';
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=79';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=89';
 import { setDriveShelfVisible } from './drive-shelf.js?v=89';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=90';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=91';
 import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
 
 const VIEW_TITLES = {
@@ -222,8 +222,14 @@ function parseRouteURL(rawInput) {
     if (parts[1]) opts.nodeId = parts[1];
     else opts.resetSub = true;
   } else if (view === 'proxy') {
-    if (parts[1]) opts.nodeId = parts[1];
-    else opts.resetSub = true;
+    if (parts[1] === 'custom') {
+      opts.customView = true;
+      if (parts[2]) opts.subId = parts[2];
+    } else if (parts[1]) {
+      opts.nodeId = parts[1];
+    } else {
+      opts.resetSub = true;
+    }
   } else if (view === 'drive') {
     if (parts[1]) opts.nodeId = parts[1];
     else opts.resetSub = true;
@@ -272,8 +278,11 @@ function buildRoutePath(view, opts = null) {
   if ((view === 'docker' || view === 'sites') && opts && opts.nodeId) {
     return `${view}/${encodeURIComponent(opts.nodeId)}`;
   }
-  if (view === 'proxy' && opts && opts.nodeId) {
-    return `proxy/${encodeURIComponent(opts.nodeId)}`;
+  if (view === 'proxy') {
+    if (opts && opts.customView) {
+      return opts.subId ? `proxy/custom/${encodeURIComponent(opts.subId)}` : 'proxy/custom';
+    }
+    if (opts && opts.nodeId) return `proxy/${encodeURIComponent(opts.nodeId)}`;
   }
   if (view === 'drive' && opts && opts.nodeId) {
     return `drive/${encodeURIComponent(opts.nodeId)}`;
@@ -360,7 +369,8 @@ export async function switchView(view, opts = null) {
     if (opts && (opts.nodeId || opts.prefillUpstream)) setSitesSelectedNode(opts.nodeId || '', opts.prefillUpstream ? opts : null);
     else if (opts && opts.resetSub) setSitesSelectedNode('');
   } else if (view === 'proxy') {
-    if (opts && opts.nodeId) setProxySelectedNode(opts.nodeId);
+    if (opts && opts.customView) setProxyCustomRoute(true, opts.subId || '');
+    else if (opts && opts.nodeId) setProxySelectedNode(opts.nodeId);
     else if (opts && opts.resetSub) setProxySelectedNode('');
   } else if (view === 'drive') {
     if (opts && opts.nodeId) selectDriveNode(opts.nodeId);

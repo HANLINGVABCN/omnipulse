@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -360,6 +361,7 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 	}
 	port, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("port")))
 	proto := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("proto")))
+	excludeProto := strings.TrimSpace(r.URL.Query().Get("exclude_proto"))
 	if proto == "" {
 		proto = "tcp"
 	}
@@ -368,8 +370,62 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 		return
 	}
 
-	inUse := false
+	transportsOverlap := func(a, b string) bool {
+		a = strings.ToLower(strings.TrimSpace(a))
+		b = strings.ToLower(strings.TrimSpace(b))
+		if a == "" {
+			a = "tcp"
+		}
+		if b == "" {
+			b = "tcp"
+		}
+		if a == "both" || b == "both" {
+			return true
+		}
+		return a == b
+	}
+
+	occupiedByProxy := false
+	occupiedProto := ""
+	occupiedProtoName := ""
+	occupiedTransport := ""
+	occupiedPort := 0
+	if inbs, ibErr := s.store.ListProxyInbounds(nodeID); ibErr == nil {
+		catByID := make(map[string]proxydeploy.ProtocolMeta)
+		for _, m := range proxydeploy.Catalog() {
+			catByID[m.ID] = m
+		}
+		for _, ib := range inbs {
+			if !ib.Enabled || ib.ListenPort != port {
+				continue
+			}
+			if excludeProto != "" && ib.Protocol == excludeProto {
+				continue
+			}
+			m := catByID[ib.Protocol]
+			ibTrans := m.Transport
+			if ibTrans == "" {
+				ibTrans = "tcp"
+			}
+			if transportsOverlap(proto, ibTrans) {
+				occupiedByProxy = true
+				occupiedProto = ib.Protocol
+				occupiedProtoName = m.Name
+				if occupiedProtoName == "" {
+					occupiedProtoName = ib.Protocol
+				}
+				occupiedTransport = ibTrans
+				occupiedPort = ib.ListenPort
+				break
+			}
+		}
+	}
+
+	inUse := occupiedByProxy
 	detail := ""
+	if occupiedByProxy {
+		detail = fmt.Sprintf("OmniPulse 代理协议「%s」正在使用端口 %d", occupiedProtoName, occupiedPort)
+	}
 	agentChecked := false
 	if s.hub.IsNodeOnline(nodeID) {
 		checkProtos := []string{proto}
@@ -450,12 +506,17 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"port":              port,
-		"proto":             proto,
-		"agent_checked":     agentChecked,
-		"in_use":            inUse,
-		"detail":            detail,
-		"firewall_takeover": fwTakeover,
+		"port":                   port,
+		"proto":                  proto,
+		"agent_checked":          agentChecked,
+		"in_use":                 inUse,
+		"detail":                 detail,
+		"occupied_by_proxy":      occupiedByProxy,
+		"occupied_protocol":      occupiedProto,
+		"occupied_protocol_name": occupiedProtoName,
+		"occupied_transport":     occupiedTransport,
+		"occupied_port":          occupiedPort,
+		"firewall_takeover":      fwTakeover,
 		"firewall_strict":   fwStrict,
 		"firewall_open":     fwOpen,
 		"will_auto_open":    willAutoOpen,

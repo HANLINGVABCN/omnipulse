@@ -244,6 +244,24 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, OK: true, BodyBase64: base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`))}
 						go func() { _ = a.sendHeartbeat() }()
 					}
+				} else if req.Method == "test_node" && a.proxyMgr != nil {
+					var tReq struct {
+						Hops []proxydeploy.CustomHop `json:"hops"`
+					}
+					rawBody, dErr := base64.StdEncoding.DecodeString(req.BodyBase64)
+					if dErr != nil || json.Unmarshal(rawBody, &tReq) != nil || len(tReq.Hops) == 0 {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "invalid test_node payload"}
+					} else {
+						tCtx, tCancel := context.WithTimeout(ctx, 13*time.Second)
+						tRes := a.proxyMgr.TestProxyHops(tCtx, tReq.Hops)
+						tCancel()
+						outBytes, _ := json.Marshal(tRes)
+						resp = protocol.RPCResponsePayload{
+							RequestID:  req.RequestID,
+							OK:         true,
+							BodyBase64: base64.StdEncoding.EncodeToString(outBytes),
+						}
+					}
 				} else {
 					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown proxy rpc method"}
 				}
