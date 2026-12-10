@@ -123,6 +123,8 @@ type Server struct {
 	knockUsedCodes     map[string]time.Time
 	knockGlobalFails   []time.Time
 	knockCooldownUntil time.Time
+	knockSessions      map[string]*knockSession
+	knockBannedFails   map[string]*knockBannedFailState
 	ddnsLookupIP       func(ctx context.Context, host string) ([]net.IP, error)
 }
 

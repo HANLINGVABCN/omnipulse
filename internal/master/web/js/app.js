@@ -2,7 +2,7 @@ import { api, cancelAllFollowUpRefreshes, esc, getToken, isNavAbortedError, mark
 import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
 import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=79';
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
-import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=79';
+import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=88';
 import { setSecurityTab } from './views/security.js?v=79';
 import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=79';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79';

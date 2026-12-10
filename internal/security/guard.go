@@ -340,6 +340,7 @@ type AccessGuard struct {
 	fwMemCIDRs  []netip.Prefix
 	dynNodeIPs  map[string]bool
 	dynWLIPs    map[string]bool
+	dynWLCIDRs  []netip.Prefix
 	failBuckets map[string]*failBucket
 	adminIPs    map[string]time.Time
 	lastHitLog  map[string]time.Time
@@ -666,6 +667,11 @@ func (g *AccessGuard) IsWhitelisted(ip string) bool {
 	if g.dynNodeIPs[a.String()] || g.dynWLIPs[a.String()] {
 		return true
 	}
+	for _, pref := range g.dynWLCIDRs {
+		if pref.Contains(a) {
+			return true
+		}
+	}
 	for _, pref := range g.wlPrefixes {
 		if pref.Contains(a) {
 			return true
@@ -699,12 +705,15 @@ func (g *AccessGuard) ProtectedCIDRs() []string {
 	cutoff := now.Add(-24 * time.Hour)
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	out := make([]string, 0, len(g.whitelist)+len(g.dynWLIPs)+len(g.adminIPs))
+	out := make([]string, 0, len(g.whitelist)+len(g.dynWLIPs)+len(g.dynWLCIDRs)+len(g.adminIPs))
 	for _, w := range g.whitelist {
 		out = append(out, w.CIDR)
 	}
 	for ip := range g.dynWLIPs {
 		out = append(out, ip)
+	}
+	for _, pref := range g.dynWLCIDRs {
+		out = append(out, pref.String())
 	}
 	for ip, t := range g.adminIPs {
 		if t.After(cutoff) {
@@ -719,7 +728,7 @@ func (g *AccessGuard) CheckRequest(r *http.Request) (allowed bool, reason string
 	g.mu.RLock()
 	enabled := g.policy.Enabled
 	strictWL := g.policy.StrictWhitelist
-	hasWL := len(g.wlPrefixes) > 0 || len(g.dynWLIPs) > 0
+	hasWL := len(g.wlPrefixes) > 0 || len(g.dynWLIPs) > 0 || len(g.dynWLCIDRs) > 0
 	devEnabled := g.policy.DeviceBanEnabled
 	g.mu.RUnlock()
 	if !enabled {
@@ -1142,7 +1151,16 @@ func (g *AccessGuard) bumpFailBucket(key string, now time.Time, window time.Dura
 
 func (g *AccessGuard) ClearIPFailures(ip, category string) {
 	g.mu.Lock()
-	delete(g.failBuckets, "ip:"+category+":"+ip)
+	if category == "" {
+		suffix := ":" + ip
+		for k := range g.failBuckets {
+			if strings.HasPrefix(k, "ip:") && strings.HasSuffix(k, suffix) {
+				delete(g.failBuckets, k)
+			}
+		}
+	} else {
+		delete(g.failBuckets, "ip:"+category+":"+ip)
+	}
 	g.mu.Unlock()
 }
 
@@ -1672,25 +1690,72 @@ func (g *AccessGuard) SetDynamicNodeIPs(ips []string) {
 	g.mu.Unlock()
 }
 
-// SetDynamicWhitelistIPs sets the in-memory set of dynamically resolved DDNS and temporary 2FA-knock IPs
+// SetDynamicWhitelistIPs sets the in-memory set of dynamically resolved DDNS and temporary 2FA-knock IPs/CIDRs
 // treated as whitelisted by Web Access Guard without polluting permanent static security_whitelist rows.
 func (g *AccessGuard) SetDynamicWhitelistIPs(ips []string) {
-	next := make(map[string]bool, len(ips))
+	nextIPs := make(map[string]bool, len(ips))
+	var nextCIDRs []netip.Prefix
 	for _, raw := range ips {
 		s := strings.TrimSpace(raw)
-		if idx := strings.IndexByte(s, '/'); idx >= 0 {
-			s = s[:idx]
+		if s == "" {
+			continue
+		}
+		if strings.Contains(s, "/") {
+			if p, err := netip.ParsePrefix(s); err == nil {
+				p = p.Masked()
+				if p.Bits() == p.Addr().BitLen() {
+					a := p.Addr().Unmap()
+					if !a.IsUnspecified() {
+						nextIPs[a.String()] = true
+					}
+				} else {
+					nextCIDRs = append(nextCIDRs, p)
+				}
+			}
+			continue
 		}
 		if a, err := netip.ParseAddr(s); err == nil {
 			a = a.Unmap()
 			if !a.IsUnspecified() {
-				next[a.String()] = true
+				nextIPs[a.String()] = true
 			}
 		}
 	}
 	g.mu.Lock()
-	g.dynWLIPs = next
+	g.dynWLIPs = nextIPs
+	g.dynWLCIDRs = nextCIDRs
 	g.mu.Unlock()
+}
+
+// InspectIPBan reports whether the given IP is currently present in AccessGuard or firewall memory blacklists,
+// even if it has also been whitelisted, along with the matched ban reason if available.
+func (g *AccessGuard) InspectIPBan(ip string) (bool, string) {
+	a, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return false, ""
+	}
+	a = a.Unmap()
+	norm := a.String()
+	now := time.Now().UTC()
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if b, ok := g.ipBanMap[norm]; ok && (b.Permanent || b.ExpiresAt == nil || now.Before(*b.ExpiresAt)) {
+		return true, b.Reason
+	}
+	for _, cb := range g.cidrBans {
+		if cb.pref.Contains(a) && (cb.ban.Permanent || cb.ban.ExpiresAt == nil || now.Before(*cb.ban.ExpiresAt)) {
+			return true, cb.ban.Reason
+		}
+	}
+	if g.fwMemIPs[norm] {
+		return true, "防火墙全局黑名单"
+	}
+	for _, pref := range g.fwMemCIDRs {
+		if pref.Contains(a) {
+			return true, fmt.Sprintf("防火墙黑名单网段 (%s)", pref.String())
+		}
+	}
+	return false, ""
 }
 
 // IsBanned reports whether the given client IP or device is currently blocked by any ban rule

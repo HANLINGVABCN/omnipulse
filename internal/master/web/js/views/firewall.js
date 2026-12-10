@@ -302,13 +302,14 @@ async function renderFirewallOverviewPage(container) {
 async function renderGlobalWhitelistPage(container) {
   const [data, knockResp] = await Promise.all([
     api('/api/firewall/overview'),
-    api('/api/firewall/knock-config').catch(() => ({ config: { enabled: false, path_slug: 'knock', ttl_hours: 24, max_keep_ips: 1 }, totp_enabled: false, example_url: '' })),
+    api('/api/firewall/knock-config').catch(() => ({ config: { enabled: false, path_slug: 'knock', ttl_hours: 24, max_keep_ips: 10, allow_banned: true }, totp_enabled: false, example_url: '' })),
   ]);
   const allWL = Array.isArray(data.whitelist) ? data.whitelist : [];
   const globalWL = allWL.filter(w => !w.scope || w.scope === 'global');
   const meshNodes = Array.isArray(data.dynamic_mesh_nodes) ? data.dynamic_mesh_nodes : [];
   const hasDDNS = globalWL.some(w => w.entry_type === 'ddns');
-  const kcfg = (knockResp && knockResp.config) || { enabled: false, path_slug: 'knock', ttl_hours: 24, max_keep_ips: 1 };
+  const kcfg = (knockResp && knockResp.config) || { enabled: false, path_slug: 'knock', ttl_hours: 24, max_keep_ips: 10, allow_banned: true };
+  if (typeof kcfg.allow_banned !== 'boolean') kcfg.allow_banned = true;
   const totpOn = !!(knockResp && knockResp.totp_enabled);
   const baseOrigin = (knockResp && knockResp.example_url)
     ? knockResp.example_url.replace(/\/api\/[^/]+\/.*$/, '')
@@ -345,8 +346,8 @@ async function renderGlobalWhitelistPage(container) {
       </div>
       <div style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
         <div class="muted" style="font-size:12px;line-height:1.55">
-          用于手机切 5G/WiFi 或动态住宅 IP 换地址后 3 秒自救：直接访问下方专属路径 + <strong>当前或上一个 30 秒的 6 位 2FA 验证码</strong>即可把当前真实出口 IP 加入全局白名单并同步全网防火墙。
-          <strong>完全隐身设计</strong>：路径错、验证码错、已用过或黑名单 IP 均<strong>无任何提示</strong>，直接落回原本拦截/404（单 IP 错 3 次封 24 小时，全站防分布式爆破自动熔断）。
+          浏览器直接访问下方完整链接（替换为实时 6 位 2FA 码）可进入 <strong>IP 扫描工作台</strong>，手动勾选加白并解封；脚本/定时运行推荐使用下方配套 <strong>本地自动敲门助手</strong>（支持 Win / Linux / Termux，本地加密保存密钥）。
+          路径或 2FA 错误均静默拦截（黑名单 IP 错 2 次锁定 30 分钟，全站防爆破自动熔断）。
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:end">
           <div class="form-row" style="margin:0">
@@ -369,18 +370,35 @@ async function renderGlobalWhitelistPage(container) {
             <input id="knockTTLCustom" class="input mono" type="number" min="0" max="8760" value="${Number(kcfg.ttl_hours) || 24}">
           </div>
           <div class="form-row" style="margin:0">
-            <label>滚动保留最近动态 IP 数量（1～10）</label>
-            <input id="knockMaxKeep" class="input mono" type="number" min="1" max="10" value="${Number(kcfg.max_keep_ips) || 1}">
+            <label>滚动保留动态 IP 上限（1～100，默认 10）</label>
+            <input id="knockMaxKeep" class="input mono" type="number" min="1" max="100" value="${Number(kcfg.max_keep_ips) || 10}">
           </div>
         </div>
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border)">
-          <div style="font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis">
-            <span class="muted">敲门地址格式：</span>
-            <code id="knockPreviewUrl" class="mono" style="color:var(--ui-accent)">${esc(baseOrigin)}/api/${esc(kcfg.path_slug || 'knock')}/&lt;6位2FA&gt;</code>
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;user-select:none">
+          <input type="checkbox" id="knockAllowBanned" ${kcfg.allow_banned ? 'checked' : ''}>
+          <span>🔓 允许已被黑名单误封的 IP 凭有效 2FA 敲门自救并自动解封（输错 2 次锁定该 IP 30 分钟，防止误封死锁）</span>
+        </label>
+        <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border)">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+            <div style="font-size:12px;min-width:0;word-break:break-all">
+              <span class="muted">完整敲门链接：</span>
+              <code id="knockPreviewUrl" class="mono" style="color:var(--ui-accent)">${esc(baseOrigin)}/api/${esc(kcfg.path_slug || 'knock')}/&lt;6位2FA&gt;</code>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btnCopyKnockPrefix" class="btn sm">复制前缀</button>
+              <button type="button" id="btnCopyKnockFull" class="btn sm">复制完整链接</button>
+              <button type="button" id="btnSaveKnockCfg" class="btn sm primary">💾 保存敲门设置</button>
+            </div>
           </div>
-          <div class="btn-row">
-            <button type="button" id="btnCopyKnockPrefix" class="btn sm">复制前缀</button>
-            <button type="button" id="btnSaveKnockCfg" class="btn sm primary">💾 保存敲门设置</button>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid var(--ui-border)">
+            <div style="font-size:12px;min-width:0;word-break:break-all">
+              <span class="muted">配套本地定时助手（脚本 + 说明）：</span>
+              <a href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="mono" style="color:var(--ui-info, #38bdf8);text-decoration:underline">https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper</a>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btnCopyKnockHelperRepo" class="btn sm">复制仓库链接</button>
+              <a href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="btn sm">打开 GitHub ↗</a>
+            </div>
           </div>
         </div>
       </div>
@@ -462,24 +480,51 @@ async function renderGlobalWhitelistPage(container) {
       const pfx = `${baseOrigin}/api/${s}/`;
       try {
         await navigator.clipboard.writeText(pfx);
-        toast(`已复制敲门前缀：${pfx}（后面直接拼 6 位 2FA 码即可）`, 'ok');
+        toast(`已复制敲门前缀：${pfx}`, 'ok');
       } catch {
         toast(`请手动复制：${pfx}`, 'info');
       }
     };
   }
+  const copyFullBtn = document.getElementById('btnCopyKnockFull');
+  if (copyFullBtn) {
+    copyFullBtn.onclick = async () => {
+      const s = (slugInput ? slugInput.value.trim() : '') || 'knock';
+      const full = `${baseOrigin}/api/${s}/<6位2FA>`;
+      try {
+        await navigator.clipboard.writeText(full);
+        toast(`已复制完整敲门链接模板：${full}`, 'ok');
+      } catch {
+        toast(`请手动复制：${full}`, 'info');
+      }
+    };
+  }
+  const copyHelperRepoBtn = document.getElementById('btnCopyKnockHelperRepo');
+  if (copyHelperRepoBtn) {
+    copyHelperRepoBtn.onclick = async () => {
+      const repoUrl = 'https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper';
+      try {
+        await navigator.clipboard.writeText(repoUrl);
+        toast('已复制配套本地助手 GitHub 文件夹链接', 'ok');
+      } catch {
+        toast(repoUrl, 'info');
+      }
+    };
+  }
   const knockEnabledEl = document.getElementById('knockEnabled');
+  const knockAllowBannedEl = document.getElementById('knockAllowBanned');
   const persistKnockCfg = async (fromToggle = false) => {
     const enabled = !!knockEnabledEl?.checked;
     const path_slug = (slugInput ? slugInput.value.trim() : '') || 'knock';
     const ttl_hours = ttlPreset && ttlPreset.value === 'custom'
       ? Math.max(0, Number(ttlCustom?.value || 0))
       : Number(ttlPreset?.value ?? 24);
-    const max_keep_ips = Math.max(1, Math.min(10, Number(document.getElementById('knockMaxKeep')?.value || 1)));
+    const max_keep_ips = Math.max(1, Math.min(100, Number(document.getElementById('knockMaxKeep')?.value || 10)));
+    const allow_banned = knockAllowBannedEl ? !!knockAllowBannedEl.checked : true;
     try {
       await api('/api/firewall/knock-config', {
         method: 'POST',
-        json: { enabled, path_slug, ttl_hours, max_keep_ips },
+        json: { enabled, path_slug, ttl_hours, max_keep_ips, allow_banned },
       });
       if (fromToggle) {
         toast(enabled ? '2FA 隐身敲门已启用并保存' : '2FA 隐身敲门已关闭', enabled ? 'ok' : 'info');

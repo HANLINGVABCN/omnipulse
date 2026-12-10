@@ -617,7 +617,8 @@ func (s *Store) AddFirewallWhitelistEx(scope, cidr, remark string, isProtected b
 			remark=excluded.remark,
 			is_protected=excluded.is_protected,
 			entry_type=excluded.entry_type,
-			expires_at=excluded.expires_at`,
+			expires_at=excluded.expires_at,
+			created_at=CURRENT_TIMESTAMP`,
 		scope, cidr, remark, p, entryType, expiresAt)
 	return err
 }
@@ -686,7 +687,7 @@ func (s *Store) PruneKnockWhitelist(keepMax int) ([]string, error) {
 	if keepMax < 1 {
 		keepMax = 1
 	}
-	rows, err := s.db.Query(`SELECT id, cidr FROM firewall_whitelist WHERE entry_type='knock' ORDER BY id DESC`)
+	rows, err := s.db.Query(`SELECT id, cidr FROM firewall_whitelist WHERE entry_type='knock' ORDER BY created_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1475,6 +1476,136 @@ func (s *Store) DeleteFirewallBlacklistCoveredBy(parentCIDR string) ([]string, e
 		_, _ = s.db.Exec(`DELETE FROM firewall_blacklist WHERE cidr=?`, c)
 	}
 	return toDelete, nil
+}
+
+// LookupFirewallBlacklistForIP checks whether a concrete IP matches an active firewall_blacklist
+// entry (either exact IP or a covering CIDR prefix).
+func (s *Store) LookupFirewallBlacklistForIP(ip string) (*FirewallBlacklistRecord, bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return nil, false
+	}
+	addr = addr.Unmap()
+	norm := addr.String()
+	now := time.Now().UTC()
+
+	// 1. Fast indexed exact lookup (plain IP and /32 or /128 forms)
+	hostBits := 32
+	if addr.Is6() {
+		hostBits = 128
+	}
+	candidates := []string{norm, fmt.Sprintf("%s/%d", norm, hostBits)}
+	for _, cand := range candidates {
+		var r FirewallBlacklistRecord
+		var nodesJSON string
+		err := s.db.QueryRow(`
+			SELECT id, cidr, reason, source_nodes_json, hit_count, version, expires_at, created_at
+			FROM firewall_blacklist
+			WHERE cidr=? AND (expires_at IS NULL OR expires_at > ?)
+			LIMIT 1`, cand, now).Scan(&r.ID, &r.CIDR, &r.Reason, &nodesJSON, &r.HitCount, &r.Version, &r.ExpiresAt, &r.CreatedAt)
+		if err == nil {
+			_ = json.Unmarshal([]byte(nodesJSON), &r.SourceNodes)
+			return &r, true
+		}
+	}
+
+	// 2. Scan only CIDR prefix rows for containment
+	rows, err := s.db.Query(`
+		SELECT id, cidr, reason, source_nodes_json, hit_count, version, expires_at, created_at
+		FROM firewall_blacklist
+		WHERE cidr LIKE '%/%' AND (expires_at IS NULL OR expires_at > ?)`, now)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var r FirewallBlacklistRecord
+		var nodesJSON string
+		if rows.Scan(&r.ID, &r.CIDR, &r.Reason, &nodesJSON, &r.HitCount, &r.Version, &r.ExpiresAt, &r.CreatedAt) != nil {
+			continue
+		}
+		if pref, pErr := netip.ParsePrefix(strings.TrimSpace(r.CIDR)); pErr == nil && pref.Contains(addr) {
+			_ = json.Unmarshal([]byte(nodesJSON), &r.SourceNodes)
+			return &r, true
+		}
+	}
+	return nil, false
+}
+
+// RemoveFirewallBlacklistMatching deletes any firewall_blacklist entry matching targetCIDR:
+// - for a concrete IP, deletes exact IP (and /32 or /128) entries;
+// - for a CIDR prefix, deletes exact prefix and all narrower CIDRs/IPs covered by it.
+func (s *Store) RemoveFirewallBlacklistMatching(targetCIDR string) ([]string, int64, error) {
+	raw := strings.TrimSpace(targetCIDR)
+	if raw == "" {
+		return nil, 0, nil
+	}
+	var toDelete []string
+	seen := make(map[string]bool)
+	addDel := func(c string) {
+		if c != "" && !seen[c] {
+			seen[c] = true
+			toDelete = append(toDelete, c)
+		}
+	}
+
+	if strings.Contains(raw, "/") {
+		parent, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return nil, 0, err
+		}
+		parent = parent.Masked()
+		parentStr := parent.String()
+		var exists string
+		if s.db.QueryRow(`SELECT cidr FROM firewall_blacklist WHERE cidr=? LIMIT 1`, parentStr).Scan(&exists) == nil {
+			addDel(exists)
+		}
+		rows, err := s.db.Query(`SELECT cidr FROM firewall_blacklist`)
+		if err != nil {
+			return nil, 0, err
+		}
+		for rows.Next() {
+			var c string
+			if rows.Scan(&c) != nil {
+				continue
+			}
+			if strings.Contains(c, "/") {
+				if p, pErr := netip.ParsePrefix(c); pErr == nil && p.Bits() >= parent.Bits() && parent.Overlaps(p) {
+					addDel(c)
+				}
+			} else if a, aErr := netip.ParseAddr(c); aErr == nil && parent.Contains(a.Unmap()) {
+				addDel(c)
+			}
+		}
+		_ = rows.Close()
+	} else {
+		addr, err := netip.ParseAddr(raw)
+		if err != nil {
+			return nil, 0, err
+		}
+		addr = addr.Unmap()
+		norm := addr.String()
+		hostBits := 32
+		if addr.Is6() {
+			hostBits = 128
+		}
+		for _, cand := range []string{norm, fmt.Sprintf("%s/%d", norm, hostBits)} {
+			var exists string
+			if s.db.QueryRow(`SELECT cidr FROM firewall_blacklist WHERE cidr=? LIMIT 1`, cand).Scan(&exists) == nil {
+				addDel(exists)
+			}
+		}
+	}
+
+	if len(toDelete) == 0 {
+		return nil, 0, nil
+	}
+	var maxVer sql.NullInt64
+	_ = s.db.QueryRow(`SELECT MAX(version) FROM firewall_blacklist`).Scan(&maxVer)
+	for _, c := range toDelete {
+		_, _ = s.db.Exec(`DELETE FROM firewall_blacklist WHERE cidr=?`, c)
+	}
+	return toDelete, maxVer.Int64 + 1, nil
 }
 
 func (s *Store) CountFirewallBlacklist(activeOnly bool) (int, int64, error) {

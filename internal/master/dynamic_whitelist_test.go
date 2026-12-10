@@ -114,12 +114,13 @@ func TestStealth2FAKnockZeroOracleAndTTL(t *testing.T) {
 		t.Fatalf("UpdatePolicy: %v", err)
 	}
 
-	// Configure stealth knock via API: custom slug "mygate", 1h TTL, keep max 1 IP
+	// Configure stealth knock via API: custom slug "mygate", 1h TTL, keep max 1 IP, allow_banned=false first
 	cfgBody, _ := json.Marshal(map[string]any{
 		"enabled":      true,
 		"path_slug":    "mygate",
 		"ttl_hours":    1,
 		"max_keep_ips": 1,
+		"allow_banned": false,
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/firewall/knock-config", bytes.NewReader(cfgBody))
 	req.Header.Set("Authorization", "Bearer "+tok)
@@ -173,14 +174,14 @@ func TestStealth2FAKnockZeroOracleAndTTL(t *testing.T) {
 		}
 	}
 
-	// 4. Banned IP with VALID code MUST be rejected (blacklist takes priority)
+	// 4. When allow_banned=false, Banned IP with VALID code MUST be rejected
 	srv.guard.SyncBanFromFirewall("203.0.113.99", "manual ban", 60, false)
 	banReq := httptest.NewRequest(http.MethodGet, "/api/mygate/"+curCode, nil)
 	banReq.RemoteAddr = "203.0.113.99:4000"
 	banRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(banRec, banReq)
 	if banRec.Code == http.StatusOK || srv.guard.IsWhitelisted("203.0.113.99") {
-		t.Fatalf("banned IP must never be allowed to knock")
+		t.Fatalf("banned IP must be rejected when allow_banned=false")
 	}
 
 	// 4b. Link-preview bot (e.g. TelegramBot) with VALID code MUST be ignored without consuming the one-time code
@@ -269,5 +270,233 @@ func TestStealth2FAKnockZeroOracleAndTTL(t *testing.T) {
 	}
 	if !foundStatic {
 		t.Fatalf("static whitelist entry 198.51.100.10 disappeared after knock")
+	}
+}
+
+func TestStealthKnockWorkbenchBannedRescueAndDualStackBatch(t *testing.T) {
+	secret, err := security.GenerateTOTPSecret()
+	if err != nil {
+		t.Fatalf("GenerateTOTPSecret: %v", err)
+	}
+	srv, tok := newDynamicWhitelistTestServer(t, secret)
+
+	// Verify defaults: max_keep_ips=10, allow_banned=true
+	getCfgReq := httptest.NewRequest(http.MethodGet, "/api/firewall/knock-config", nil)
+	getCfgReq.Header.Set("Authorization", "Bearer "+tok)
+	getCfgReq.RemoteAddr = "127.0.0.1:4000"
+	getCfgRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(getCfgRec, getCfgReq)
+	if getCfgRec.Code != http.StatusOK {
+		t.Fatalf("get knock-config failed: %d %s", getCfgRec.Code, getCfgRec.Body.String())
+	}
+	var cfgResp struct {
+		Config StealthKnockConfig `json:"config"`
+	}
+	_ = json.Unmarshal(getCfgRec.Body.Bytes(), &cfgResp)
+	if cfgResp.Config.MaxKeepIPs != 10 || !cfgResp.Config.AllowBanned {
+		t.Fatalf("expected defaults max_keep_ips=10 allow_banned=true, got %+v", cfgResp.Config)
+	}
+
+	// Reject out-of-range max_keep_ips (>100)
+	badMaxBody, _ := json.Marshal(map[string]any{"max_keep_ips": 101})
+	badMaxReq := httptest.NewRequest(http.MethodPost, "/api/firewall/knock-config", bytes.NewReader(badMaxBody))
+	badMaxReq.Header.Set("Authorization", "Bearer "+tok)
+	badMaxReq.RemoteAddr = "127.0.0.1:4000"
+	badMaxRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badMaxRec, badMaxReq)
+	if badMaxRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for max_keep_ips=101, got %d", badMaxRec.Code)
+	}
+
+	// Enable strict whitelist + stealth knock with custom max_keep_ips=15 and allow_banned=true
+	_ = srv.store.AddFirewallWhitelist("global", "10.9.0.1", "static admin", true)
+	srv.guard.SyncWhitelistFromFirewall("add", "10.9.0.1", "static admin")
+	pol := srv.guard.Policy()
+	pol.StrictWhitelist = true
+	if _, err := srv.guard.UpdatePolicy(pol); err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+	saveBody, _ := json.Marshal(map[string]any{
+		"enabled":      true,
+		"path_slug":    "rescue",
+		"ttl_hours":    24,
+		"max_keep_ips": 15,
+		"allow_banned": true,
+	})
+	saveReq := httptest.NewRequest(http.MethodPost, "/api/firewall/knock-config", bytes.NewReader(saveBody))
+	saveReq.Header.Set("Authorization", "Bearer "+tok)
+	saveReq.RemoteAddr = "10.9.0.1:5000"
+	saveRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(saveRec, saveReq)
+	if saveRec.Code != http.StatusOK {
+		t.Fatalf("save knock-config failed: %d %s", saveRec.Code, saveRec.Body.String())
+	}
+
+	// Put both a home IPv4 and two home IPv6 addresses into global firewall blacklist + AccessGuard ban
+	_, _ = srv.store.UpsertFirewallBlacklist("203.0.113.43", "port_scan", "edge-node", nil)
+	_, _ = srv.store.UpsertFirewallBlacklist("2001:db8:2d60:7a6::1", "port_scan", "edge-node", nil)
+	_, _ = srv.store.UpsertFirewallBlacklist("2001:db8:2d60:7a6::2", "port_scan", "edge-node", nil)
+	srv.guard.SyncBanFromFirewall("203.0.113.43", "port_scan", 0, true)
+	srv.guard.SyncBanFromFirewall("2001:db8:2d60:7a6::1", "port_scan", 0, true)
+	srv.guard.SyncBanFromFirewall("2001:db8:2d60:7a6::2", "port_scan", 0, true)
+
+	now := time.Now().UTC()
+	curCode, _ := security.ComputeTOTPAt(secret, now)
+	wrongCode := "000000"
+	if curCode == wrongCode {
+		wrongCode = "999999"
+	}
+
+	// 1. Banned attacker failing 2 times gets locked for 30m — even a valid 3rd code MUST be silently rejected
+	_, _ = srv.store.UpsertFirewallBlacklist("198.51.100.77", "scanner", "edge-node", nil)
+	srv.guard.SyncBanFromFirewall("198.51.100.77", "scanner", 0, true)
+	for i := 0; i < 2; i++ {
+		badReq := httptest.NewRequest(http.MethodGet, "/api/rescue/"+wrongCode, nil)
+		badReq.RemoteAddr = "198.51.100.77:4000"
+		badRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(badRec, badReq)
+		if badRec.Code == http.StatusOK {
+			t.Fatalf("wrong code from banned IP must not succeed")
+		}
+	}
+	lockedReq := httptest.NewRequest(http.MethodGet, "/api/rescue/"+curCode, nil)
+	lockedReq.RemoteAddr = "198.51.100.77:4000"
+	lockedRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(lockedRec, lockedReq)
+	if lockedRec.Code == http.StatusOK || srv.guard.IsWhitelisted("198.51.100.77") {
+		t.Fatalf("banned IP in strict 30m cooldown must not be allowed to knock even with valid TOTP")
+	}
+
+	// 2. Legitimate banned user opens knock URL in browser (Accept: text/html) -> gets workbench HTML with relaxed CSP + session token
+	wbReq := httptest.NewRequest(http.MethodGet, "/api/rescue/"+curCode, nil)
+	wbReq.RemoteAddr = "[2001:db8:2d60:7a6::1]:54321"
+	wbReq.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	wbRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wbRec, wbReq)
+	if wbRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 workbench HTML for banned user with valid 2FA, got %d %s", wbRec.Code, wbRec.Body.String())
+	}
+	if !strings.Contains(wbRec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("expected text/html content-type, got %q", wbRec.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(wbRec.Header().Get("Content-Security-Policy"), "api4.ipify.org") {
+		t.Fatalf("expected workbench CSP allowing probe endpoints, got %q", wbRec.Header().Get("Content-Security-Policy"))
+	}
+	bodyStr := wbRec.Body.String()
+	const marker = "const BOOT = "
+	idx := strings.Index(bodyStr, marker)
+	if idx < 0 {
+		t.Fatalf("workbench HTML missing BOOT payload")
+	}
+	rest := bodyStr[idx+len(marker):]
+	endIdx := strings.Index(rest, ";\n")
+	if endIdx < 0 {
+		t.Fatalf("workbench HTML malformed BOOT JSON")
+	}
+	var boot knockWorkbenchBootstrap
+	if err := json.Unmarshal([]byte(rest[:endIdx]), &boot); err != nil {
+		t.Fatalf("parse BOOT JSON: %v", err)
+	}
+	if boot.Token == "" || !boot.WasBanned || boot.ServerIP != "2001:db8:2d60:7a6::1" {
+		t.Fatalf("unexpected BOOT state: %+v", boot)
+	}
+
+	// 3. Invalid session token MUST be rejected silently (zero-oracle)
+	badSessReq := httptest.NewRequest(http.MethodPost, "/api/rescue/_session/inspect", strings.NewReader(`{"ips":["203.0.113.43"]}`))
+	badSessReq.RemoteAddr = "[2001:db8:2d60:7a6::1]:54322"
+	badSessReq.Header.Set("X-Knock-Token", "invalid-token-0000000000000000000000000000")
+	badSessRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badSessRec, badSessReq)
+	if badSessRec.Code == http.StatusOK {
+		t.Fatalf("invalid session token must be rejected")
+	}
+
+	// 4. Inspect discovered IPs via session token -> detects banned status and suggests /64 & /56 for IPv6
+	insReq := httptest.NewRequest(http.MethodPost, "/api/rescue/_session/inspect", strings.NewReader(`{"ips":["203.0.113.43","2001:db8:2d60:7a6::1","198.51.100.88"]}`))
+	insReq.RemoteAddr = "[2001:db8:2d60:7a6::1]:54323"
+	insReq.Header.Set("X-Knock-Token", boot.Token)
+	insRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(insRec, insReq)
+	if insRec.Code != http.StatusOK {
+		t.Fatalf("inspect failed: %d %s", insRec.Code, insRec.Body.String())
+	}
+	var insResp struct {
+		OK    bool                   `json:"ok"`
+		Items []knockIPInspectResult `json:"items"`
+	}
+	_ = json.Unmarshal(insRec.Body.Bytes(), &insResp)
+	if !insResp.OK || len(insResp.Items) != 3 {
+		t.Fatalf("unexpected inspect response: %+v", insResp)
+	}
+	if !insResp.Items[1].Banned || len(insResp.Items[1].SuggestedCIDRs) != 3 || insResp.Items[1].SuggestedCIDRs[2] != "2001:db8:2d60:700::/56" {
+		t.Fatalf("expected IPv6 banned with /56 suggestion, got %+v", insResp.Items[1])
+	}
+
+	// 5. Apply batch via workbench: IPv4 + IPv6 /56 prefix + proxy IP + overly broad 0.0.0.0/0 (rejected)
+	applyBody := `{"mode":"knock","unban":true,"items":[{"cidr":"203.0.113.43","remark":"国内直连IPv4"},{"cidr":"2001:db8:2d60:700::/56","remark":"国内IPv6/56"},{"cidr":"198.51.100.88","remark":"代理出口IP"},{"cidr":"0.0.0.0/0","remark":"too broad"}]}`
+	appReq := httptest.NewRequest(http.MethodPost, "/api/rescue/_session/apply", strings.NewReader(applyBody))
+	appReq.RemoteAddr = "[2001:db8:2d60:7a6::1]:54324"
+	appReq.Header.Set("X-Knock-Token", boot.Token)
+	appRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(appRec, appReq)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("apply failed: %d %s", appRec.Code, appRec.Body.String())
+	}
+	var appSummary knockApplySummary
+	_ = json.Unmarshal(appRec.Body.Bytes(), &appSummary)
+	if !appSummary.OK || appSummary.AddedCount != 3 {
+		t.Fatalf("expected 3 added items (and 0.0.0.0/0 rejected), got %+v", appSummary)
+	}
+	// Verify CIDR dynamic whitelist works in AccessGuard for ANY IP inside 2001:db8:2d60:700::/56!
+	if !srv.guard.IsWhitelisted("203.0.113.43") || !srv.guard.IsWhitelisted("2001:db8:2d60:7a6::1") || !srv.guard.IsWhitelisted("2001:db8:2d60:799::abcd") || !srv.guard.IsWhitelisted("198.51.100.88") {
+		t.Fatalf("expected all submitted IPv4, IPv6 /56 members, and proxy IP to be whitelisted immediately")
+	}
+	// Verify all covered blacklist entries (including ::1 and ::2 under /56, plus 203.0.113.43) were auto-unbanned
+	if _, stillBanned := srv.store.LookupFirewallBlacklistForIP("2001:db8:2d60:7a6::1"); stillBanned {
+		t.Fatalf("expected 2001:db8:2d60:7a6::1 to be auto-removed from firewall_blacklist")
+	}
+	if _, stillBanned := srv.store.LookupFirewallBlacklistForIP("2001:db8:2d60:7a6::2"); stillBanned {
+		t.Fatalf("expected 2001:db8:2d60:7a6::2 covered by /56 to be auto-removed from firewall_blacklist")
+	}
+	if _, stillBanned := srv.store.LookupFirewallBlacklistForIP("203.0.113.43"); stillBanned {
+		t.Fatalf("expected 203.0.113.43 to be auto-removed from firewall_blacklist")
+	}
+
+	// 6. Revoke session -> token immediately stops working
+	revReq := httptest.NewRequest(http.MethodPost, "/api/rescue/_session/revoke", strings.NewReader(`{}`))
+	revReq.RemoteAddr = "[2001:db8:2d60:7a6::1]:54325"
+	revReq.Header.Set("X-Knock-Token", boot.Token)
+	revRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(revRec, revReq)
+	if revRec.Code != http.StatusOK {
+		t.Fatalf("revoke failed: %d", revRec.Code)
+	}
+	afterRevReq := httptest.NewRequest(http.MethodPost, "/api/rescue/_session/inspect", strings.NewReader(`{"ips":["203.0.113.43"]}`))
+	afterRevReq.RemoteAddr = "203.0.113.200:4000"
+	afterRevReq.Header.Set("X-Knock-Token", boot.Token)
+	afterRevRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(afterRevRec, afterRevReq)
+	if afterRevRec.Code == http.StatusOK {
+		t.Fatalf("revoked session token must not be accepted")
+	}
+
+	// 7. Automated script batch mode: single GET with ?auto=1&ips=... adds IPv4 + IPv6 /64 using 1 TOTP code
+	srv.knockMu.Lock()
+	srv.knockUsedCodes = make(map[string]time.Time)
+	srv.knockMu.Unlock()
+	_, _ = srv.store.UpsertFirewallBlacklist("2001:db8:2d81:91f1:4cb6:cd81:1a8a:4066", "port_scan", "edge-node", nil)
+	scriptReq := httptest.NewRequest(http.MethodGet, "/api/rescue/"+curCode+"?auto=1&ips=203.0.113.66,2001:db8:2d81:91f1::/64", nil)
+	scriptReq.RemoteAddr = "203.0.113.66:4000"
+	scriptReq.Header.Set("Accept", "*/*")
+	scriptRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(scriptRec, scriptReq)
+	if scriptRec.Code != http.StatusOK || !strings.Contains(scriptRec.Body.String(), "OK") || !strings.Contains(scriptRec.Body.String(), "UNBANNED") {
+		t.Fatalf("script batch knock failed: %d %s", scriptRec.Code, scriptRec.Body.String())
+	}
+	if !srv.guard.IsWhitelisted("203.0.113.66") || !srv.guard.IsWhitelisted("2001:db8:2d81:91f1:4cb6:cd81:1a8a:4066") {
+		t.Fatalf("expected script batch IPv4 and IPv6 /64 to be whitelisted")
+	}
+	if _, stillBanned := srv.store.LookupFirewallBlacklistForIP("2001:db8:2d81:91f1:4cb6:cd81:1a8a:4066"); stillBanned {
+		t.Fatalf("expected script batch knock to auto-unban covered IPv6 blacklist entry")
 	}
 }
