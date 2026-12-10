@@ -159,6 +159,9 @@ CREATE TABLE IF NOT EXISTS kv_settings (
 	_, _ = s.db.Exec(`ALTER TABLE firewall_whitelist ADD COLUMN resolved_at DATETIME`)
 	_, _ = s.db.Exec(`ALTER TABLE firewall_whitelist ADD COLUMN last_error TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.Exec(`ALTER TABLE firewall_whitelist ADD COLUMN expires_at DATETIME`)
+	if err := s.initCustomProxySchema(); err != nil {
+		return err
+	}
 	return s.initSecuritySchema()
 }
 
@@ -1428,14 +1431,30 @@ func (s *Store) GetFirewallWhitelistByID(id int64) (FirewallWhitelistRecord, err
 }
 
 func (s *Store) UpdateFirewallWhitelistExpiry(id int64, expiresAt *time.Time) (FirewallWhitelistRecord, bool, error) {
+	return s.UpdateFirewallWhitelistMeta(id, true, expiresAt, nil)
+}
+
+func (s *Store) UpdateFirewallWhitelistMeta(id int64, updateExpiry bool, expiresAt *time.Time, remark *string) (FirewallWhitelistRecord, bool, error) {
 	if id <= 0 {
 		return FirewallWhitelistRecord{}, false, fmt.Errorf("invalid id")
 	}
+	if !updateExpiry && remark == nil {
+		return FirewallWhitelistRecord{}, false, fmt.Errorf("nothing to update")
+	}
+	var res sql.Result
+	var err error
 	var expVal any
 	if expiresAt != nil {
 		expVal = expiresAt.UTC()
 	}
-	res, err := s.db.Exec(`UPDATE firewall_whitelist SET expires_at=? WHERE id=?`, expVal, id)
+	switch {
+	case updateExpiry && remark != nil:
+		res, err = s.db.Exec(`UPDATE firewall_whitelist SET expires_at=?, remark=? WHERE id=?`, expVal, strings.TrimSpace(*remark), id)
+	case updateExpiry:
+		res, err = s.db.Exec(`UPDATE firewall_whitelist SET expires_at=? WHERE id=?`, expVal, id)
+	default:
+		res, err = s.db.Exec(`UPDATE firewall_whitelist SET remark=? WHERE id=?`, strings.TrimSpace(*remark), id)
+	}
 	if err != nil {
 		return FirewallWhitelistRecord{}, false, err
 	}

@@ -762,6 +762,79 @@ function secWlOriginBadge(w) {
   return '<span class="badge ok">🛡️ 静态白名单</span>';
 }
 
+function secWlRemarkDisplayHTML(remark) {
+  const txt = String(remark || '').trim();
+  return txt
+    ? `<span>${esc(txt)}</span><span class="wl-remark-pen" aria-hidden="true">✎</span>`
+    : `<span class="wl-remark-empty">点击添加备注</span>`;
+}
+
+function bindSecInlineRemarkEditors(rootEl, records) {
+  if (!rootEl) return;
+  const openEditor = (span) => {
+    if (!span || span.dataset.editing === '1') return;
+    const id = span.dataset.wlRemarkId;
+    const rec = records.find(x => x._src === 'fw' && String(x.id) === String(id));
+    if (!rec) return;
+    span.dataset.editing = '1';
+    const orig = String(rec.remark || '').trim();
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'input wl-remark-inline-input';
+    inp.maxLength = 120;
+    inp.value = orig;
+    inp.placeholder = '输入备注，回车保存';
+    span.innerHTML = '';
+    span.classList.remove('wl-remark-editable');
+    span.appendChild(inp);
+    inp.focus();
+    try { inp.setSelectionRange(inp.value.length, inp.value.length); } catch {}
+
+    let finished = false;
+    const restore = (val) => {
+      span.dataset.editing = '0';
+      span.classList.add('wl-remark-editable');
+      span.innerHTML = secWlRemarkDisplayHTML(val);
+    };
+    const commit = async () => {
+      if (finished) return;
+      finished = true;
+      const next = inp.value.trim();
+      if (next === orig) {
+        restore(orig);
+        return;
+      }
+      inp.disabled = true;
+      try {
+        await api('/api/firewall/whitelist', { method: 'PUT', json: { id: rec.id, remark: next } });
+        rec.remark = next;
+        restore(next);
+        toast('已更新备注', 'ok');
+      } catch (err) {
+        restore(orig);
+        toast(err.message || '备注保存失败', 'err');
+      }
+    };
+    const cancel = () => {
+      if (finished) return;
+      finished = true;
+      restore(orig);
+    };
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    });
+    inp.addEventListener('blur', () => commit());
+  };
+
+  rootEl.querySelectorAll('.wl-remark-editable').forEach(span => {
+    span.onclick = (e) => { e.stopPropagation(); openEditor(span); };
+    span.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openEditor(span); }
+    };
+  });
+}
+
 function openSecEditWhitelistExpiryModal(rec, onDone) {
   const curHours = (() => {
     if (!rec.expires_at) return 0;
@@ -769,20 +842,26 @@ function openSecEditWhitelistExpiryModal(rec, onDone) {
     if (!Number.isFinite(diffMs) || diffMs <= 0) return 1;
     return Math.max(1, Math.ceil(diffMs / 3600000));
   })();
+  let ttlTouched = false;
+  const origRemText = rec.expires_at ? fmtWlRemainingText(rec.expires_at) : '♾️ 永久有效';
   const card = showModal(`
-    <h3>⏱️ 修改白名单剩余时长</h3>
+    <h3>✏️ 编辑白名单</h3>
     <div style="padding:9px 11px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border);margin-bottom:12px;display:flex;flex-direction:column;gap:5px">
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
         <span class="mono" style="font-weight:700;font-size:13.5px;word-break:break-all">${esc(rec.cidr)}</span>
         <span>${secWlOriginBadge(rec)}</span>
       </div>
       <div class="muted" style="font-size:11.5px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
-        <span>当前：${rec.expires_at ? esc(fmtWlRemainingText(rec.expires_at)) : '♾️ 永久有效'}</span>
-        <span>原标识与备注保持不变</span>
+        <span>当前：${esc(origRemText)}</span>
+        <span>仅改备注与剩余时长 · 原标识不变</span>
       </div>
     </div>
     <div class="form-row">
-      <label>快捷设置新的剩余时长（从现在开始计时）</label>
+      <label>备注说明</label>
+      <input id="swlEditRemark" class="input" maxlength="120" value="${esc(rec.remark || '')}" placeholder="如：家里宽带 / 办公室 / 手机5G">
+    </div>
+    <div class="form-row">
+      <label>快捷修改剩余时长（不点则保留原到期时间）</label>
       <div class="btn-row" style="flex-wrap:wrap;gap:6px">
         <button type="button" class="btn sm" data-swl-hrs="1">1 小时</button>
         <button type="button" class="btn sm" data-swl-hrs="6">6 小时</button>
@@ -801,32 +880,47 @@ function openSecEditWhitelistExpiryModal(rec, onDone) {
     </div>
     <div class="btn-row" style="justify-content:flex-end;margin-top:12px">
       <button type="button" class="btn" id="swlEditCancel">取消</button>
-      <button type="button" class="btn primary" id="swlEditSave">💾 保存时长</button>
+      <button type="button" class="btn primary" id="swlEditSave">💾 保存修改</button>
     </div>
   `);
+  const remarkInp = card.querySelector('#swlEditRemark');
   const inp = card.querySelector('#swlEditHrs');
   const prev = card.querySelector('#swlEditPreview');
   const syncPrev = () => {
     const h = Math.max(0, Math.min(8760, Math.floor(Number(inp.value) || 0)));
-    card.querySelectorAll('[data-swl-hrs]').forEach(b => b.classList.toggle('primary', Number(b.dataset.swlHrs) === h));
-    if (h === 0) {
+    card.querySelectorAll('[data-swl-hrs]').forEach(b => b.classList.toggle('primary', ttlTouched && Number(b.dataset.swlHrs) === h));
+    if (!ttlTouched) {
+      prev.className = 'badge';
+      prev.textContent = `保持原到期（${origRemText}）`;
+    } else if (h === 0) {
       prev.className = 'badge ok';
-      prev.textContent = '♾️ 永久有效';
+      prev.textContent = '♾️ 改为永久有效';
     } else {
       prev.className = 'badge warn';
       prev.textContent = `将于 ${fmtTime(new Date(Date.now() + h * 3600000).toISOString())} 到期`;
     }
   };
   syncPrev();
-  inp.oninput = syncPrev;
-  card.querySelectorAll('[data-swl-hrs]').forEach(b => { b.onclick = () => { inp.value = b.dataset.swlHrs; syncPrev(); }; });
+  inp.oninput = () => { ttlTouched = true; syncPrev(); };
+  card.querySelectorAll('[data-swl-hrs]').forEach(b => { b.onclick = () => { ttlTouched = true; inp.value = b.dataset.swlHrs; syncPrev(); }; });
   card.querySelector('#swlEditCancel').onclick = closeModal;
   card.querySelector('#swlEditSave').onclick = async () => {
-    const h = Math.max(0, Math.min(8760, Math.floor(Number(inp.value) || 0)));
+    const remark = remarkInp.value.trim();
+    const payload = { id: rec.id, remark };
+    if (ttlTouched) {
+      const h = Math.max(0, Math.min(8760, Math.floor(Number(inp.value) || 0)));
+      payload.permanent = h === 0;
+      payload.ttl_hours = h;
+    }
     try {
-      await api('/api/firewall/whitelist', { method: 'PUT', json: { id: rec.id, permanent: h === 0, ttl_hours: h } });
+      await api('/api/firewall/whitelist', { method: 'PUT', json: payload });
       closeModal();
-      toast(h === 0 ? `已将 ${rec.cidr} 改为永久有效（原标识不变）` : `已更新 ${rec.cidr} 剩余时长为 ${h} 小时（原标识不变）`, 'ok');
+      if (!ttlTouched) {
+        toast(`已更新 ${rec.cidr} 备注（原标识与到期时间不变）`, 'ok');
+      } else {
+        const h = payload.ttl_hours;
+        toast(h === 0 ? `已保存 ${rec.cidr}（永久有效，原标识不变）` : `已保存 ${rec.cidr}（剩余 ${h} 小时，原标识不变）`, 'ok');
+      }
       onDone();
     } catch (e) { toast(e.message, 'err'); }
   };
@@ -859,7 +953,7 @@ function renderWhitelistTab(host, data) {
           ${cntDDNS > 0 ? `<button class="btn sm ${secWlFilter === 'ddns' ? 'primary' : ''}" data-swlf="ddns">DDNS (${cntDDNS})</button>` : ''}
           ${cntCIDR > 0 ? `<button class="btn sm ${secWlFilter === 'cidr' ? 'primary' : ''}" data-swlf="cidr">仅网段 (${cntCIDR})</button>` : ''}
         </div>
-        <span class="muted" style="font-size:11.5px">独立保存不合并 · 编辑仅改剩余时长</span>
+        <span class="muted" style="font-size:11.5px">独立保存不合并 · 支持编辑备注与剩余时长</span>
       </div>
       <div class="table-wrap" id="secWlTableWrap"></div>
     </div>
@@ -898,15 +992,16 @@ function renderWhitelistTab(host, data) {
           <td><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="mono" style="font-weight:600;word-break:break-all">${esc(w.cidr)}</span>${kindTag}</div>${ddnsSub}</td>
           <td>${secWlOriginBadge(w)}</td>
           <td>${w.expires_at ? `<span class="badge warn">⏳ ${esc(fmtWlRemainingText(w.expires_at))}</span>` : '<span class="badge ok">♾️ 永久</span>'}</td>
-          <td class="muted" style="max-width:220px;word-break:break-word">${esc(w.remark || '-')}</td>
+          <td style="max-width:220px;word-break:break-word">${w._src === 'fw' ? `<span class="wl-remark-editable" data-wl-remark-id="${w.id}" role="button" tabindex="0" title="点击直接修改备注">${secWlRemarkDisplayHTML(w.remark)}</span>` : `<span class="muted">${esc(w.remark || '-')}</span>`}</td>
           <td><div class="btn-row" style="gap:5px">
-            ${w._src === 'fw' ? `<button class="btn sm" data-swl-edit="${w.id}">改时长</button>` : ''}
+            ${w._src === 'fw' ? `<button class="btn sm" data-swl-edit="${w.id}">编辑</button>` : ''}
             <button class="btn danger sm" data-wl-del="${w.id}" data-wl-src="${w._src}">移出</button>
           </div></td>
         </tr>`;
       }).join('')}</tbody>
     </table>`;
 
+    bindSecInlineRemarkEditors(wrap, wl);
     wrap.querySelectorAll('[data-swl-edit]').forEach(btn => {
       btn.onclick = () => {
         const rec = wl.find(x => x._src === 'fw' && String(x.id) === String(btn.dataset.swlEdit));

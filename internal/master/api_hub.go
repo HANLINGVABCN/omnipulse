@@ -60,6 +60,7 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/proxy/catalog", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyCatalog)))
 	s.mux.HandleFunc("/api/proxy/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyNodeRoutes)))
 	s.mux.HandleFunc("/api/proxy/subscription/", s.handleProxySubscription)
+	s.registerCustomProxyRoutes()
 
 	// Multi-Node Docker & Compose
 	s.mux.HandleFunc("/api/docker/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleDockerOverview)))
@@ -1364,10 +1365,11 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entry_type": "static", "cidr": norm})
 	case http.MethodPut, http.MethodPatch:
 		var req struct {
-			ID         int64 `json:"id"`
-			Permanent  *bool `json:"permanent"`
-			TTLHours   *int  `json:"ttl_hours"`
-			TTLMinutes *int  `json:"ttl_minutes"`
+			ID         int64   `json:"id"`
+			Permanent  *bool   `json:"permanent"`
+			TTLHours   *int    `json:"ttl_hours"`
+			TTLMinutes *int    `json:"ttl_minutes"`
+			Remark     *string `json:"remark"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -1380,12 +1382,15 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 			http.Error(w, "id required", http.StatusBadRequest)
 			return
 		}
+		updateExpiry := false
 		var expiresAt *time.Time
 		now := time.Now().UTC()
 		switch {
 		case req.Permanent != nil && *req.Permanent:
+			updateExpiry = true
 			expiresAt = nil
 		case req.TTLMinutes != nil:
+			updateExpiry = true
 			if *req.TTLMinutes <= 0 {
 				expiresAt = nil
 			} else {
@@ -1397,6 +1402,7 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 				expiresAt = &t
 			}
 		case req.TTLHours != nil:
+			updateExpiry = true
 			if *req.TTLHours <= 0 {
 				expiresAt = nil
 			} else {
@@ -1407,11 +1413,20 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 				t := now.Add(time.Duration(hrs) * time.Hour)
 				expiresAt = &t
 			}
-		default:
-			http.Error(w, "请指定有效时长或设为永久", http.StatusBadRequest)
+		}
+		var remarkPtr *string
+		if req.Remark != nil {
+			trimmed := strings.TrimSpace(*req.Remark)
+			if len([]rune(trimmed)) > 120 {
+				trimmed = string([]rune(trimmed)[:120])
+			}
+			remarkPtr = &trimmed
+		}
+		if !updateExpiry && remarkPtr == nil {
+			http.Error(w, "请指定要修改的剩余时长或备注", http.StatusBadRequest)
 			return
 		}
-		rec, found, err := s.store.UpdateFirewallWhitelistExpiry(req.ID, expiresAt)
+		rec, found, err := s.store.UpdateFirewallWhitelistMeta(req.ID, updateExpiry, expiresAt, remarkPtr)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1419,6 +1434,9 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 		if !found {
 			http.Error(w, "白名单记录不存在", http.StatusNotFound)
 			return
+		}
+		if remarkPtr != nil && (rec.Scope == "" || rec.Scope == "global") && (rec.EntryType == "" || rec.EntryType == "static") && s.guard != nil {
+			s.guard.SyncWhitelistFromFirewall("add", rec.CIDR, rec.Remark)
 		}
 		s.refreshGuardDynamicWhitelist()
 		if s.hub != nil {

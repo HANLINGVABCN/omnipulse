@@ -636,7 +636,29 @@ func TestKnockSubnetInspectUnmergedAndWhitelistTTLEdit(t *testing.T) {
 		t.Fatalf("expected knock identity preserved and expires_at nil, got %+v", updatedKnock)
 	}
 
-	// 4. Edit static entry remaining TTL -> 48 hours, preserving entry_type="static" & remark
+	// 3b. Edit ONLY remark on a knock entry -> keeps entry_type AND exact expires_at untouched
+	knock20ID := byCIDR["203.0.113.20"]
+	before20, err := srv.store.GetFirewallWhitelistByID(knock20ID)
+	if err != nil || before20.ExpiresAt == nil {
+		t.Fatalf("expected 203.0.113.20 with non-nil expires_at, got %+v err=%v", before20, err)
+	}
+	editRemarkReq := httptest.NewRequest(http.MethodPut, "/api/firewall/whitelist", strings.NewReader(fmt.Sprintf(`{"id":%d,"remark":"书房电脑 5G"}`, knock20ID)))
+	editRemarkReq.Header.Set("Authorization", "Bearer "+tok)
+	editRemarkReq.RemoteAddr = "127.0.0.1:4002"
+	editRemarkRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(editRemarkRec, editRemarkReq)
+	if editRemarkRec.Code != http.StatusOK {
+		t.Fatalf("edit remark only failed: %d %s", editRemarkRec.Code, editRemarkRec.Body.String())
+	}
+	after20, err := srv.store.GetFirewallWhitelistByID(knock20ID)
+	if err != nil {
+		t.Fatalf("GetFirewallWhitelistByID knock20: %v", err)
+	}
+	if after20.EntryType != "knock" || after20.Remark != "书房电脑 5G" || after20.ExpiresAt == nil || !after20.ExpiresAt.Equal(*before20.ExpiresAt) {
+		t.Fatalf("expected remark-only edit to preserve entry_type and expires_at, before=%+v after=%+v", before20, after20)
+	}
+
+	// 4. Edit static entry remaining TTL -> 48 hours AND remark together, preserving entry_type="static"
 	wl2, _ := srv.store.ListFirewallWhitelist("global")
 	var staticID int64
 	for _, w := range wl2 {
@@ -648,7 +670,7 @@ func TestKnockSubnetInspectUnmergedAndWhitelistTTLEdit(t *testing.T) {
 	if staticID == 0 {
 		t.Fatalf("static entry 198.51.100.5 not found")
 	}
-	editStaticReq := httptest.NewRequest(http.MethodPut, "/api/firewall/whitelist", strings.NewReader(fmt.Sprintf(`{"id":%d,"permanent":false,"ttl_hours":48}`, staticID)))
+	editStaticReq := httptest.NewRequest(http.MethodPut, "/api/firewall/whitelist", strings.NewReader(fmt.Sprintf(`{"id":%d,"permanent":false,"ttl_hours":48,"remark":"办公室固定IP"}`, staticID)))
 	editStaticReq.Header.Set("Authorization", "Bearer "+tok)
 	editStaticReq.RemoteAddr = "127.0.0.1:4003"
 	editStaticRec := httptest.NewRecorder()
@@ -660,8 +682,8 @@ func TestKnockSubnetInspectUnmergedAndWhitelistTTLEdit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetFirewallWhitelistByID static: %v", err)
 	}
-	if updatedStatic.EntryType != "static" || updatedStatic.Remark != "静态单IP" || updatedStatic.ExpiresAt == nil {
-		t.Fatalf("expected static identity preserved and expires_at set, got %+v", updatedStatic)
+	if updatedStatic.EntryType != "static" || updatedStatic.Remark != "办公室固定IP" || updatedStatic.ExpiresAt == nil {
+		t.Fatalf("expected static identity preserved, remark updated, and expires_at set, got %+v", updatedStatic)
 	}
 	rem := time.Until(*updatedStatic.ExpiresAt)
 	if rem < 47*time.Hour || rem > 49*time.Hour {
