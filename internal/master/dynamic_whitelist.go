@@ -319,6 +319,11 @@ func (s *Server) PurgeExpiredWhitelistNow() int {
 	if err != nil || len(removed) == 0 {
 		return 0
 	}
+	if s.guard != nil {
+		for _, cidr := range removed {
+			s.guard.SyncWhitelistFromFirewall("remove", cidr, "")
+		}
+	}
 	s.refreshGuardDynamicWhitelist()
 	if s.hub != nil {
 		s.hub.BroadcastMeshWhitelist()
@@ -961,6 +966,16 @@ type knockIPInspectResult struct {
 	SuggestedCIDRs []string `json:"suggested_cidrs"`
 }
 
+type knockSubnetInspectResult struct {
+	CIDR           string `json:"cidr"`
+	Family         string `json:"family"` // "v4" | "v6"
+	Whitelisted    bool   `json:"whitelisted"`
+	WhitelistType  string `json:"whitelist_type,omitempty"`  // "static" | "knock"
+	WhitelistMatch string `json:"whitelist_match,omitempty"` // matched CIDR
+	Banned         bool   `json:"banned"`
+	BanReason      string `json:"ban_reason,omitempty"`
+}
+
 func buildSuggestedCIDRs(addr netip.Addr) []string {
 	addr = addr.Unmap()
 	if addr.Is4() {
@@ -1112,6 +1127,94 @@ func (s *Server) inspectIPsForKnock(rawIPs []string) []knockIPInspectResult {
 	return results
 }
 
+func (s *Server) inspectSubnetsForKnock(rawCIDRs []string) map[string]knockSubnetInspectResult {
+	now := time.Now().UTC()
+	wlRecords, _ := s.store.ListFirewallWhitelist("global")
+
+	out := make(map[string]knockSubnetInspectResult, len(rawCIDRs))
+	for _, raw := range rawCIDRs {
+		if len(out) >= 60 {
+			break
+		}
+		pref, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil || !pref.IsValid() {
+			continue
+		}
+		pref = pref.Masked()
+		addr := pref.Addr().Unmap()
+		pref = netip.PrefixFrom(addr, pref.Bits()).Masked()
+		if addr.IsUnspecified() || addr.IsLoopback() || addr.IsMulticast() || addr.IsLinkLocalUnicast() {
+			continue
+		}
+		norm := pref.String()
+		if _, exists := out[norm]; exists {
+			continue
+		}
+		fam := "v4"
+		if addr.Is6() {
+			fam = "v6"
+		}
+		res := knockSubnetInspectResult{
+			CIDR:   norm,
+			Family: fam,
+		}
+
+		for _, w := range wlRecords {
+			if w.Scope != "" && w.Scope != "global" {
+				continue
+			}
+			if w.ExpiresAt != nil && !now.Before(*w.ExpiresAt) {
+				continue
+			}
+			if !strings.Contains(w.CIDR, "/") {
+				continue
+			}
+			wPref, pErr := netip.ParsePrefix(strings.TrimSpace(w.CIDR))
+			if pErr != nil || !wPref.IsValid() {
+				continue
+			}
+			wPref = wPref.Masked()
+			wAddr := wPref.Addr().Unmap()
+			wPref = netip.PrefixFrom(wAddr, wPref.Bits()).Masked()
+			if wAddr.Is4() != addr.Is4() {
+				continue
+			}
+			if wPref.Bits() <= pref.Bits() && wPref.Contains(addr) {
+				et := w.EntryType
+				if et == "" {
+					et = "static"
+				}
+				res.Whitelisted = true
+				res.WhitelistType = et
+				res.WhitelistMatch = wPref.String()
+				break
+			}
+		}
+
+		if rec, ok := s.store.LookupFirewallBlacklistForIP(addr.String()); ok && rec != nil && strings.Contains(rec.CIDR, "/") {
+			if bPref, bErr := netip.ParsePrefix(strings.TrimSpace(rec.CIDR)); bErr == nil && bPref.IsValid() {
+				bPref = bPref.Masked()
+				bAddr := bPref.Addr().Unmap()
+				bPref = netip.PrefixFrom(bAddr, bPref.Bits()).Masked()
+				if bAddr.Is4() == addr.Is4() && bPref.Bits() <= pref.Bits() && bPref.Contains(addr) {
+					res.Banned = true
+					reason := strings.TrimSpace(rec.Reason)
+					if reason == "" {
+						reason = "防火墙全局黑名单"
+					}
+					if bPref.String() != norm {
+						reason = fmt.Sprintf("%s（命中 %s）", reason, bPref.String())
+					}
+					res.BanReason = reason
+				}
+			}
+		}
+
+		out[norm] = res
+	}
+	return out
+}
+
 func (s *Server) handleKnockSessionAPI(w http.ResponseWriter, r *http.Request, cfg StealthKnockConfig, action string) bool {
 	if r.Method != http.MethodPost {
 		return false
@@ -1128,17 +1231,29 @@ func (s *Server) handleKnockSessionAPI(w http.ResponseWriter, r *http.Request, c
 			return false
 		}
 		var req struct {
-			IPs []string `json:"ips"`
+			IPs   []string `json:"ips"`
+			CIDRs []string `json:"cidrs"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
 			return true
 		}
 		results := s.inspectIPsForKnock(req.IPs)
+		subnetTargets := make([]string, 0, len(results)*2+len(req.CIDRs))
+		for _, it := range results {
+			for _, sc := range it.SuggestedCIDRs {
+				if strings.Contains(sc, "/") {
+					subnetTargets = append(subnetTargets, sc)
+				}
+			}
+		}
+		subnetTargets = append(subnetTargets, req.CIDRs...)
+		subnets := s.inspectSubnetsForKnock(subnetTargets)
 		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":    true,
-			"items": results,
+			"ok":      true,
+			"items":   results,
+			"subnets": subnets,
 		})
 		return true
 

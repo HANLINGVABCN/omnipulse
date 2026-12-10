@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ func TestDDNSWhitelistResolveAndUpdate(t *testing.T) {
 		if lookupErr != nil {
 			return nil, lookupErr
 		}
-		if host != "home.hanling.me" {
+		if host != "home.example.com" {
 			return nil, errors.New("nxdomain")
 		}
 		return currentIPs, nil
@@ -45,7 +46,7 @@ func TestDDNSWhitelistResolveAndUpdate(t *testing.T) {
 	// 1. Add DDNS domain via API -> auto-detected as ddns and immediately resolved
 	body, _ := json.Marshal(map[string]any{
 		"scope":        "global",
-		"cidr":         "HOME.HANLING.ME.",
+		"cidr":         "HOME.EXAMPLE.COM.",
 		"remark":       "家里宽带 DDNS",
 		"is_protected": true,
 	})
@@ -59,7 +60,7 @@ func TestDDNSWhitelistResolveAndUpdate(t *testing.T) {
 	}
 	var addResp map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &addResp)
-	if addResp["entry_type"] != "ddns" || addResp["domain"] != "home.hanling.me" {
+	if addResp["entry_type"] != "ddns" || addResp["domain"] != "home.example.com" {
 		t.Fatalf("unexpected DDNS add response: %+v", addResp)
 	}
 	if !srv.guard.IsWhitelisted("198.51.100.10") {
@@ -498,5 +499,184 @@ func TestStealthKnockWorkbenchBannedRescueAndDualStackBatch(t *testing.T) {
 	}
 	if _, stillBanned := srv.store.LookupFirewallBlacklistForIP("2001:db8:2d81:91f1:4cb6:cd81:1a8a:4066"); stillBanned {
 		t.Fatalf("expected script batch knock to auto-unban covered IPv6 blacklist entry")
+	}
+}
+
+func TestKnockSubnetInspectUnmergedAndWhitelistTTLEdit(t *testing.T) {
+	secret, err := security.GenerateTOTPSecret()
+	if err != nil {
+		t.Fatalf("GenerateTOTPSecret: %v", err)
+	}
+	srv, tok := newDynamicWhitelistTestServer(t, secret)
+
+	// Enable stealth knock
+	saveBody, _ := json.Marshal(map[string]any{
+		"enabled":      true,
+		"path_slug":    "grp",
+		"ttl_hours":    24,
+		"max_keep_ips": 20,
+		"allow_banned": true,
+	})
+	saveReq := httptest.NewRequest(http.MethodPost, "/api/firewall/knock-config", bytes.NewReader(saveBody))
+	saveReq.Header.Set("Authorization", "Bearer "+tok)
+	saveReq.RemoteAddr = "127.0.0.1:4000"
+	saveRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(saveRec, saveReq)
+	if saveRec.Code != http.StatusOK {
+		t.Fatalf("save knock-config failed: %d %s", saveRec.Code, saveRec.Body.String())
+	}
+
+	// Open workbench session
+	curCode, _ := security.ComputeTOTPAt(secret, time.Now().UTC())
+	wbReq := httptest.NewRequest(http.MethodGet, "/api/grp/"+curCode, nil)
+	wbReq.RemoteAddr = "203.0.113.10:5000"
+	wbReq.Header.Set("Accept", "text/html")
+	wbRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wbRec, wbReq)
+	if wbRec.Code != http.StatusOK {
+		t.Fatalf("workbench HTML failed: %d", wbRec.Code)
+	}
+	bodyStr := wbRec.Body.String()
+	const marker = "const BOOT = "
+	idx := strings.Index(bodyStr, marker)
+	rest := bodyStr[idx+len(marker):]
+	endIdx := strings.Index(rest, ";\n")
+	var boot knockWorkbenchBootstrap
+	if err := json.Unmarshal([]byte(rest[:endIdx]), &boot); err != nil {
+		t.Fatalf("parse BOOT: %v", err)
+	}
+
+	// 1. Apply BOTH a subnet (203.0.113.0/24) AND two single IPs in the same subnet + an IPv6 /56
+	// Verify NONE of them are merged in firewall_whitelist
+	applyBody := `{"mode":"knock","ttl_hours":12,"items":[
+		{"cidr":"203.0.113.0/24","remark":"同段网段"},
+		{"cidr":"203.0.113.10","remark":"单IP-10"},
+		{"cidr":"203.0.113.20","remark":"单IP-20"},
+		{"cidr":"2001:db8:abcd:100::/56","remark":"IPv6段"}
+	]}`
+	appReq := httptest.NewRequest(http.MethodPost, "/api/grp/_session/apply", strings.NewReader(applyBody))
+	appReq.RemoteAddr = "203.0.113.10:5001"
+	appReq.Header.Set("X-Knock-Token", boot.Token)
+	appRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(appRec, appReq)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("apply failed: %d %s", appRec.Code, appRec.Body.String())
+	}
+
+	wl, err := srv.store.ListFirewallWhitelist("global")
+	if err != nil {
+		t.Fatalf("ListFirewallWhitelist: %v", err)
+	}
+	byCIDR := make(map[string]int64)
+	for _, w := range wl {
+		byCIDR[w.CIDR] = w.ID
+	}
+	for _, want := range []string{"203.0.113.0/24", "203.0.113.10", "203.0.113.20", "2001:db8:abcd:100::/56"} {
+		if _, ok := byCIDR[want]; !ok {
+			t.Fatalf("expected unmerged whitelist entry %q to exist separately, got %v", want, byCIDR)
+		}
+	}
+
+	// 2. Add a single static IP (198.51.100.5) and inspect both IPs + subnets
+	addStaticBody := `{"scope":"global","cidr":"198.51.100.5","remark":"静态单IP","is_protected":true}`
+	addReq := httptest.NewRequest(http.MethodPost, "/api/firewall/whitelist", strings.NewReader(addStaticBody))
+	addReq.Header.Set("Authorization", "Bearer "+tok)
+	addReq.RemoteAddr = "127.0.0.1:4001"
+	addRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(addRec, addReq)
+	if addRec.Code != http.StatusOK {
+		t.Fatalf("add static whitelist failed: %d %s", addRec.Code, addRec.Body.String())
+	}
+
+	insReq := httptest.NewRequest(http.MethodPost, "/api/grp/_session/inspect", strings.NewReader(`{"ips":["198.51.100.5","2001:db8:abcd:1a2::1","203.0.113.10"]}`))
+	insReq.RemoteAddr = "203.0.113.10:5002"
+	insReq.Header.Set("X-Knock-Token", boot.Token)
+	insRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(insRec, insReq)
+	if insRec.Code != http.StatusOK {
+		t.Fatalf("inspect failed: %d %s", insRec.Code, insRec.Body.String())
+	}
+	var insResp struct {
+		OK      bool                                `json:"ok"`
+		Items   []knockIPInspectResult              `json:"items"`
+		Subnets map[string]knockSubnetInspectResult `json:"subnets"`
+	}
+	_ = json.Unmarshal(insRec.Body.Bytes(), &insResp)
+	if !insResp.OK {
+		t.Fatalf("inspect not ok: %+v", insResp)
+	}
+	// Single IP 198.51.100.5 whitelisted must NOT mark 198.51.100.0/24 subnet as whitelisted
+	if sub := insResp.Subnets["198.51.100.0/24"]; sub.Whitelisted {
+		t.Fatalf("single IP whitelist must not mark whole /24 subnet as whitelisted: %+v", sub)
+	}
+	// /56 whitelisted MUST mark covered /64 subnet as whitelisted with supernet match
+	if sub := insResp.Subnets["2001:db8:abcd:1a2::/64"]; !sub.Whitelisted || sub.WhitelistMatch != "2001:db8:abcd:100::/56" {
+		t.Fatalf("expected /64 subnet covered by /56 whitelist, got %+v", sub)
+	}
+	// Exact /24 whitelisted MUST mark 203.0.113.0/24 as whitelisted
+	if sub := insResp.Subnets["203.0.113.0/24"]; !sub.Whitelisted || sub.WhitelistType != "knock" {
+		t.Fatalf("expected 203.0.113.0/24 subnet whitelisted as knock, got %+v", sub)
+	}
+
+	// 3. Edit knock entry remaining TTL -> permanent, preserving entry_type="knock" & remark
+	knockID := byCIDR["203.0.113.10"]
+	editKnockReq := httptest.NewRequest(http.MethodPut, "/api/firewall/whitelist", strings.NewReader(fmt.Sprintf(`{"id":%d,"permanent":true,"ttl_hours":0}`, knockID)))
+	editKnockReq.Header.Set("Authorization", "Bearer "+tok)
+	editKnockReq.RemoteAddr = "127.0.0.1:4002"
+	editKnockRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(editKnockRec, editKnockReq)
+	if editKnockRec.Code != http.StatusOK {
+		t.Fatalf("edit knock expiry failed: %d %s", editKnockRec.Code, editKnockRec.Body.String())
+	}
+	updatedKnock, err := srv.store.GetFirewallWhitelistByID(knockID)
+	if err != nil {
+		t.Fatalf("GetFirewallWhitelistByID knock: %v", err)
+	}
+	if updatedKnock.EntryType != "knock" || updatedKnock.Remark != "单IP-10" || updatedKnock.ExpiresAt != nil {
+		t.Fatalf("expected knock identity preserved and expires_at nil, got %+v", updatedKnock)
+	}
+
+	// 4. Edit static entry remaining TTL -> 48 hours, preserving entry_type="static" & remark
+	wl2, _ := srv.store.ListFirewallWhitelist("global")
+	var staticID int64
+	for _, w := range wl2 {
+		if w.CIDR == "198.51.100.5" {
+			staticID = w.ID
+			break
+		}
+	}
+	if staticID == 0 {
+		t.Fatalf("static entry 198.51.100.5 not found")
+	}
+	editStaticReq := httptest.NewRequest(http.MethodPut, "/api/firewall/whitelist", strings.NewReader(fmt.Sprintf(`{"id":%d,"permanent":false,"ttl_hours":48}`, staticID)))
+	editStaticReq.Header.Set("Authorization", "Bearer "+tok)
+	editStaticReq.RemoteAddr = "127.0.0.1:4003"
+	editStaticRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(editStaticRec, editStaticReq)
+	if editStaticRec.Code != http.StatusOK {
+		t.Fatalf("edit static expiry failed: %d %s", editStaticRec.Code, editStaticRec.Body.String())
+	}
+	updatedStatic, err := srv.store.GetFirewallWhitelistByID(staticID)
+	if err != nil {
+		t.Fatalf("GetFirewallWhitelistByID static: %v", err)
+	}
+	if updatedStatic.EntryType != "static" || updatedStatic.Remark != "静态单IP" || updatedStatic.ExpiresAt == nil {
+		t.Fatalf("expected static identity preserved and expires_at set, got %+v", updatedStatic)
+	}
+	rem := time.Until(*updatedStatic.ExpiresAt)
+	if rem < 47*time.Hour || rem > 49*time.Hour {
+		t.Fatalf("expected ~48h remaining, got %v", rem)
+	}
+
+	// 5. When a static entry with temporary expiry expires, PurgeExpiredWhitelistNow cleans BOTH DB and AccessGuard
+	past := time.Now().UTC().Add(-time.Minute)
+	if _, _, err := srv.store.UpdateFirewallWhitelistExpiry(staticID, &past); err != nil {
+		t.Fatalf("force past expiry: %v", err)
+	}
+	if n := srv.PurgeExpiredWhitelistNow(); n != 1 {
+		t.Fatalf("expected 1 expired entry purged, got %d", n)
+	}
+	if srv.guard.IsWhitelisted("198.51.100.5") {
+		t.Fatalf("expected expired static entry 198.51.100.5 to be removed from AccessGuard")
 	}
 }

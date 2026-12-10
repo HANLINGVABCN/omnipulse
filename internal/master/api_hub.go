@@ -1362,6 +1362,69 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 		}
 		s.hub.BroadcastMeshWhitelist()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entry_type": "static", "cidr": norm})
+	case http.MethodPut, http.MethodPatch:
+		var req struct {
+			ID         int64 `json:"id"`
+			Permanent  *bool `json:"permanent"`
+			TTLHours   *int  `json:"ttl_hours"`
+			TTLMinutes *int  `json:"ttl_minutes"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if req.ID <= 0 {
+			req.ID, _ = strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+		}
+		if req.ID <= 0 {
+			http.Error(w, "id required", http.StatusBadRequest)
+			return
+		}
+		var expiresAt *time.Time
+		now := time.Now().UTC()
+		switch {
+		case req.Permanent != nil && *req.Permanent:
+			expiresAt = nil
+		case req.TTLMinutes != nil:
+			if *req.TTLMinutes <= 0 {
+				expiresAt = nil
+			} else {
+				mins := *req.TTLMinutes
+				if mins > 525600 {
+					mins = 525600
+				}
+				t := now.Add(time.Duration(mins) * time.Minute)
+				expiresAt = &t
+			}
+		case req.TTLHours != nil:
+			if *req.TTLHours <= 0 {
+				expiresAt = nil
+			} else {
+				hrs := *req.TTLHours
+				if hrs > 8760 {
+					hrs = 8760
+				}
+				t := now.Add(time.Duration(hrs) * time.Hour)
+				expiresAt = &t
+			}
+		default:
+			http.Error(w, "请指定有效时长或设为永久", http.StatusBadRequest)
+			return
+		}
+		rec, found, err := s.store.UpdateFirewallWhitelistExpiry(req.ID, expiresAt)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !found {
+			http.Error(w, "白名单记录不存在", http.StatusNotFound)
+			return
+		}
+		s.refreshGuardDynamicWhitelist()
+		if s.hub != nil {
+			s.hub.BroadcastMeshWhitelist()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item": rec})
 	case http.MethodDelete:
 		id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
 		if id <= 0 {

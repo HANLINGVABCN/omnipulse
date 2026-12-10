@@ -4,6 +4,9 @@ import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from './firewall_policy.j
 let fwViewMode = 'overview'; // 'overview' | 'whitelist' | 'blacklist' | 'node'
 let fwNodeID = '';
 let fwNodeTab = 'ports'; // 'ports' | 'whitelist' | 'rules'
+let wlSubTab = 'list'; // 'list' | 'knock' | 'mesh'
+let wlSearch = '';
+let wlFilter = 'all'; // 'all' | 'static' | 'knock' | 'ddns' | 'cidr'
 let countdownTimer = null;
 
 function stopCountdown() {
@@ -117,12 +120,118 @@ function fmtKnockRemaining(iso) {
   return remH > 0 ? `剩余 ${days}天${remH}小时` : `剩余 ${days} 天`;
 }
 
+function wlEntryKindTags(cidr, entryType) {
+  const s = String(cidr || '').trim();
+  const tags = [];
+  if (entryType === 'ddns') {
+    tags.push('<span class="badge">域名</span>');
+  } else {
+    tags.push(`<span class="badge">${s.includes(':') ? 'IPv6' : 'IPv4'}</span>`);
+    if (s.includes('/')) tags.push('<span class="badge info">网段</span>');
+  }
+  return tags.join(' ');
+}
+
+function wlOriginBadge(w) {
+  const et = w.entry_type || 'static';
+  if (et === 'knock') return '<span class="badge accent">🔐 2FA 敲门</span>';
+  if (et === 'ddns') return '<span class="badge info">🌐 DDNS 动态</span>';
+  return w.is_protected
+    ? '<span class="badge ok" title="联防算法永不封禁救援池">🛡️ 静态白名单</span>'
+    : '<span class="badge">🛡️ 静态放行</span>';
+}
+
+function wlExpiryBadge(expiresAt) {
+  if (!expiresAt) return '<span class="badge ok">♾️ 永久</span>';
+  return `<span class="badge warn">⏳ ${esc(fmtKnockRemaining(expiresAt))}</span>`;
+}
+
+function openEditWhitelistExpiryModal(rec, onDone) {
+  const curHours = (() => {
+    if (!rec.expires_at) return 0;
+    const diffMs = new Date(rec.expires_at).getTime() - Date.now();
+    if (!Number.isFinite(diffMs) || diffMs <= 0) return 1;
+    return Math.max(1, Math.ceil(diffMs / 3600000));
+  })();
+  const card = showModal(`
+    <h3>⏱️ 修改白名单剩余时长</h3>
+    <div style="padding:9px 11px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border);margin-bottom:12px;display:flex;flex-direction:column;gap:5px">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+        <span class="mono" style="font-weight:700;font-size:13.5px;word-break:break-all">${esc(rec.cidr)}</span>
+        <span>${wlOriginBadge(rec)}</span>
+      </div>
+      <div class="muted" style="font-size:11.5px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+        <span>当前：${rec.expires_at ? esc(fmtKnockRemaining(rec.expires_at)) : '♾️ 永久有效'}</span>
+        <span>原标识与备注保持不变</span>
+      </div>
+    </div>
+    <div class="form-row">
+      <label>快捷设置新的剩余时长（从现在开始计时）</label>
+      <div class="btn-row" style="flex-wrap:wrap;gap:6px">
+        <button type="button" class="btn sm" data-wl-hrs="1">1 小时</button>
+        <button type="button" class="btn sm" data-wl-hrs="6">6 小时</button>
+        <button type="button" class="btn sm" data-wl-hrs="24">24 小时</button>
+        <button type="button" class="btn sm" data-wl-hrs="168">7 天</button>
+        <button type="button" class="btn sm" data-wl-hrs="720">30 天</button>
+        <button type="button" class="btn sm ok" data-wl-hrs="0">♾️ 永久</button>
+      </div>
+    </div>
+    <div class="form-row">
+      <label>自定义剩余时长（小时，填 0 = ♾️ 永久）</label>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <input id="wlEditHrs" type="number" min="0" max="8760" class="input mono" style="max-width:140px" value="${curHours}">
+        <span id="wlEditPreview" class="badge"></span>
+      </div>
+    </div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:12px">
+      <button type="button" class="btn" id="wlEditCancel">取消</button>
+      <button type="button" class="btn primary" id="wlEditSave">💾 保存时长</button>
+    </div>
+  `);
+  const inp = card.querySelector('#wlEditHrs');
+  const prev = card.querySelector('#wlEditPreview');
+  const syncPreview = () => {
+    const h = Math.max(0, Math.min(8760, Math.floor(Number(inp.value) || 0)));
+    card.querySelectorAll('[data-wl-hrs]').forEach(b => {
+      b.classList.toggle('primary', Number(b.dataset.wlHrs) === h);
+    });
+    if (h === 0) {
+      prev.className = 'badge ok';
+      prev.textContent = '♾️ 永久有效';
+    } else {
+      const target = new Date(Date.now() + h * 3600000);
+      prev.className = 'badge warn';
+      prev.textContent = `将于 ${fmtShortTime(target.toISOString())} 到期`;
+    }
+  };
+  syncPreview();
+  inp.oninput = syncPreview;
+  card.querySelectorAll('[data-wl-hrs]').forEach(b => {
+    b.onclick = () => { inp.value = b.dataset.wlHrs; syncPreview(); };
+  });
+  card.querySelector('#wlEditCancel').onclick = closeModal;
+  card.querySelector('#wlEditSave').onclick = async () => {
+    const h = Math.max(0, Math.min(8760, Math.floor(Number(inp.value) || 0)));
+    try {
+      await api('/api/firewall/whitelist', {
+        method: 'PUT',
+        json: { id: rec.id, permanent: h === 0, ttl_hours: h },
+      });
+      closeModal();
+      toast(h === 0 ? `已将 ${rec.cidr} 改为永久有效（原标识不变）` : `已更新 ${rec.cidr} 剩余时长为 ${h} 小时（原标识不变）`, 'ok');
+      onDone();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+}
+
 function openAddWhitelistModal(scope, scopeLabel, onDone) {
   const card = showModal(`
     <h3>添加${esc(scopeLabel)}白名单</h3>
     <div class="form-row">
       <label>IP、CIDR 网段或 DDNS 动态域名</label>
-      <input id="wlCIDR" class="input mono" placeholder="例如 1.2.3.4、1.2.3.0/24 或 home.hanling.me">
+      <input id="wlCIDR" class="input mono" placeholder="例如 203.0.113.10、203.0.113.0/24 或 home.example.com">
       <div class="muted" style="font-size:11.5px;margin-top:4px">填写域名时系统自动识别为 <strong>DDNS 动态白名单</strong>，每 2 分钟自动解析 IPv4/IPv6 并同步全集群防火墙。</div>
     </div>
     <div class="form-row"><label>备注说明</label><input id="wlRemark" class="input" placeholder="例如：家里宽带 DDNS / 办公室 / 应急救援机"></div>
@@ -318,6 +427,11 @@ async function renderGlobalWhitelistPage(container) {
   const presetTTLValues = [1, 6, 24, 168, 0];
   const isPresetTTL = presetTTLValues.includes(Number(kcfg.ttl_hours));
 
+  const cntStatic = globalWL.filter(w => !w.entry_type || w.entry_type === 'static').length;
+  const cntKnock = globalWL.filter(w => w.entry_type === 'knock').length;
+  const cntDDNS = globalWL.filter(w => w.entry_type === 'ddns').length;
+  const cntCIDR = globalWL.filter(w => String(w.cidr || '').includes('/')).length;
+
   container.innerHTML = `
     <div class="breadcrumb-bar" style="margin-bottom:10px">
       <div class="crumb-left">
@@ -325,227 +439,302 @@ async function renderGlobalWhitelistPage(container) {
         <div class="crumb-trail"><a class="crumb-link" data-nav href="/firewall">防火墙联防</a><span class="muted">/</span><span>全局白名单</span></div>
       </div>
       <div class="btn-row">
-        <span class="badge accent">🔗 与网站安全防护白名单双向同步</span>
-        ${hasDDNS ? `<button id="btnRefreshDDNS" class="btn sm">🔄 立即解析 DDNS</button>` : ''}
+        ${hasDDNS ? `<button id="btnRefreshDDNS" class="btn sm">🔄 刷新 DDNS</button>` : ''}
         <button id="btnAddGlobalWL" class="btn sm primary">＋ 添加白名单 / DDNS</button>
       </div>
     </div>
 
-    <div class="compact-panel" style="margin-bottom:12px">
-      <div class="compact-toolbar">
-        <div>
-          <span class="title">🔐 2FA 隐身敲门动态加白</span>
-          ${totpOn
-            ? (kcfg.enabled ? `<span class="badge ok" style="margin-left:6px">已启用</span>` : `<span class="badge" style="margin-left:6px">未启用</span>`)
-            : `<span class="badge warn" style="margin-left:6px">需先在「系统设置」开启 2FA</span>`}
-        </div>
-        <label class="switch" title="${totpOn ? '开启或关闭 2FA 隐身敲门加白' : '请先在系统设置中开启 2FA'}">
-          <input type="checkbox" id="knockEnabled" ${kcfg.enabled ? 'checked' : ''} ${totpOn ? '' : 'disabled'}>
-          <span class="slider"></span>
-        </label>
-      </div>
-      <div style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
-        <div class="muted" style="font-size:12px;line-height:1.55">
-          浏览器直接访问下方完整链接（替换为实时 6 位 2FA 码）可进入 <strong>IP 扫描工作台</strong>，手动勾选加白并解封；脚本/定时运行推荐使用下方配套 <strong>本地自动敲门助手</strong>（支持 Win / Linux / Termux，本地加密保存密钥）。
-          路径或 2FA 错误均静默拦截（黑名单 IP 错 2 次锁定 30 分钟，全站防爆破自动熔断）。
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:end">
-          <div class="form-row" style="margin:0">
-            <label>自定义路径暗号（2～32 位字母/数字）</label>
-            <input id="knockSlug" class="input mono" value="${esc(kcfg.path_slug || 'knock')}" placeholder="knock">
-          </div>
-          <div class="form-row" style="margin:0">
-            <label>单次加白有效期（计时，到期自动收回）</label>
-            <select id="knockTTLPreset" class="input">
-              <option value="1" ${Number(kcfg.ttl_hours) === 1 ? 'selected' : ''}>1 小时（临时外网推荐）</option>
-              <option value="6" ${Number(kcfg.ttl_hours) === 6 ? 'selected' : ''}>6 小时</option>
-              <option value="24" ${Number(kcfg.ttl_hours) === 24 ? 'selected' : ''}>24 小时 / 1 天（默认）</option>
-              <option value="168" ${Number(kcfg.ttl_hours) === 168 ? 'selected' : ''}>7 天（168 小时）</option>
-              <option value="0" ${Number(kcfg.ttl_hours) === 0 ? 'selected' : ''}>永久有效（仅随新敲门滚动替换）</option>
-              <option value="custom" ${!isPresetTTL ? 'selected' : ''}>自定义小时数…</option>
-            </select>
-          </div>
-          <div class="form-row" id="knockTTLCustomWrap" style="margin:0;${isPresetTTL ? 'display:none' : ''}">
-            <label>自定义有效时长（小时，0=永久）</label>
-            <input id="knockTTLCustom" class="input mono" type="number" min="0" max="8760" value="${Number(kcfg.ttl_hours) || 24}">
-          </div>
-          <div class="form-row" style="margin:0">
-            <label>滚动保留动态 IP 上限（1～100，默认 10）</label>
-            <input id="knockMaxKeep" class="input mono" type="number" min="1" max="100" value="${Number(kcfg.max_keep_ips) || 10}">
-          </div>
-        </div>
-        <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;cursor:pointer;user-select:none">
-          <input type="checkbox" id="knockAllowBanned" ${kcfg.allow_banned ? 'checked' : ''}>
-          <span>🔓 允许已被黑名单误封的 IP 凭有效 2FA 敲门自救并自动解封（输错 2 次锁定该 IP 30 分钟，防止误封死锁）</span>
-        </label>
-        <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border)">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
-            <div style="font-size:12px;min-width:0;word-break:break-all">
-              <span class="muted">完整敲门链接：</span>
-              <code id="knockPreviewUrl" class="mono" style="color:var(--ui-accent)">${esc(baseOrigin)}/api/${esc(kcfg.path_slug || 'knock')}/&lt;6位2FA&gt;</code>
-            </div>
-            <div class="btn-row">
-              <button type="button" id="btnCopyKnockPrefix" class="btn sm">复制前缀</button>
-              <button type="button" id="btnCopyKnockFull" class="btn sm">复制完整链接</button>
-              <button type="button" id="btnSaveKnockCfg" class="btn sm primary">💾 保存敲门设置</button>
-            </div>
-          </div>
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid var(--ui-border)">
-            <div style="font-size:12px;min-width:0;word-break:break-all">
-              <span class="muted">配套本地定时助手（脚本 + 说明）：</span>
-              <a href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="mono" style="color:var(--ui-info, #38bdf8);text-decoration:underline">https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper</a>
-            </div>
-            <div class="btn-row">
-              <button type="button" id="btnCopyKnockHelperRepo" class="btn sm">复制仓库链接</button>
-              <a href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="btn sm">打开 GitHub ↗</a>
-            </div>
-          </div>
-        </div>
-      </div>
+    <div class="sub-tabs" style="margin-bottom:10px">
+      <button class="tab-btn ${wlSubTab === 'list' ? 'active' : ''}" data-wl-tab="list">🛡️ 白名单列表 (${globalWL.length})</button>
+      <button class="tab-btn ${wlSubTab === 'knock' ? 'active' : ''}" data-wl-tab="knock">🔐 2FA 敲门链接 ${kcfg.enabled ? '<span class="badge ok" style="margin-left:4px;font-size:10px">开</span>' : '<span class="badge" style="margin-left:4px;font-size:10px">关</span>'}</button>
+      <button class="tab-btn ${wlSubTab === 'mesh' ? 'active' : ''}" data-wl-tab="mesh">🕸️ 组内节点互信 (${meshNodes.length})</button>
     </div>
 
-    <div class="compact-panel" style="margin-bottom:12px">
-      <div class="compact-toolbar">
-        <span class="title">🕸️ 组内机器自动互信 (${meshNodes.length})</span>
-        <span class="badge ok">系统自动维护 · 永不封禁</span>
-      </div>
-      <div class="table-wrap"><table class="table">
-        <thead><tr><th>机器</th><th>公网 IPv4</th><th>IPv6</th><th>私网 Mesh IP</th><th>状态</th></tr></thead>
-        <tbody>${meshNodes.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:14px">暂无在线机器</td></tr>` : meshNodes.map(m => `
-          <tr>
-            <td><strong>${esc(m.alias || m.node_id)}</strong></td>
-            <td class="mono">${esc(m.public_ipv4 || '-')}</td>
-            <td class="mono muted">${esc(m.public_ipv6 || '-')}</td>
-            <td class="mono">${esc(m.mesh_ip || '-')}</td>
-            <td><span class="badge ok">自动同步</span></td>
-          </tr>`).join('')}
-        </tbody>
-      </table></div>
-    </div>
-
-    <div class="compact-panel">
-      <div class="compact-toolbar">
-        <span class="title">手动 / DDNS / 2FA 全局白名单 (${globalWL.length})</span>
-        <button id="btnAddGlobalWL2" class="btn sm primary">＋ 添加白名单 / DDNS</button>
-      </div>
-      <div class="table-wrap"><table class="table">
-        <thead><tr><th>IP / CIDR / DDNS 域名</th><th>类型与动态状态</th><th>备注</th><th>操作</th></tr></thead>
-        <tbody>${globalWL.length === 0 ? `<tr><td colspan="4" class="muted" style="text-align:center;padding:16px">暂无手动全局白名单</td></tr>` : globalWL.map(w => {
-          const et = w.entry_type || 'static';
-          let statusHTML = w.is_protected ? `<span class="badge ok">永不封禁救援池</span>` : `<span class="badge">全局放行</span>`;
-          if (et === 'ddns') {
-            const ips = Array.isArray(w.resolved_ips) ? w.resolved_ips : [];
-            const ipBadge = ips.length
-              ? `<span class="mono" style="font-size:11.5px;margin-left:6px;color:var(--ui-ok)">→ ${esc(ips.join(', '))}</span>`
-              : `<span style="font-size:11.5px;margin-left:6px;color:var(--ui-warn)">等待解析</span>`;
-            const errBadge = w.last_error ? `<span style="font-size:11px;margin-left:6px;color:var(--ui-danger)" title="${esc(w.last_error)}">⚠️ 解析异常</span>` : '';
-            statusHTML = `<span class="badge accent">🌐 DDNS 动态</span>${ipBadge}${errBadge}`;
-          } else if (et === 'knock') {
-            statusHTML = `<span class="badge ok">🔐 2FA 敲门</span><span class="badge warn" style="margin-left:6px">⏳ ${esc(fmtKnockRemaining(w.expires_at))}</span>`;
-          }
-          return `
-          <tr>
-            <td class="mono" style="font-weight:600">${esc(w.cidr)}</td>
-            <td>${statusHTML}</td>
-            <td class="muted">${esc(w.remark || '-')}</td>
-            <td><button class="btn sm danger wl-del" data-id="${w.id}">删除</button></td>
-          </tr>`;
-        }).join('')}
-        </tbody>
-      </table></div>
-    </div>
+    <div id="wlTabBody"></div>
   `;
 
-  const slugInput = document.getElementById('knockSlug');
-  const previewEl = document.getElementById('knockPreviewUrl');
-  const ttlPreset = document.getElementById('knockTTLPreset');
-  const ttlCustomWrap = document.getElementById('knockTTLCustomWrap');
-  const ttlCustom = document.getElementById('knockTTLCustom');
+  const paintWLTab = () => {
+    const body = document.getElementById('wlTabBody');
+    if (!body) return;
+    container.querySelectorAll('[data-wl-tab]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.wlTab === wlSubTab);
+    });
 
-  if (slugInput && previewEl) {
-    slugInput.oninput = () => {
-      const s = slugInput.value.trim() || 'knock';
-      previewEl.textContent = `${baseOrigin}/api/${s}/<6位2FA>`;
-    };
-  }
-  if (ttlPreset && ttlCustomWrap) {
-    ttlPreset.onchange = () => {
-      ttlCustomWrap.style.display = ttlPreset.value === 'custom' ? '' : 'none';
-    };
-  }
-  const copyPrefixBtn = document.getElementById('btnCopyKnockPrefix');
-  if (copyPrefixBtn) {
-    copyPrefixBtn.onclick = async () => {
-      const s = (slugInput ? slugInput.value.trim() : '') || 'knock';
-      const pfx = `${baseOrigin}/api/${s}/`;
-      try {
-        await navigator.clipboard.writeText(pfx);
-        toast(`已复制敲门前缀：${pfx}`, 'ok');
-      } catch {
-        toast(`请手动复制：${pfx}`, 'info');
-      }
-    };
-  }
-  const copyFullBtn = document.getElementById('btnCopyKnockFull');
-  if (copyFullBtn) {
-    copyFullBtn.onclick = async () => {
-      const s = (slugInput ? slugInput.value.trim() : '') || 'knock';
-      const full = `${baseOrigin}/api/${s}/<6位2FA>`;
-      try {
-        await navigator.clipboard.writeText(full);
-        toast(`已复制完整敲门链接模板：${full}`, 'ok');
-      } catch {
-        toast(`请手动复制：${full}`, 'info');
-      }
-    };
-  }
-  const copyHelperRepoBtn = document.getElementById('btnCopyKnockHelperRepo');
-  if (copyHelperRepoBtn) {
-    copyHelperRepoBtn.onclick = async () => {
-      const repoUrl = 'https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper';
-      try {
-        await navigator.clipboard.writeText(repoUrl);
-        toast('已复制配套本地助手 GitHub 文件夹链接', 'ok');
-      } catch {
-        toast(repoUrl, 'info');
-      }
-    };
-  }
-  const knockEnabledEl = document.getElementById('knockEnabled');
-  const knockAllowBannedEl = document.getElementById('knockAllowBanned');
-  const persistKnockCfg = async (fromToggle = false) => {
-    const enabled = !!knockEnabledEl?.checked;
-    const path_slug = (slugInput ? slugInput.value.trim() : '') || 'knock';
-    const ttl_hours = ttlPreset && ttlPreset.value === 'custom'
-      ? Math.max(0, Number(ttlCustom?.value || 0))
-      : Number(ttlPreset?.value ?? 24);
-    const max_keep_ips = Math.max(1, Math.min(100, Number(document.getElementById('knockMaxKeep')?.value || 10)));
-    const allow_banned = knockAllowBannedEl ? !!knockAllowBannedEl.checked : true;
-    try {
-      await api('/api/firewall/knock-config', {
-        method: 'POST',
-        json: { enabled, path_slug, ttl_hours, max_keep_ips, allow_banned },
+    if (wlSubTab === 'list') {
+      const getFiltered = () => globalWL.filter(w => {
+        const et = w.entry_type || 'static';
+        if (wlFilter === 'static' && et !== 'static') return false;
+        if (wlFilter === 'knock' && et !== 'knock') return false;
+        if (wlFilter === 'ddns' && et !== 'ddns') return false;
+        if (wlFilter === 'cidr' && !String(w.cidr || '').includes('/')) return false;
+        if (wlSearch) {
+          const q = wlSearch.toLowerCase();
+          const hay = `${w.cidr || ''} ${w.remark || ''} ${(w.resolved_ips || []).join(' ')}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
       });
-      if (fromToggle) {
-        toast(enabled ? '2FA 隐身敲门已启用并保存' : '2FA 隐身敲门已关闭', enabled ? 'ok' : 'info');
-      } else if (!enabled) {
-        toast('敲门参数已保存（当前仍为未启用，请打开右上角开关生效）', 'warn');
-      } else {
-        toast('2FA 隐身敲门设置已保存', 'ok');
-      }
-      renderFirewallView(container);
-    } catch (err) {
-      if (fromToggle && knockEnabledEl) knockEnabledEl.checked = !enabled;
-      toast(err.message, 'err');
+
+      body.innerHTML = `
+        <div class="compact-panel">
+          <div class="compact-toolbar" style="flex-wrap:wrap;gap:6px">
+            <div class="btn-row" style="flex-wrap:wrap;flex:1">
+              <input id="wlSearchInput" class="input" style="max-width:210px;height:28px;padding:4px 8px;font-size:12px" placeholder="搜索 IP / 网段 / 域名 / 备注..." value="${esc(wlSearch)}">
+              <button class="btn sm ${wlFilter === 'all' ? 'primary' : ''}" data-wlf="all">全部 (${globalWL.length})</button>
+              <button class="btn sm ${wlFilter === 'static' ? 'primary' : ''}" data-wlf="static">静态 (${cntStatic})</button>
+              <button class="btn sm ${wlFilter === 'knock' ? 'primary' : ''}" data-wlf="knock">2FA敲门 (${cntKnock})</button>
+              ${cntDDNS > 0 ? `<button class="btn sm ${wlFilter === 'ddns' ? 'primary' : ''}" data-wlf="ddns">DDNS (${cntDDNS})</button>` : ''}
+              ${cntCIDR > 0 ? `<button class="btn sm ${wlFilter === 'cidr' ? 'primary' : ''}" data-wlf="cidr">仅网段 (${cntCIDR})</button>` : ''}
+            </div>
+            <span class="muted" style="font-size:11.5px">🔗 与网站防护双向同步 · 独立保存不合并</span>
+          </div>
+          <div class="table-wrap" id="wlTableWrap"></div>
+        </div>
+      `;
+
+      const paintRows = () => {
+        const list = getFiltered();
+        const wrap = body.querySelector('#wlTableWrap');
+        if (!list.length) {
+          wrap.innerHTML = `<div class="muted" style="text-align:center;padding:22px;font-size:12.5px">${globalWL.length === 0 ? '暂无全局白名单，可点击右上角添加或通过 2FA 敲门链接加入' : '没有匹配当前筛选条件的白名单记录'}</div>`;
+          return;
+        }
+        wrap.innerHTML = `<table class="table bl-compact-table">
+          <thead><tr><th>IP / 网段 / 域名</th><th>原有标识</th><th>剩余时长</th><th>备注</th><th style="width:136px">操作</th></tr></thead>
+          <tbody>${list.map(w => {
+            const et = w.entry_type || 'static';
+            let ddnsExtra = '';
+            if (et === 'ddns') {
+              const ips = Array.isArray(w.resolved_ips) ? w.resolved_ips : [];
+              ddnsExtra = ips.length
+                ? `<div class="mono" style="font-size:11px;color:var(--ui-ok);margin-top:2px">→ ${esc(ips.join(', '))}</div>`
+                : `<div style="font-size:11px;color:var(--ui-warn);margin-top:2px">等待解析${w.last_error ? ` · ${esc(w.last_error)}` : ''}</div>`;
+            }
+            return `<tr>
+              <td>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <span class="mono" style="font-weight:600;word-break:break-all">${esc(w.cidr)}</span>
+                  ${wlEntryKindTags(w.cidr, et)}
+                </div>
+                ${ddnsExtra}
+              </td>
+              <td>${wlOriginBadge(w)}</td>
+              <td>${wlExpiryBadge(w.expires_at)}</td>
+              <td class="muted" style="max-width:240px;word-break:break-word">${esc(w.remark || '-')}</td>
+              <td>
+                <div class="btn-row" style="gap:5px">
+                  <button class="btn sm wl-edit-ttl" data-id="${w.id}">改时长</button>
+                  <button class="btn sm danger wl-del" data-id="${w.id}">删除</button>
+                </div>
+              </td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table>`;
+
+        wrap.querySelectorAll('.wl-edit-ttl').forEach(b => {
+          b.onclick = () => {
+            const rec = globalWL.find(x => String(x.id) === String(b.dataset.id));
+            if (rec) openEditWhitelistExpiryModal(rec, () => renderFirewallView(container));
+          };
+        });
+        wrap.querySelectorAll('.wl-del').forEach(b => {
+          b.onclick = async () => {
+            try {
+              await api(`/api/firewall/whitelist?id=${b.dataset.id}`, { method: 'DELETE' });
+              toast('已移除白名单并同步全网及网站防护', 'ok');
+              renderFirewallView(container);
+            } catch (err) { toast(err.message, 'err'); }
+          };
+        });
+      };
+
+      let timer = null;
+      body.querySelector('#wlSearchInput').oninput = (e) => {
+        wlSearch = e.target.value;
+        clearTimeout(timer);
+        timer = setTimeout(paintRows, 100);
+      };
+      body.querySelectorAll('[data-wlf]').forEach(btn => {
+        btn.onclick = () => {
+          wlFilter = btn.dataset.wlf;
+          body.querySelectorAll('[data-wlf]').forEach(x => x.classList.toggle('primary', x.dataset.wlf === wlFilter));
+          paintRows();
+        };
+      });
+      paintRows();
+      return;
     }
+
+    if (wlSubTab === 'knock') {
+      body.innerHTML = `
+        <div class="compact-panel">
+          <div class="compact-toolbar">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="title">🔐 2FA 隐身敲门动态加白</span>
+              ${totpOn
+                ? (kcfg.enabled ? `<span class="badge ok">已启用</span>` : `<span class="badge">未启用</span>`)
+                : `<span class="badge warn">需先在「系统设置」开启 2FA</span>`}
+            </div>
+            <div class="btn-row" style="gap:10px">
+              <label class="switch" title="${totpOn ? '开启或关闭 2FA 隐身敲门加白' : '请先在系统设置中开启 2FA'}">
+                <input type="checkbox" id="knockEnabled" ${kcfg.enabled ? 'checked' : ''} ${totpOn ? '' : 'disabled'}>
+                <span class="slider"></span>
+              </label>
+              <button type="button" id="btnSaveKnockCfg" class="btn sm primary">💾 保存设置</button>
+            </div>
+          </div>
+          <div style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;align-items:end">
+              <div class="form-row" style="margin:0">
+                <label>路径暗号（2～32 位字母/数字）</label>
+                <input id="knockSlug" class="input mono" value="${esc(kcfg.path_slug || 'knock')}" placeholder="knock">
+              </div>
+              <div class="form-row" style="margin:0">
+                <label>默认有效期</label>
+                <select id="knockTTLPreset" class="input">
+                  <option value="1" ${Number(kcfg.ttl_hours) === 1 ? 'selected' : ''}>1 小时</option>
+                  <option value="6" ${Number(kcfg.ttl_hours) === 6 ? 'selected' : ''}>6 小时</option>
+                  <option value="24" ${Number(kcfg.ttl_hours) === 24 ? 'selected' : ''}>24 小时（默认）</option>
+                  <option value="168" ${Number(kcfg.ttl_hours) === 168 ? 'selected' : ''}>7 天（168 小时）</option>
+                  <option value="0" ${Number(kcfg.ttl_hours) === 0 ? 'selected' : ''}>永久（滚动上限）</option>
+                  <option value="custom" ${!isPresetTTL ? 'selected' : ''}>自定义小时…</option>
+                </select>
+              </div>
+              <div class="form-row" id="knockTTLCustomWrap" style="margin:0;${isPresetTTL ? 'display:none' : ''}">
+                <label>自定义小时（0=永久）</label>
+                <input id="knockTTLCustom" class="input mono" type="number" min="0" max="8760" value="${Number(kcfg.ttl_hours) || 24}">
+              </div>
+              <div class="form-row" style="margin:0">
+                <label>滚动保留上限（1～100）</label>
+                <input id="knockMaxKeep" class="input mono" type="number" min="1" max="100" value="${Number(kcfg.max_keep_ips) || 10}">
+              </div>
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;user-select:none">
+              <input type="checkbox" id="knockAllowBanned" ${kcfg.allow_banned ? 'checked' : ''}>
+              <span>🔓 允许被黑名单封禁的 IP 凭有效 2FA 敲门自救并解封（输错 2 次锁 30 分钟）</span>
+            </label>
+            <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border)">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+                <div style="font-size:12px;min-width:0;word-break:break-all">
+                  <span class="muted">完整链接：</span>
+                  <code id="knockPreviewUrl" class="mono" style="color:var(--ui-accent)">${esc(baseOrigin)}/api/${esc(kcfg.path_slug || 'knock')}/&lt;6位2FA&gt;</code>
+                </div>
+                <div class="btn-row">
+                  <button type="button" id="btnCopyKnockPrefix" class="btn sm">复制前缀</button>
+                  <button type="button" id="btnCopyKnockFull" class="btn sm">复制链接</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid var(--ui-border)">
+                <div style="font-size:12px;min-width:0;word-break:break-all">
+                  <span class="muted">本地定时助手（Win / Linux / Termux）：</span>
+                  <a href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="mono" style="color:var(--ui-info, #38bdf8);text-decoration:underline">https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper</a>
+                </div>
+                <div class="btn-row">
+                  <button type="button" id="btnCopyKnockHelperRepo" class="btn sm">复制</button>
+                  <a href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="btn sm">GitHub ↗</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const slugInput = body.querySelector('#knockSlug');
+      const previewEl = body.querySelector('#knockPreviewUrl');
+      const ttlPreset = body.querySelector('#knockTTLPreset');
+      const ttlCustomWrap = body.querySelector('#knockTTLCustomWrap');
+      const ttlCustom = body.querySelector('#knockTTLCustom');
+      const knockEnabledEl = body.querySelector('#knockEnabled');
+      const knockAllowBannedEl = body.querySelector('#knockAllowBanned');
+
+      if (slugInput && previewEl) {
+        slugInput.oninput = () => {
+          const s = slugInput.value.trim() || 'knock';
+          previewEl.textContent = `${baseOrigin}/api/${s}/<6位2FA>`;
+        };
+      }
+      if (ttlPreset && ttlCustomWrap) {
+        ttlPreset.onchange = () => { ttlCustomWrap.style.display = ttlPreset.value === 'custom' ? '' : 'none'; };
+      }
+      body.querySelector('#btnCopyKnockPrefix').onclick = async () => {
+        const s = (slugInput ? slugInput.value.trim() : '') || 'knock';
+        const pfx = `${baseOrigin}/api/${s}/`;
+        try { await navigator.clipboard.writeText(pfx); toast(`已复制敲门前缀：${pfx}`, 'ok'); }
+        catch { toast(`请手动复制：${pfx}`, 'info'); }
+      };
+      body.querySelector('#btnCopyKnockFull').onclick = async () => {
+        const s = (slugInput ? slugInput.value.trim() : '') || 'knock';
+        const full = `${baseOrigin}/api/${s}/<6位2FA>`;
+        try { await navigator.clipboard.writeText(full); toast(`已复制完整敲门链接模板：${full}`, 'ok'); }
+        catch { toast(`请手动复制：${full}`, 'info'); }
+      };
+      body.querySelector('#btnCopyKnockHelperRepo').onclick = async () => {
+        const repoUrl = 'https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper';
+        try { await navigator.clipboard.writeText(repoUrl); toast('已复制本地助手 GitHub 链接', 'ok'); }
+        catch { toast(repoUrl, 'info'); }
+      };
+
+      const persistKnockCfg = async (fromToggle = false) => {
+        const enabled = !!knockEnabledEl?.checked;
+        const path_slug = (slugInput ? slugInput.value.trim() : '') || 'knock';
+        const ttl_hours = ttlPreset && ttlPreset.value === 'custom'
+          ? Math.max(0, Number(ttlCustom?.value || 0))
+          : Number(ttlPreset?.value ?? 24);
+        const max_keep_ips = Math.max(1, Math.min(100, Number(body.querySelector('#knockMaxKeep')?.value || 10)));
+        const allow_banned = knockAllowBannedEl ? !!knockAllowBannedEl.checked : true;
+        try {
+          await api('/api/firewall/knock-config', {
+            method: 'POST',
+            json: { enabled, path_slug, ttl_hours, max_keep_ips, allow_banned },
+          });
+          if (fromToggle) {
+            toast(enabled ? '2FA 隐身敲门已启用并保存' : '2FA 隐身敲门已关闭', enabled ? 'ok' : 'info');
+          } else if (!enabled) {
+            toast('敲门参数已保存（当前仍为未启用，请打开开关生效）', 'warn');
+          } else {
+            toast('2FA 隐身敲门设置已保存', 'ok');
+          }
+          renderFirewallView(container);
+        } catch (err) {
+          if (fromToggle && knockEnabledEl) knockEnabledEl.checked = !enabled;
+          toast(err.message, 'err');
+        }
+      };
+      if (knockEnabledEl) knockEnabledEl.onchange = () => persistKnockCfg(true);
+      body.querySelector('#btnSaveKnockCfg').onclick = () => persistKnockCfg(false);
+      return;
+    }
+
+    // Mesh trusted nodes tab
+    body.innerHTML = `
+      <div class="compact-panel">
+        <div class="compact-toolbar">
+          <span class="title">🕸️ 组内机器自动互信 (${meshNodes.length})</span>
+          <span class="badge ok">系统自动维护 · 永不封禁</span>
+        </div>
+        <div class="table-wrap"><table class="table bl-compact-table">
+          <thead><tr><th>机器</th><th>公网 IPv4</th><th>IPv6</th><th>私网 Mesh IP</th><th>状态</th></tr></thead>
+          <tbody>${meshNodes.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:18px">暂无在线机器</td></tr>` : meshNodes.map(m => `
+            <tr>
+              <td><strong>${esc(m.alias || m.node_id)}</strong></td>
+              <td class="mono">${esc(m.public_ipv4 || '-')}</td>
+              <td class="mono muted">${esc(m.public_ipv6 || '-')}</td>
+              <td class="mono">${esc(m.mesh_ip || '-')}</td>
+              <td><span class="badge ok">自动同步</span></td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>
+      </div>
+    `;
   };
-  if (knockEnabledEl) {
-    knockEnabledEl.onchange = () => persistKnockCfg(true);
-  }
-  const saveKnockBtn = document.getElementById('btnSaveKnockCfg');
-  if (saveKnockBtn) {
-    saveKnockBtn.onclick = () => persistKnockCfg(false);
-  }
+
+  container.querySelectorAll('[data-wl-tab]').forEach(btn => {
+    btn.onclick = () => {
+      wlSubTab = btn.dataset.wlTab;
+      paintWLTab();
+    };
+  });
+
   const refreshDDNSBtn = document.getElementById('btnRefreshDDNS');
   if (refreshDDNSBtn) {
     refreshDDNSBtn.onclick = async () => {
@@ -561,17 +750,8 @@ async function renderGlobalWhitelistPage(container) {
       }
     };
   }
-
-  const addFn = () => openAddWhitelistModal('global', '全局', () => renderFirewallView(container));
-  document.getElementById('btnAddGlobalWL').onclick = addFn;
-  document.getElementById('btnAddGlobalWL2').onclick = addFn;
-  container.querySelectorAll('.wl-del').forEach(b => {
-    b.onclick = async () => {
-      await api(`/api/firewall/whitelist?id=${b.dataset.id}`, { method: 'DELETE' });
-      toast('已移除白名单并同步全网及网站防护', 'ok');
-      renderFirewallView(container);
-    };
-  });
+  document.getElementById('btnAddGlobalWL').onclick = () => openAddWhitelistModal('global', '全局', () => renderFirewallView(container));
+  paintWLTab();
 }
 
 let blPage = 1;
@@ -1918,13 +2098,17 @@ async function renderFirewallNodePage(container, nodeID) {
               </div>` : ''}
             </div>
             <div class="table-wrap"><table class="table">
-              <thead><tr><th>允许的 IP / 网段</th><th>属性</th><th>备注</th><th>操作</th></tr></thead>
-              <tbody>${nodeWL.length === 0 ? `<tr><td colspan="4" class="muted" style="text-align:center;padding:14px">暂无本机专属白名单（已自动继承下方全局白名单）</td></tr>` : nodeWL.map(w => `
+              <thead><tr><th>允许的 IP / 网段</th><th>原有标识</th><th>剩余时长</th><th>备注</th><th>操作</th></tr></thead>
+              <tbody>${nodeWL.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:14px">暂无本机专属白名单（已自动继承下方全局白名单）</td></tr>` : nodeWL.map(w => `
                 <tr>
-                  <td class="mono" style="font-weight:600">${esc(w.cidr)}</td>
-                  <td>${w.is_protected ? `<span class="badge ok">永不封禁</span>` : `<span class="badge">本机放行</span>`}</td>
+                  <td class="mono" style="font-weight:600">${esc(w.cidr)} ${wlEntryKindTags(w.cidr, w.entry_type || 'static')}</td>
+                  <td>${wlOriginBadge(w)}</td>
+                  <td>${wlExpiryBadge(w.expires_at)}</td>
                   <td class="muted">${esc(w.remark || '-')}</td>
-                  <td><button class="btn sm danger nd-wl-del" data-id="${w.id}" ${locked || !fp.strict_whitelist ? 'disabled' : ''}>删除</button></td>
+                  <td><div class="btn-row" style="gap:5px">
+                    <button class="btn sm nd-wl-edit" data-id="${w.id}" ${locked || !fp.strict_whitelist ? 'disabled' : ''}>改时长</button>
+                    <button class="btn sm danger nd-wl-del" data-id="${w.id}" ${locked || !fp.strict_whitelist ? 'disabled' : ''}>删除</button>
+                  </div></td>
                 </tr>`).join('')}
               </tbody>
             </table></div>
@@ -1939,11 +2123,11 @@ async function renderFirewallNodePage(container, nodeID) {
               <button id="btnJumpGlobalWL" class="btn sm" ${fp.strict_whitelist ? '' : 'disabled'}>前往全局白名单 ›</button>
             </div>
             <div class="table-wrap"><table class="table">
-              <thead><tr><th>类型</th><th>IP / 网段</th><th>说明</th></tr></thead>
+              <thead><tr><th>类型</th><th>IP / 网段</th><th>剩余时长</th><th>说明</th></tr></thead>
               <tbody>
-                ${meshNodes.map(m => `<tr><td><span class="badge accent">组内机器</span></td><td class="mono">${esc([m.public_ipv4, m.mesh_ip].filter(Boolean).join(' · ') || '-')}</td><td class="muted">${esc(m.alias || m.node_id)}（自动互信）</td></tr>`).join('')}
-                ${globalWL.map(w => `<tr><td><span class="badge ok">全局白名单</span></td><td class="mono">${esc(w.cidr)}</td><td class="muted">${esc(w.remark || '-')}</td></tr>`).join('')}
-                ${meshNodes.length === 0 && globalWL.length === 0 ? `<tr><td colspan="3" class="muted" style="text-align:center;padding:12px">暂无全局白名单</td></tr>` : ''}
+                ${meshNodes.map(m => `<tr><td><span class="badge accent">组内机器</span></td><td class="mono">${esc([m.public_ipv4, m.mesh_ip].filter(Boolean).join(' · ') || '-')}</td><td><span class="badge ok">自动互信</span></td><td class="muted">${esc(m.alias || m.node_id)}</td></tr>`).join('')}
+                ${globalWL.map(w => `<tr><td>${wlOriginBadge(w)}</td><td class="mono">${esc(w.cidr)}</td><td>${wlExpiryBadge(w.expires_at)}</td><td class="muted">${esc(w.remark || '-')}</td></tr>`).join('')}
+                ${meshNodes.length === 0 && globalWL.length === 0 ? `<tr><td colspan="4" class="muted" style="text-align:center;padding:12px">暂无全局白名单</td></tr>` : ''}
               </tbody>
             </table></div>
           </div>
@@ -2140,6 +2324,12 @@ async function renderFirewallNodePage(container, nodeID) {
   };
   const btnJumpGlobalWL = document.getElementById('btnJumpGlobalWL');
   if (btnJumpGlobalWL) btnJumpGlobalWL.onclick = () => navigateTo('firewall/whitelist');
+  container.querySelectorAll('.nd-wl-edit').forEach(b => {
+    b.onclick = () => {
+      const rec = nodeWL.find(x => String(x.id) === String(b.dataset.id));
+      if (rec) openEditWhitelistExpiryModal(rec, () => renderFirewallView(container));
+    };
+  });
   container.querySelectorAll('.nd-wl-del').forEach(b => {
     b.onclick = async () => {
       try { await api(`/api/firewall/whitelist?id=${b.dataset.id}`, { method: 'DELETE' }); toast('已删除本机白名单', 'ok'); renderFirewallView(container); }

@@ -12,6 +12,8 @@ let banSearch = '';
 let banKindFilter = 'all';
 let banFilters = new Set();
 let banShowAll = false;
+let secWlSearch = '';
+let secWlFilter = 'all';
 
 export function setSecurityTab(tab) {
   if (['policy', 'bans', 'whitelist', 'events'].includes(tab)) {
@@ -166,7 +168,7 @@ function paintSecurityView(container, data) {
     <div class="sub-tabs" style="margin-bottom:10px">
       <button class="tab-btn ${activeTab === 'policy' ? 'active' : ''}" data-sec-tab="policy">⚙️ 封禁策略 (10项)</button>
       <button class="tab-btn ${activeTab === 'bans' ? 'active' : ''}" data-sec-tab="bans">🚫 黑名单 (${activeBanCount})</button>
-      <button class="tab-btn ${activeTab === 'whitelist' ? 'active' : ''}" data-sec-tab="whitelist">🛡️ 白名单 (${(data.whitelist || []).length})</button>
+      <button class="tab-btn ${activeTab === 'whitelist' ? 'active' : ''}" data-sec-tab="whitelist">🛡️ 白名单 (${getUnifiedSecWhitelist(data).length})</button>
       <button class="tab-btn ${activeTab === 'events' ? 'active' : ''}" data-sec-tab="events">📜 安全日志 (${st.total_events || 0})</button>
     </div>
 
@@ -710,33 +712,236 @@ function renderBansTab(host, data) {
   paintPage();
 }
 
+function getUnifiedSecWhitelist(data) {
+  const fw = Array.isArray(data.firewall_whitelist) ? data.firewall_whitelist : [];
+  const sec = Array.isArray(data.whitelist) ? data.whitelist : [];
+  const out = [];
+  const seen = new Set();
+  for (const w of fw) {
+    if (w.scope && w.scope !== 'global') continue;
+    seen.add(String(w.cidr || '').trim().toLowerCase());
+    out.push({ ...w, _src: 'fw' });
+  }
+  for (const w of sec) {
+    const key = String(w.cidr || '').trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      id: w.id,
+      cidr: w.cidr,
+      remark: w.remark,
+      entry_type: 'static',
+      is_protected: true,
+      expires_at: null,
+      created_at: w.created_at,
+      _src: 'sec',
+    });
+  }
+  return out;
+}
+
+function fmtWlRemainingText(iso) {
+  if (!iso) return '永久有效';
+  const ms = new Date(iso).getTime() - Date.now();
+  if (!Number.isFinite(ms)) return '永久有效';
+  if (ms <= 0) return '即将过期';
+  const mins = Math.ceil(ms / 60000);
+  if (mins < 60) return `剩 ${mins}分`;
+  const hrs = Math.floor(mins / 60);
+  const remM = mins % 60;
+  if (hrs < 48) return remM > 0 ? `剩 ${hrs}时${remM}分` : `剩 ${hrs}小时`;
+  const days = Math.floor(hrs / 24);
+  const remH = hrs % 24;
+  return remH > 0 ? `剩 ${days}天${remH}时` : `剩 ${days}天`;
+}
+
+function secWlOriginBadge(w) {
+  const et = w.entry_type || 'static';
+  if (et === 'knock') return '<span class="badge accent">🔐 2FA 敲门</span>';
+  if (et === 'ddns') return '<span class="badge info">🌐 DDNS 动态</span>';
+  return '<span class="badge ok">🛡️ 静态白名单</span>';
+}
+
+function openSecEditWhitelistExpiryModal(rec, onDone) {
+  const curHours = (() => {
+    if (!rec.expires_at) return 0;
+    const diffMs = new Date(rec.expires_at).getTime() - Date.now();
+    if (!Number.isFinite(diffMs) || diffMs <= 0) return 1;
+    return Math.max(1, Math.ceil(diffMs / 3600000));
+  })();
+  const card = showModal(`
+    <h3>⏱️ 修改白名单剩余时长</h3>
+    <div style="padding:9px 11px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border);margin-bottom:12px;display:flex;flex-direction:column;gap:5px">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+        <span class="mono" style="font-weight:700;font-size:13.5px;word-break:break-all">${esc(rec.cidr)}</span>
+        <span>${secWlOriginBadge(rec)}</span>
+      </div>
+      <div class="muted" style="font-size:11.5px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+        <span>当前：${rec.expires_at ? esc(fmtWlRemainingText(rec.expires_at)) : '♾️ 永久有效'}</span>
+        <span>原标识与备注保持不变</span>
+      </div>
+    </div>
+    <div class="form-row">
+      <label>快捷设置新的剩余时长（从现在开始计时）</label>
+      <div class="btn-row" style="flex-wrap:wrap;gap:6px">
+        <button type="button" class="btn sm" data-swl-hrs="1">1 小时</button>
+        <button type="button" class="btn sm" data-swl-hrs="6">6 小时</button>
+        <button type="button" class="btn sm" data-swl-hrs="24">24 小时</button>
+        <button type="button" class="btn sm" data-swl-hrs="168">7 天</button>
+        <button type="button" class="btn sm" data-swl-hrs="720">30 天</button>
+        <button type="button" class="btn sm ok" data-swl-hrs="0">♾️ 永久</button>
+      </div>
+    </div>
+    <div class="form-row">
+      <label>自定义剩余时长（小时，填 0 = ♾️ 永久）</label>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <input id="swlEditHrs" type="number" min="0" max="8760" class="input mono" style="max-width:140px" value="${curHours}">
+        <span id="swlEditPreview" class="badge"></span>
+      </div>
+    </div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:12px">
+      <button type="button" class="btn" id="swlEditCancel">取消</button>
+      <button type="button" class="btn primary" id="swlEditSave">💾 保存时长</button>
+    </div>
+  `);
+  const inp = card.querySelector('#swlEditHrs');
+  const prev = card.querySelector('#swlEditPreview');
+  const syncPrev = () => {
+    const h = Math.max(0, Math.min(8760, Math.floor(Number(inp.value) || 0)));
+    card.querySelectorAll('[data-swl-hrs]').forEach(b => b.classList.toggle('primary', Number(b.dataset.swlHrs) === h));
+    if (h === 0) {
+      prev.className = 'badge ok';
+      prev.textContent = '♾️ 永久有效';
+    } else {
+      prev.className = 'badge warn';
+      prev.textContent = `将于 ${fmtTime(new Date(Date.now() + h * 3600000).toISOString())} 到期`;
+    }
+  };
+  syncPrev();
+  inp.oninput = syncPrev;
+  card.querySelectorAll('[data-swl-hrs]').forEach(b => { b.onclick = () => { inp.value = b.dataset.swlHrs; syncPrev(); }; });
+  card.querySelector('#swlEditCancel').onclick = closeModal;
+  card.querySelector('#swlEditSave').onclick = async () => {
+    const h = Math.max(0, Math.min(8760, Math.floor(Number(inp.value) || 0)));
+    try {
+      await api('/api/firewall/whitelist', { method: 'PUT', json: { id: rec.id, permanent: h === 0, ttl_hours: h } });
+      closeModal();
+      toast(h === 0 ? `已将 ${rec.cidr} 改为永久有效（原标识不变）` : `已更新 ${rec.cidr} 剩余时长为 ${h} 小时（原标识不变）`, 'ok');
+      onDone();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+}
+
 function renderWhitelistTab(host, data) {
-  const wl = Array.isArray(data.whitelist) ? data.whitelist : [];
+  const wl = getUnifiedSecWhitelist(data);
   const cur = data.current_client || {};
+  const cntStatic = wl.filter(w => !w.entry_type || w.entry_type === 'static').length;
+  const cntKnock = wl.filter(w => w.entry_type === 'knock').length;
+  const cntDDNS = wl.filter(w => w.entry_type === 'ddns').length;
+  const cntCIDR = wl.filter(w => String(w.cidr || '').includes('/')).length;
+
   host.innerHTML = `
     <div class="compact-panel">
-      <div class="compact-toolbar">
+      <div class="compact-toolbar" style="flex-wrap:wrap;gap:6px">
         <div style="display:flex;gap:6px;flex:1;flex-wrap:wrap;align-items:center">
-          <input id="wlCidrInput" class="input mono" style="max-width:210px;height:28px;padding:4px 8px;font-size:12px" placeholder="IP 或 CIDR (如 1.2.3.4)">
-          <input id="wlRemarkInput" class="input" style="max-width:210px;height:28px;padding:4px 8px;font-size:12px" placeholder="备注（家庭 / 公司）">
+          <input id="wlCidrInput" class="input mono" style="max-width:210px;height:28px;padding:4px 8px;font-size:12px" placeholder="IP 或 CIDR (如 203.0.113.10)">
+          <input id="wlRemarkInput" class="input" style="max-width:190px;height:28px;padding:4px 8px;font-size:12px" placeholder="备注（家庭 / 公司）">
           <button class="btn sm primary" id="btnWlAdd">＋ 添加白名单</button>
         </div>
         <button class="btn sm" id="btnWlAddSelf">🛡️ 加白本机 (${esc(cur.ip || '-')})</button>
       </div>
-      ${wl.length === 0 ? `<div class="muted" style="padding:20px;text-align:center;font-size:12.5px">暂无白名单（添加后自动同步至防火墙联防全局白名单，永不误封）</div>` : `
-      <div class="table-wrap"><table class="table">
-        <thead><tr><th>IP / CIDR</th><th>备注</th><th>添加时间</th><th>操作</th></tr></thead>
-        <tbody>${wl.map(w => `
-          <tr>
-            <td class="mono" style="font-weight:600">${esc(w.cidr)}</td>
-            <td>${esc(w.remark || '-')}</td>
-            <td class="mono muted">${fmtTime(w.created_at)}</td>
-            <td><button class="btn danger sm" data-wl-del="${w.id}">移出</button></td>
-          </tr>`).join('')}
-        </tbody>
-      </table></div>`}
+      <div class="compact-toolbar" style="flex-wrap:wrap;gap:6px;background:transparent">
+        <div class="btn-row" style="flex-wrap:wrap;flex:1">
+          <input id="secWlSearch" class="input" style="max-width:200px;height:26px;padding:3px 8px;font-size:12px" placeholder="搜索 IP / 网段 / 备注..." value="${esc(secWlSearch)}">
+          <button class="btn sm ${secWlFilter === 'all' ? 'primary' : ''}" data-swlf="all">全部 (${wl.length})</button>
+          <button class="btn sm ${secWlFilter === 'static' ? 'primary' : ''}" data-swlf="static">静态 (${cntStatic})</button>
+          ${cntKnock > 0 ? `<button class="btn sm ${secWlFilter === 'knock' ? 'primary' : ''}" data-swlf="knock">2FA敲门 (${cntKnock})</button>` : ''}
+          ${cntDDNS > 0 ? `<button class="btn sm ${secWlFilter === 'ddns' ? 'primary' : ''}" data-swlf="ddns">DDNS (${cntDDNS})</button>` : ''}
+          ${cntCIDR > 0 ? `<button class="btn sm ${secWlFilter === 'cidr' ? 'primary' : ''}" data-swlf="cidr">仅网段 (${cntCIDR})</button>` : ''}
+        </div>
+        <span class="muted" style="font-size:11.5px">独立保存不合并 · 编辑仅改剩余时长</span>
+      </div>
+      <div class="table-wrap" id="secWlTableWrap"></div>
     </div>
   `;
+
+  const paintRows = () => {
+    const list = wl.filter(w => {
+      const et = w.entry_type || 'static';
+      if (secWlFilter === 'static' && et !== 'static') return false;
+      if (secWlFilter === 'knock' && et !== 'knock') return false;
+      if (secWlFilter === 'ddns' && et !== 'ddns') return false;
+      if (secWlFilter === 'cidr' && !String(w.cidr || '').includes('/')) return false;
+      if (secWlSearch) {
+        const q = secWlSearch.toLowerCase();
+        if (!`${w.cidr || ''} ${w.remark || ''} ${(w.resolved_ips || []).join(' ')}`.toLowerCase().includes(q)) return false;
+      }
+      return true;
+    });
+    const wrap = host.querySelector('#secWlTableWrap');
+    if (!list.length) {
+      wrap.innerHTML = `<div class="muted" style="padding:20px;text-align:center;font-size:12.5px">${wl.length === 0 ? '暂无白名单（添加后自动同步至防火墙联防全局白名单，永不误封）' : '暂无匹配当前筛选的白名单记录'}</div>`;
+      return;
+    }
+    wrap.innerHTML = `<table class="table bl-compact-table">
+      <thead><tr><th>IP / 网段 / 域名</th><th>原有标识</th><th>剩余时长</th><th>备注</th><th style="width:136px">操作</th></tr></thead>
+      <tbody>${list.map(w => {
+        const et = w.entry_type || 'static';
+        const s = String(w.cidr || '');
+        const kindTag = et === 'ddns'
+          ? '<span class="badge">域名</span>'
+          : `<span class="badge">${s.includes(':') ? 'IPv6' : 'IPv4'}</span>${s.includes('/') ? ' <span class="badge info">网段</span>' : ''}`;
+        const ddnsSub = et === 'ddns' && Array.isArray(w.resolved_ips) && w.resolved_ips.length
+          ? `<div class="mono" style="font-size:11px;color:var(--ui-ok);margin-top:2px">→ ${esc(w.resolved_ips.join(', '))}</div>`
+          : '';
+        return `<tr>
+          <td><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="mono" style="font-weight:600;word-break:break-all">${esc(w.cidr)}</span>${kindTag}</div>${ddnsSub}</td>
+          <td>${secWlOriginBadge(w)}</td>
+          <td>${w.expires_at ? `<span class="badge warn">⏳ ${esc(fmtWlRemainingText(w.expires_at))}</span>` : '<span class="badge ok">♾️ 永久</span>'}</td>
+          <td class="muted" style="max-width:220px;word-break:break-word">${esc(w.remark || '-')}</td>
+          <td><div class="btn-row" style="gap:5px">
+            ${w._src === 'fw' ? `<button class="btn sm" data-swl-edit="${w.id}">改时长</button>` : ''}
+            <button class="btn danger sm" data-wl-del="${w.id}" data-wl-src="${w._src}">移出</button>
+          </div></td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table>`;
+
+    wrap.querySelectorAll('[data-swl-edit]').forEach(btn => {
+      btn.onclick = () => {
+        const rec = wl.find(x => x._src === 'fw' && String(x.id) === String(btn.dataset.swlEdit));
+        if (rec) openSecEditWhitelistExpiryModal(rec, () => renderSecurityView(secContainer));
+      };
+    });
+    wrap.querySelectorAll('[data-wl-del]').forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          if (btn.dataset.wlSrc === 'fw') {
+            await api(`/api/firewall/whitelist?id=${btn.dataset.wlDel}`, { method: 'DELETE' });
+          } else {
+            await api(`/api/security/whitelist/${btn.dataset.wlDel}`, { method: 'DELETE' });
+          }
+          toast('已移出白名单并同步防火墙', 'ok');
+          renderSecurityView(secContainer);
+        } catch (e) { toast(e.message, 'err'); }
+      };
+    });
+  };
+
+  let st = null;
+  host.querySelector('#secWlSearch').oninput = (e) => {
+    secWlSearch = e.target.value;
+    clearTimeout(st);
+    st = setTimeout(paintRows, 100);
+  };
+  host.querySelectorAll('[data-swlf]').forEach(btn => {
+    btn.onclick = () => {
+      secWlFilter = btn.dataset.swlf;
+      host.querySelectorAll('[data-swlf]').forEach(x => x.classList.toggle('primary', x.dataset.swlf === secWlFilter));
+      paintRows();
+    };
+  });
+
   host.querySelector('#btnWlAddSelf').onclick = async () => {
     try { await api('/api/security/whitelist', { method: 'POST', json: { cidr: 'self', remark: '管理员当前 IP' } }); toast('已加入白名单并同步防火墙', 'ok'); renderSecurityView(secContainer); }
     catch (e) { toast(e.message, 'err'); }
@@ -748,12 +953,7 @@ function renderWhitelistTab(host, data) {
     try { await api('/api/security/whitelist', { method: 'POST', json: { cidr, remark } }); toast('已加入白名单并同步防火墙', 'ok'); renderSecurityView(secContainer); }
     catch (e) { toast(e.message, 'err'); }
   };
-  host.querySelectorAll('[data-wl-del]').forEach(btn => {
-    btn.onclick = async () => {
-      try { await api(`/api/security/whitelist/${btn.dataset.wlDel}`, { method: 'DELETE' }); toast('已移出白名单并同步防火墙', 'ok'); renderSecurityView(secContainer); }
-      catch (e) { toast(e.message, 'err'); }
-    };
-  });
+  paintRows();
 }
 
 function renderEventsTab(host, data) {

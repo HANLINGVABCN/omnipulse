@@ -1427,6 +1427,28 @@ func (s *Store) GetFirewallWhitelistByID(id int64) (FirewallWhitelistRecord, err
 	return r, err
 }
 
+func (s *Store) UpdateFirewallWhitelistExpiry(id int64, expiresAt *time.Time) (FirewallWhitelistRecord, bool, error) {
+	if id <= 0 {
+		return FirewallWhitelistRecord{}, false, fmt.Errorf("invalid id")
+	}
+	var expVal any
+	if expiresAt != nil {
+		expVal = expiresAt.UTC()
+	}
+	res, err := s.db.Exec(`UPDATE firewall_whitelist SET expires_at=? WHERE id=?`, expVal, id)
+	if err != nil {
+		return FirewallWhitelistRecord{}, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return FirewallWhitelistRecord{}, false, nil
+	}
+	rec, err := s.GetFirewallWhitelistByID(id)
+	if err != nil {
+		return FirewallWhitelistRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
 func (s *Store) RemoveFirewallWhitelistByCIDR(scope, cidr string) error {
 	if scope == "" { scope = "global" }
 	_, err := s.db.Exec(`DELETE FROM firewall_whitelist WHERE scope=? AND cidr=?`, scope, cidr)

@@ -33,6 +33,7 @@ func (s *Server) handleSecurityOverview(w http.ResponseWriter, r *http.Request) 
 	client := s.guard.ExtractClient(r)
 	bans, _ := s.store.ListGuardBans(r.URL.Query().Get("all") == "1")
 	wl, _ := s.store.ListGuardWhitelist()
+	fwWL, _ := s.store.ListFirewallWhitelist("global")
 	events, _ := s.store.QueryGuardEvents("all", "all", "", 80)
 
 	s.rtMu.RLock()
@@ -47,6 +48,7 @@ func (s *Server) handleSecurityOverview(w http.ResponseWriter, r *http.Request) 
 		"current_is_wl":         s.guard.IsWhitelisted(client.IP),
 		"bans":                  bans,
 		"whitelist":             wl,
+		"firewall_whitelist":    fwWL,
 		"recent_events":         events,
 		"totp_enabled":          totpOn,
 		"session_epoch":         epoch,

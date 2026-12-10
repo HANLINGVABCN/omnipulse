@@ -89,84 +89,92 @@ const knockWorkbenchHTMLTemplate = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<title>OmniPulse · 2FA 自助 IP 扫描与加白工作台</title>
+<title>OmniPulse · 2FA 加白工作台</title>
 <style>
 :root {
   --bg: #0b0f17;
-  --surface: #121826;
-  --surface-2: #182132;
-  --border: rgba(148, 163, 184, 0.16);
-  --border-strong: rgba(148, 163, 184, 0.28);
+  --surface: #111827;
+  --surface-2: #172033;
+  --surface-3: #1c273d;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.26);
   --text: #e8edf5;
-  --muted: #94a3b8;
+  --muted: #8b9bb4;
   --accent: #e2a85c;
-  --accent-bg: rgba(226, 168, 92, 0.14);
+  --accent-bg: rgba(226, 168, 92, 0.13);
   --ok: #10b981;
-  --ok-bg: rgba(16, 185, 129, 0.14);
+  --ok-bg: rgba(16, 185, 129, 0.13);
   --danger: #f43f5e;
   --danger-bg: rgba(244, 63, 94, 0.14);
   --warn: #f59e0b;
-  --warn-bg: rgba(245, 158, 11, 0.14);
+  --warn-bg: rgba(245, 158, 11, 0.13);
   --info: #38bdf8;
-  --info-bg: rgba(56, 189, 248, 0.14);
+  --info-bg: rgba(56, 189, 248, 0.12);
   --radius: 12px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
-  background: radial-gradient(circle at 12% 0%, rgba(226,168,92,0.09), transparent 36%), var(--bg);
+  background: radial-gradient(circle at 12% 0%, rgba(226,168,92,0.07), transparent 34%), var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-  line-height: 1.5;
+  line-height: 1.45;
   min-height: 100vh;
-  padding-bottom: 92px;
+  padding-bottom: 84px;
 }
 .wrap {
-  max-width: 960px;
+  max-width: 920px;
   margin: 0 auto;
-  padding: 20px 16px 32px;
+  padding: 14px 14px 28px;
 }
 .topbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: 10px;
+  margin-bottom: 12px;
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
 }
 .logo {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
   background: linear-gradient(135deg, #e2a85c, #b77729);
   color: #111;
   font-weight: 800;
+  font-size: 13px;
   display: flex;
   align-items: center;
   justify-content: center;
-  letter-spacing: -0.03em;
   flex-shrink: 0;
 }
 .brand h1 {
   margin: 0;
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 700;
+  line-height: 1.25;
 }
 .brand .sub {
-  font-size: 12.5px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 .btn-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 .btn {
   appearance: none;
@@ -174,17 +182,19 @@ body {
   background: var(--surface-2);
   color: var(--text);
   border-radius: 8px;
-  padding: 7px 12px;
-  font-size: 13px;
+  padding: 6px 11px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 5px;
   text-decoration: none;
+  white-space: nowrap;
   transition: border-color .15s, background .15s, opacity .15s;
 }
-.btn:hover:not(:disabled) { border-color: var(--accent); background: #1e293d; }
+.btn:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-3); }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn.primary {
   background: var(--accent);
@@ -193,57 +203,73 @@ body {
   font-weight: 700;
 }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.06); }
-.btn.ok { background: var(--ok-bg); border-color: rgba(16,185,129,0.45); color: #6ee7b7; }
-.btn.accent { background: var(--accent-bg); border-color: rgba(226,168,92,0.45); color: #f6cf92; }
-.btn.danger { background: var(--danger-bg); border-color: rgba(244,63,94,0.45); color: #fda4af; }
-.btn.sm { padding: 5px 10px; font-size: 12px; }
+.btn.ok { background: var(--ok-bg); border-color: rgba(16,185,129,0.4); color: #6ee7b7; }
+.btn.accent { background: var(--accent-bg); border-color: rgba(226,168,92,0.4); color: #f6cf92; }
+.btn.danger { background: var(--danger-bg); border-color: rgba(244,63,94,0.42); color: #fda4af; }
+.btn.ghost { background: transparent; border-color: var(--border); color: var(--muted); }
+.btn.ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: rgba(255,255,255,0.03); }
+.btn.sm { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+.btn.xs { padding: 3px 8px; font-size: 11.5px; border-radius: 6px; }
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
   font-weight: 600;
-  background: rgba(148,163,184,0.14);
+  background: rgba(148,163,184,0.12);
   color: var(--muted);
   white-space: nowrap;
+  line-height: 1.35;
 }
 .badge.ok { background: var(--ok-bg); color: #6ee7b7; }
 .badge.danger { background: var(--danger-bg); color: #fda4af; }
 .badge.warn { background: var(--warn-bg); color: #fcd34d; }
 .badge.info { background: var(--info-bg); color: #7dd3fc; }
 .badge.accent { background: var(--accent-bg); color: #f6cf92; }
+.tag-ch {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: rgba(11,15,23,0.55);
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+.tag-ch.ok { border-color: rgba(16,185,129,0.28); color: #86efac; }
+.tag-ch.info { border-color: rgba(56,189,248,0.28); color: #7dd3fc; }
+.tag-ch.accent { border-color: rgba(226,168,92,0.34); color: #f6cf92; }
+.tag-ch.warn { border-color: rgba(245,158,11,0.3); color: #fcd34d; }
 .mono { font-family: var(--mono); }
 .banner {
-  border-radius: var(--radius);
-  padding: 12px 14px;
-  margin-bottom: 14px;
-  font-size: 13px;
+  border-radius: 10px;
+  padding: 10px 13px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
   border: 1px solid var(--border);
   background: var(--surface);
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
 }
 .banner.rescue {
-  border-color: rgba(244, 63, 94, 0.45);
-  background: linear-gradient(90deg, rgba(244, 63, 94, 0.14), rgba(18, 24, 38, 0.95));
+  border-color: rgba(244, 63, 94, 0.42);
+  background: linear-gradient(90deg, rgba(244, 63, 94, 0.14), rgba(17, 24, 39, 0.96));
 }
 .banner.expired {
-  border-color: rgba(245, 158, 11, 0.5);
-  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.11);
 }
 .panel {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
   overflow: hidden;
 }
 .panel-head {
-  padding: 11px 14px;
+  padding: 10px 13px;
   border-bottom: 1px solid var(--border);
   display: flex;
   flex-wrap: wrap;
@@ -253,66 +279,87 @@ body {
   background: rgba(255,255,255,0.015);
 }
 .panel-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 .panel-body {
-  padding: 14px;
+  padding: 12px 13px;
+}
+
+/* Compact options bar */
+.opts-strip {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px 13px;
+  margin-bottom: 12px;
 }
 .opts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 12px;
+  grid-template-columns: 1fr 1fr 1.25fr;
+  gap: 8px 10px;
   align-items: end;
 }
 .field label {
   display: block;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--muted);
-  margin-bottom: 5px;
+  margin-bottom: 4px;
 }
 .input, select, textarea {
   width: 100%;
   background: var(--bg);
   border: 1px solid var(--border-strong);
   color: var(--text);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 13px;
+  border-radius: 7px;
+  padding: 6px 9px;
+  font-size: 12.5px;
   outline: none;
 }
 .input:focus, select:focus, textarea:focus {
   border-color: var(--accent);
 }
-.check-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  cursor: pointer;
-  user-select: none;
-  padding: 8px 0;
-}
-.check-line input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
-.scan-bar {
+.opts-foot {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+}
+.check-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: #cbd5e1;
+  cursor: pointer;
+  user-select: none;
+}
+.check-line input { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+
+/* Scan status */
+.scan-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
   color: var(--muted);
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .progress-track {
-  height: 4px;
+  height: 3px;
   background: rgba(148,163,184,0.14);
   border-radius: 999px;
   overflow: hidden;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 .progress-fill {
   height: 100%;
@@ -320,113 +367,171 @@ body {
   background: linear-gradient(90deg, var(--accent), #38bdf8);
   transition: width .2s ease;
 }
-.ip-list {
+
+/* Subnet grouped list (always expanded, uncollapsed) */
+.group-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-.ip-card {
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--border-strong);
+.subnet-group {
+  border: 1px solid var(--border-strong);
   border-radius: 10px;
   background: var(--surface-2);
-  padding: 12px 14px;
+  overflow: hidden;
+  transition: border-color .15s;
+}
+.subnet-group.has-banned {
+  border-color: rgba(244, 63, 94, 0.36);
+}
+.subnet-group.subnet-checked {
+  border-color: rgba(226, 168, 92, 0.65);
+}
+.subnet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  background: rgba(11, 15, 23, 0.52);
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--info);
+}
+.subnet-group.has-banned .subnet-head { border-left-color: var(--danger); }
+.subnet-group.subnet-wl .subnet-head { border-left-color: var(--ok); }
+.subnet-group.subnet-checked .subnet-head {
+  background: rgba(226, 168, 92, 0.09);
+  border-left-color: var(--accent);
+}
+.subnet-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.subnet-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.subnet-cidr {
+  font-family: var(--mono);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  word-break: break-all;
+}
+.prefix-seg {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg);
+}
+.prefix-seg button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.prefix-seg button.active {
+  background: var(--accent-bg);
+  color: #f6cf92;
+}
+.subnet-members {
+  display: flex;
+  flex-direction: column;
+}
+.ip-row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  transition: border-color .15s, background .15s;
+  gap: 8px 10px;
+  padding: 10px 12px 10px 18px;
+  border-top: 1px solid rgba(148, 163, 184, 0.09);
+  transition: background .12s;
 }
-.ip-card.selected {
-  border-color: rgba(226,168,92,0.55);
-  background: rgba(226,168,92,0.06);
+.ip-row:first-child { border-top: 0; }
+.ip-row.selected {
+  background: rgba(226, 168, 92, 0.08);
 }
-.ip-card.is-banned {
-  border-left-color: var(--danger);
+.ip-row.is-banned {
+  background: rgba(244, 63, 94, 0.05);
 }
-.ip-card.is-whitelisted {
-  border-left-color: var(--ok);
+.ip-row.is-banned.selected {
+  background: rgba(226, 168, 92, 0.11);
 }
 .ip-left {
   display: flex;
   align-items: flex-start;
-  gap: 11px;
+  gap: 9px;
   min-width: 0;
-  flex: 1 1 320px;
+  flex: 1 1 260px;
 }
-.ip-cb {
-  width: 18px;
-  height: 18px;
-  margin-top: 3px;
+.row-cb {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
   accent-color: var(--accent);
   cursor: pointer;
   flex-shrink: 0;
 }
-.ip-main { min-width: 0; flex: 1; }
-.ip-addr-row {
+.ip-body {
+  min-width: 0;
+  flex: 1;
+}
+.ip-main-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 6px;
+  gap: 6px;
 }
 .ip-addr {
   font-family: var(--mono);
-  font-size: 15.5px;
+  font-size: 14px;
   font-weight: 700;
+  color: var(--text);
   word-break: break-all;
 }
-.tags-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-.meta-line {
-  font-size: 12px;
-  color: var(--muted);
-}
-.cidr-pills {
+.ip-meta-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
+  gap: 5px;
+  margin-top: 5px;
 }
-.pill {
-  border: 1px solid var(--border-strong);
-  background: var(--bg);
-  color: var(--muted);
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-size: 11.5px;
-  font-family: var(--mono);
-  cursor: pointer;
-}
-.pill.active {
-  border-color: var(--accent);
-  color: #f6cf92;
-  background: var(--accent-bg);
-  font-weight: 600;
-}
-.ip-actions {
+.row-actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: 6px;
   flex-shrink: 0;
 }
+.meta-line {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Probe details & bottom tools */
 .probe-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 .probe-chip {
-  font-size: 11.5px;
-  padding: 5px 8px;
-  border-radius: 7px;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
   background: rgba(11,15,23,0.65);
   border: 1px solid var(--border);
   display: flex;
@@ -434,62 +539,97 @@ body {
   justify-content: space-between;
   gap: 6px;
 }
-.probe-chip .st-ok { color: #6ee7b7; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
+.probe-chip .st-ok { color: #6ee7b7; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 115px; }
 .probe-chip .st-fail { color: var(--muted); }
 .probe-chip .st-run { color: #fcd34d; }
 details summary {
   cursor: pointer;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: 12px;
   user-select: none;
 }
-pre.codebox {
-  margin: 8px 0 0;
-  padding: 10px 12px;
+.manual-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.manual-row textarea {
+  flex: 1;
+  min-height: 36px;
+  resize: vertical;
+}
+.link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
   border-radius: 8px;
   background: var(--bg);
   border: 1px solid var(--border);
-  font-family: var(--mono);
+}
+.link-row + .link-row { margin-top: 8px; }
+.link-val {
   font-size: 12px;
-  color: #cbd5e1;
-  overflow-x: auto;
-  white-space: pre-wrap;
+  min-width: 0;
+  flex: 1 1 220px;
   word-break: break-all;
 }
+.link-lbl {
+  font-size: 11px;
+  color: var(--muted);
+  display: block;
+  margin-bottom: 2px;
+}
+
+/* Sticky bar */
 .sticky-bar {
   position: fixed;
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(11, 15, 23, 0.94);
+  background: rgba(11, 15, 23, 0.95);
   backdrop-filter: blur(10px);
   border-top: 1px solid var(--border-strong);
-  padding: 11px 16px;
+  padding: 10px 14px;
   z-index: 50;
 }
 .sticky-inner {
-  max-width: 960px;
+  max-width: 920px;
   margin: 0 auto;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
+.sticky-summary {
+  min-width: 0;
+  flex: 1;
+  font-size: 12.5px;
+}
+.sticky-targets {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .toast-wrap {
   position: fixed;
-  top: 14px;
-  right: 14px;
+  top: 12px;
+  right: 12px;
   z-index: 99;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-width: 360px;
+  max-width: min(360px, calc(100vw - 24px));
 }
 .toast {
-  padding: 10px 13px;
+  padding: 9px 12px;
   border-radius: 9px;
-  font-size: 13px;
+  font-size: 12.5px;
   border: 1px solid var(--border-strong);
   background: #162033;
   color: var(--text);
@@ -500,13 +640,19 @@ pre.codebox {
 .toast.warn { border-color: rgba(245,158,11,0.55); background: #2b210e; color: #fde68a; }
 .empty-box {
   text-align: center;
-  padding: 28px 16px;
+  padding: 24px 14px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 @media (max-width: 640px) {
-  .ip-actions { width: 100%; flex-direction: row; justify-content: flex-end; }
-  .sticky-inner { justify-content: space-between; }
+  .wrap { padding: 12px 10px 24px; }
+  .opts-grid { grid-template-columns: 1fr 1fr; }
+  .opts-grid .field-remark { grid-column: 1 / -1; }
+  .subnet-head { padding: 9px 10px; }
+  .ip-row { padding: 9px 10px 9px 14px; }
+  .row-actions { width: 100%; justify-content: flex-end; }
+  .manual-row { flex-direction: column; }
+  .sticky-inner { gap: 8px; }
 }
 </style>
 </head>
@@ -517,98 +663,90 @@ pre.codebox {
     <div class="brand">
       <div class="logo">OP</div>
       <div>
-        <h1>🔐 2FA 自助 IP 扫描与加白工作台</h1>
+        <h1>🔐 2FA IP 加白工作台</h1>
         <div class="sub">
-          2FA 校验已通过 · <span id="countdownBadge" class="badge accent">⏳ 剩余 --:--</span>
-          <span class="badge" style="margin-left:4px">动态保留上限 <span id="maxKeepLabel">10</span> 条</span>
+          <span id="countdownBadge" class="badge accent">⏳ 剩余 --:--</span>
+          <span class="badge">上限 <span id="maxKeepLabel">10</span> 条</span>
         </div>
       </div>
     </div>
     <div class="btn-row">
-      <button type="button" id="btnRescan" class="btn">🔄 重新扫描全部 IP</button>
-      <a href="/" class="btn ok">🌐 进入面板</a>
-      <button type="button" id="btnRevoke" class="btn danger">🔒 销毁会话</button>
+      <button type="button" id="btnRescan" class="btn sm">🔄 重扫</button>
+      <a href="/" class="btn sm ok">🌐 面板</a>
+      <button type="button" id="btnRevoke" class="btn sm danger">🔒 销毁</button>
     </div>
   </div>
 
   <div id="rescueBanner" class="banner rescue" style="display:none">
-    <div>
-      <strong>🛡️ 黑名单自救模式已触发</strong><br>
-      <span style="color:#fecdd3">检测到你当前访问来源 IP（<code class="mono" id="rescueIP"></code>）处于黑名单封禁中，已凭有效 2FA 临时放行进入本工作台。勾选下方需要放行的 IP 点击添加，将立即加白并同步全网解封。</span>
-    </div>
+    <strong>🛡️ 黑名单自救模式：</strong>
+    <span style="color:#fecdd3">来源 IP <code class="mono" id="rescueIP"></code> 处于封禁中，已凭 2FA 临时放行。勾选下方网段或单 IP 加白即可同步解封。</span>
   </div>
 
   <div id="expiredBanner" class="banner expired" style="display:none">
-    <div>
-      <strong>⏳ 当前临时会话已结束</strong><br>
-      <span style="color:#fde68a">请使用新的 6 位 2FA 验证码重新访问敲门链接以开启新会话。</span>
-    </div>
+    <strong>⏳ 临时会话已结束：</strong>
+    <span style="color:#fde68a">请使用新的 6 位 2FA 验证码重新打开敲门链接。</span>
   </div>
 
-  <div class="panel">
-    <div class="panel-head">
-      <div class="panel-title">⚙️ 加白参数设置</div>
-      <span class="badge info">全网防火墙实时同步</span>
+  <div class="opts-strip">
+    <div class="opts-grid">
+      <div class="field">
+        <label for="optMode">白名单类型</label>
+        <select id="optMode">
+          <option value="knock">2FA 动态敲门</option>
+          <option value="static">永久静态白名单</option>
+        </select>
+      </div>
+      <div class="field" id="ttlWrap">
+        <label for="optTTL">有效期</label>
+        <select id="optTTL">
+          <option value="default">默认</option>
+          <option value="1">1 小时</option>
+          <option value="6">6 小时</option>
+          <option value="24">24 小时</option>
+          <option value="168">7 天</option>
+          <option value="720">30 天</option>
+          <option value="0">永久（滚动上限）</option>
+        </select>
+      </div>
+      <div class="field field-remark">
+        <label for="optRemark">统一备注（可选）</label>
+        <input id="optRemark" class="input" placeholder="留空自动按来源标注">
+      </div>
     </div>
-    <div class="panel-body">
-      <div class="opts-grid">
-        <div class="field">
-          <label for="optMode">白名单类型</label>
-          <select id="optMode">
-            <option value="knock">🔐 2FA 动态敲门（受有效期与上限管理）</option>
-            <option value="static">🛡️ 永久静态白名单（永不过期、不自动淘汰）</option>
-          </select>
-        </div>
-        <div class="field" id="ttlWrap">
-          <label for="optTTL">动态敲门有效期</label>
-          <select id="optTTL">
-            <option value="default">沿用系统默认</option>
-            <option value="1">1 小时</option>
-            <option value="6">6 小时</option>
-            <option value="24">24 小时（1 天）</option>
-            <option value="168">7 天（168 小时）</option>
-            <option value="720">30 天（720 小时）</option>
-            <option value="0">永久有效（仅随上限滚动）</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="optRemark">统一备注（可选，留空自动按通道标注）</label>
-          <input id="optRemark" class="input" placeholder="如：家里宽带 / 台湾住宅 / 手机5G">
-        </div>
-      </div>
-      <div style="margin-top:8px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
-        <label class="check-line">
-          <input type="checkbox" id="optUnban" checked>
-          <span>🔓 加白同时自动移出全局黑名单（立即刷新全网节点 nftables，秒级恢复连通）</span>
-        </label>
-      </div>
+    <div class="opts-foot">
+      <label class="check-line">
+        <input type="checkbox" id="optUnban" checked>
+        <span>🔓 加白同时自动移出黑名单（实时同步全网防火墙）</span>
+      </label>
+      <span class="meta-line">同网段仅分组展示 · 入库保持独立不合并</span>
     </div>
   </div>
 
   <div class="panel">
     <div class="panel-head">
       <div class="panel-title">
-        📡 自动扫描到的所有出口 IP
-        <span id="foundCountBadge" class="badge accent">0 个</span>
+        📡 扫描到的出口 IP
+        <span id="foundCountBadge" class="badge accent">0 IP</span>
       </div>
       <div class="btn-row">
-        <button type="button" id="btnSelectAll" class="btn sm accent">全选</button>
-        <button type="button" id="btnSelectBanned" class="btn sm danger">勾选被封 IP</button>
-        <button type="button" id="btnSelectUnwhitelisted" class="btn sm">勾选未加白</button>
-        <button type="button" id="btnSelectClear" class="btn sm">清空勾选</button>
+        <button type="button" id="btnSelectAllIPs" class="btn xs accent">全选单IP</button>
+        <button type="button" id="btnSelectAllSubnets" class="btn xs">全选网段</button>
+        <button type="button" id="btnSelectBanned" class="btn xs danger">仅被封</button>
+        <button type="button" id="btnSelectUnwhitelisted" class="btn xs">未加白</button>
+        <button type="button" id="btnSelectClear" class="btn xs ghost">清空</button>
       </div>
     </div>
     <div class="panel-body">
       <div class="scan-bar">
-        <span id="scanStatusText">正在并发扫描国内直连 IPv4/IPv6、海外代理/住宅 IPv4/IPv6、Cloudflare 与 WebRTC 出口…</span>
-        <span id="scanProgressText" class="mono">探测源 0 / 0</span>
+        <span id="scanStatusText">正在并发探测国内直连、海外代理/住宅与 WebRTC 出口…</span>
+        <span id="scanProgressText" class="mono">0 / 0</span>
       </div>
-      <div class="progress-track"><div id="scanProgressFill" class="progress-fill"></div></div>
-      <div id="ipCards" class="ip-list">
+      <div id="scanProgressTrack" class="progress-track"><div id="scanProgressFill" class="progress-fill"></div></div>
+      <div id="ipCards" class="group-list">
         <div class="empty-box">正在探测中，请稍候…</div>
       </div>
-      <details style="margin-top:14px">
-        <summary>查看各探测通道明细（无 Cookie / 无 Referer，纯只读检测）</summary>
+      <details style="margin-top:12px">
+        <summary>查看探测源明细（纯只读 · 无 Cookie / Referer）</summary>
         <div id="probeDetails" class="probe-grid"></div>
       </details>
     </div>
@@ -616,44 +754,40 @@ pre.codebox {
 
   <div class="panel">
     <div class="panel-head">
-      <div class="panel-title">✍️ 手动补充添加 IP / CIDR</div>
-      <span class="badge">支持 IPv4 / IPv6 / 网段（如 /24、/64、/56）</span>
+      <div class="panel-title">✍️ 手动补充添加</div>
+      <span class="badge">IPv4 / IPv6 / CIDR</span>
     </div>
     <div class="panel-body">
-      <div class="field" style="margin-bottom:10px">
-        <label for="manualIPs">输入一个或多个 IP / 网段（逗号、空格或换行分隔，例如其他浏览器的住宅 IP 或宽带前缀）</label>
-        <textarea id="manualIPs" rows="2" class="mono" placeholder="例：2001:db8:abcd:100::/56, 203.0.113.10"></textarea>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
-        <span class="meta-line">提示：按上方已选的白名单类型、有效期和自动解封选项提交。</span>
-        <button type="button" id="btnManualAdd" class="btn primary">＋ 手动加入白名单</button>
+      <div class="manual-row">
+        <textarea id="manualIPs" rows="1" class="mono" placeholder="输入 IP 或网段（逗号/空格/换行分隔），如 2001:db8:abcd:100::/56, 203.0.113.10"></textarea>
+        <button type="button" id="btnManualAdd" class="btn primary">＋ 加入</button>
       </div>
     </div>
   </div>
 
   <div class="panel">
     <div class="panel-head">
-      <div class="panel-title">⚡ 完整敲门链接与本地自动敲门助手</div>
+      <div class="panel-title">🔗 完整链接与本地定时助手</div>
       <span class="badge info">Win / Linux / Termux</span>
     </div>
-    <div class="panel-body" style="display:flex;flex-direction:column;gap:10px">
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:8px;background:var(--bg);border:1px solid var(--border)">
-        <div style="font-size:12.5px;min-width:0;word-break:break-all">
-          <span class="meta-line">完整敲门链接：</span>
+    <div class="panel-body">
+      <div class="link-row">
+        <div class="link-val">
+          <span class="link-lbl">完整敲门链接</span>
           <code id="fullKnockUrlText" class="mono" style="color:var(--accent)"></code>
         </div>
         <div class="btn-row">
-          <button type="button" id="btnCopyKnockFull" class="btn sm">📋 复制完整链接</button>
+          <button type="button" id="btnCopyKnockFull" class="btn xs">复制链接</button>
         </div>
       </div>
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:8px;background:var(--bg);border:1px solid var(--border)">
-        <div style="font-size:12.5px;min-width:0;word-break:break-all">
-          <span class="meta-line">本地 Web 定时助手（安全加密存密钥 · 含脚本与文档）：</span><br>
+      <div class="link-row">
+        <div class="link-val">
+          <span class="link-lbl">本地定时助手（脚本 + 说明文档）</span>
           <a id="helperRepoLink" href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="mono" style="color:var(--info);text-decoration:underline">https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper</a>
         </div>
         <div class="btn-row">
-          <button type="button" id="btnCopyHelperRepo" class="btn sm">📋 复制仓库链接</button>
-          <a href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="btn sm accent">打开 GitHub ↗</a>
+          <button type="button" id="btnCopyHelperRepo" class="btn xs">复制</button>
+          <a href="https://github.com/HANLINGVABCN/omnipulse/tree/main/tools/knock-helper" target="_blank" rel="noopener noreferrer" class="btn xs accent">GitHub ↗</a>
         </div>
       </div>
     </div>
@@ -662,13 +796,11 @@ pre.codebox {
 
 <div class="sticky-bar">
   <div class="sticky-inner">
-    <div style="font-size:13px">
-      已勾选 <strong id="selectedCount" style="color:var(--accent)">0</strong> 项
-      <span id="selectedHint" class="meta-line" style="margin-left:6px">请手动勾选要放行的 IP 或直接点单卡右侧按钮</span>
+    <div class="sticky-summary">
+      <div>已选 <strong id="selectedCount" style="color:var(--accent)">0</strong> 项 <span id="selectedBreakdown" class="meta-line"></span></div>
+      <span id="selectedHint" class="sticky-targets">勾选网段或单个 IP，或点击右侧按钮单独添加</span>
     </div>
-    <div class="btn-row">
-      <button type="button" id="btnApplySelected" class="btn primary" disabled>✅ 将勾选 IP 加入白名单</button>
-    </div>
+    <button type="button" id="btnApplySelected" class="btn primary" disabled>✅ 加入白名单</button>
   </div>
 </div>
 
@@ -677,7 +809,9 @@ pre.codebox {
   const BOOT = __KNOCK_BOOTSTRAP_JSON__;
   const state = {
     sessionAlive: true,
-    ipMap: new Map(),      // ip -> { ip, family, channels: Set, geo: string, inspect: obj|null, selectedCidr: ip, checked: bool, busy: bool }
+    ipMap: new Map(),         // ip -> { ip, family, groupKey, channels: Set, geo, inspect, checked, busy }
+    subnetMap: new Map(),     // groupKey -> { key, family, prefixBits, checked, busy }
+    subnetInspect: new Map(), // cidr -> { cidr, family, whitelisted, whitelist_type, whitelist_match, banned, ban_reason }
     probeStates: [],
     inspectTimer: null,
     scanning: false,
@@ -695,19 +829,81 @@ pre.codebox {
     el.className = 'toast ' + (kind || '');
     el.textContent = msg;
     box.appendChild(el);
-    setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 220); }, 3600);
+    setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 220); }, 3400);
   }
 
   function isValidIPv4(s) {
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) return false;
     return s.split('.').every(n => Number(n) >= 0 && Number(n) <= 255);
   }
-  function isValidIPv6(s) {
-    if (!s || !s.includes(':') || /[^0-9a-fA-F:]/.test(s)) return false;
-    if ((s.match(/::/g) || []).length > 1) return false;
-    const parts = s.split(':').filter(Boolean);
-    return parts.length >= 1 && parts.length <= 8 && parts.every(p => p.length <= 4);
+
+  function expandIPv6(raw) {
+    if (!raw || !raw.includes(':') || /[^0-9a-fA-F:]/.test(raw)) return null;
+    const halves = raw.split('::');
+    if (halves.length > 2) return null;
+    const left = halves[0] ? halves[0].split(':') : [];
+    const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+    const validatePart = p => p.length >= 1 && p.length <= 4 && /^[0-9a-fA-F]+$/.test(p);
+    if (!left.every(validatePart) || !right.every(validatePart)) return null;
+    let groups;
+    if (halves.length === 1) {
+      if (left.length !== 8) return null;
+      groups = left;
+    } else {
+      const missing = 8 - (left.length + right.length);
+      if (missing < 1) return null;
+      groups = left.concat(Array(missing).fill('0'), right);
+    }
+    return groups.map(h => parseInt(h, 16));
   }
+
+  // RFC 5952 canonical IPv6 compression
+  function compressIPv6(groups) {
+    let bestStart = -1, bestLen = 0, curStart = -1, curLen = 0;
+    for (let i = 0; i < 8; i++) {
+      if (groups[i] === 0) {
+        if (curStart === -1) { curStart = i; curLen = 1; }
+        else curLen++;
+        if (curLen > bestLen) { bestStart = curStart; bestLen = curLen; }
+      } else {
+        curStart = -1; curLen = 0;
+      }
+    }
+    const hex = groups.map(g => g.toString(16));
+    if (bestLen < 2) return hex.join(':');
+    const pre = hex.slice(0, bestStart).join(':');
+    const post = hex.slice(bestStart + bestLen).join(':');
+    return pre + '::' + post;
+  }
+
+  function maskIPv6Groups(groups, bits) {
+    const out = groups.slice();
+    for (let i = 0; i < 8; i++) {
+      const bitStart = i * 16;
+      if (bits <= bitStart) {
+        out[i] = 0;
+      } else if (bits < bitStart + 16) {
+        const keep = bits - bitStart;
+        const mask = (0xffff << (16 - keep)) & 0xffff;
+        out[i] = out[i] & mask;
+      }
+    }
+    return out;
+  }
+
+  function computeSubnetCIDR(ip, family, prefixBits) {
+    if (family === 'v4') {
+      const p = ip.split('.').map(Number);
+      if (p.length !== 4) return ip + '/32';
+      if (prefixBits === 24) return p[0] + '.' + p[1] + '.' + p[2] + '.0/24';
+      return ip + '/32';
+    }
+    const groups = expandIPv6(ip);
+    if (!groups) return ip + '/128';
+    const masked = maskIPv6Groups(groups, prefixBits);
+    return compressIPv6(masked) + '/' + prefixBits;
+  }
+
   function isNonRoutable(ip) {
     if (isValidIPv4(ip)) {
       const p = ip.split('.').map(Number);
@@ -719,6 +915,7 @@ pre.codebox {
     const low = ip.toLowerCase();
     return low === '::' || low === '::1' || low.startsWith('fe80:') || low.startsWith('ff');
   }
+
   function isPrivateLAN(ip) {
     if (isNonRoutable(ip)) return true;
     if (isValidIPv4(ip)) {
@@ -732,14 +929,43 @@ pre.codebox {
     const low = ip.toLowerCase();
     return low.startsWith('fc') || low.startsWith('fd');
   }
+
   function normalizeIP(raw) {
     const s = String(raw || '').trim().replace(/^\[|\]$/g, '');
-    if (isValidIPv4(s)) return { ip: s, family: 'v4' };
-    if (isValidIPv6(s)) return { ip: s.toLowerCase(), family: 'v6' };
+    if (isValidIPv4(s)) {
+      return { ip: s.split('.').map(n => String(Number(n))).join('.'), family: 'v4' };
+    }
+    const g6 = expandIPv6(s);
+    if (g6) {
+      return { ip: compressIPv6(g6), family: 'v6' };
+    }
     return null;
   }
 
-  function channelBadgeClass(ch) {
+  function ensureSubnetState(groupKey, family) {
+    let sub = state.subnetMap.get(groupKey);
+    if (!sub) {
+      sub = {
+        key: groupKey,
+        family,
+        prefixBits: family === 'v6' ? 64 : 24,
+        checked: false,
+        busy: false,
+      };
+      state.subnetMap.set(groupKey, sub);
+    }
+    return sub;
+  }
+
+  function getSubnetTargetCIDR(sub, sampleIP) {
+    if (sub.family === 'v4') return sub.key;
+    if (sub.prefixBits === 64) return sub.key;
+    if (sampleIP) return computeSubnetCIDR(sampleIP, 'v6', sub.prefixBits);
+    const baseAddr = sub.key.split('/')[0];
+    return computeSubnetCIDR(baseAddr, 'v6', sub.prefixBits);
+  }
+
+  function channelTagClass(ch) {
     if (ch.includes('国内直连')) return 'ok';
     if (ch.includes('海外') || ch.includes('代理') || ch.includes('住宅')) return 'info';
     if (ch.includes('面板来源')) return 'accent';
@@ -750,15 +976,19 @@ pre.codebox {
   function recordDiscoveredIP(rawIP, channelLabel, geoHint) {
     const norm = normalizeIP(rawIP);
     if (!norm || isNonRoutable(norm.ip)) return false;
+    const baseBits = norm.family === 'v6' ? 64 : 24;
+    const groupKey = computeSubnetCIDR(norm.ip, norm.family, baseBits);
+    ensureSubnetState(groupKey, norm.family);
+
     let entry = state.ipMap.get(norm.ip);
     if (!entry) {
       entry = {
         ip: norm.ip,
         family: norm.family,
+        groupKey,
         channels: new Set(),
         geo: '',
         inspect: null,
-        selectedCidr: norm.ip,
         checked: false,
         busy: false,
       };
@@ -807,7 +1037,6 @@ pre.codebox {
   }
 
   const PROBES = [
-    // Domestic Direct IPv4
     { id: 'cn_v4_yhl', label: '国内直连 IPv4 (樱花落)', channel: '国内直连 IPv4', url: 'https://v4.yinghualuo.cn/bejson', parse: t => { const d = JSON.parse(t); return { ip: d.ip, geo: d.location || '' }; } },
     { id: 'cn_v4_ddns', label: '国内直连 IPv4 (DNSPod)', channel: '国内直连 IPv4', url: 'https://ipv4.ddnspod.com/', parse: parsePlainIP },
     { id: 'cn_v4_zx', label: '国内直连 IPv4 (ZXInc)', channel: '国内直连 IPv4', url: 'https://v4.ip.zxinc.org/getip', parse: parsePlainIP },
@@ -815,13 +1044,11 @@ pre.codebox {
     { id: 'cn_v4_mir6', label: '国内直连 IPv4 (Mir6)', channel: '国内直连 IPv4', url: 'https://ipv4.ip.mir6.com/', parse: parsePlainIP },
     { id: 'cn_v4_ipw', label: '国内直连 IPv4 (IPW)', channel: '国内直连 IPv4', url: 'https://4.ipw.cn/', parse: parsePlainIP },
 
-    // Domestic Direct IPv6
     { id: 'cn_v6_yhl', label: '国内直连 IPv6 (樱花落)', channel: '国内直连 IPv6', url: 'https://v6.yinghualuo.cn/bejson', parse: t => { const d = JSON.parse(t); return { ip: d.ip, geo: d.location || '' }; } },
     { id: 'cn_v6_zx', label: '国内直连 IPv6 (ZXInc)', channel: '国内直连 IPv6', url: 'https://v6.ip.zxinc.org/getip', parse: parsePlainIP },
     { id: 'cn_v6_mir6', label: '国内直连 IPv6 (Mir6)', channel: '国内直连 IPv6', url: 'https://ipv6.ip.mir6.com/', parse: parsePlainIP },
     { id: 'cn_v6_ipw', label: '国内直连 IPv6 (IPW)', channel: '国内直连 IPv6', url: 'https://6.ipw.cn/', parse: parsePlainIP },
 
-    // Overseas / Proxy / Residential IPv4
     { id: 'px_v4_ipify', label: '海外/代理 IPv4 (ipify)', channel: '海外/代理 IPv4', url: 'https://api4.ipify.org?format=json', parse: t => ({ ip: (JSON.parse(t) || {}).ip || '', geo: '' }) },
     { id: 'px_v4_ipsb', label: '海外/代理 IPv4 (ip.sb)', channel: '海外/代理 IPv4', url: 'https://api-ipv4.ip.sb/ip', parse: parsePlainIP },
     { id: 'px_v4_ican', label: '海外/代理 IPv4 (icanhazip)', channel: '海外/代理 IPv4', url: 'https://ipv4.icanhazip.com/', parse: parsePlainIP },
@@ -830,14 +1057,12 @@ pre.codebox {
     { id: 'px_v4_ipinfo', label: '海外/代理 IPv4 (ipinfo)', channel: '海外/代理 IPv4', url: 'https://ipinfo.io/ip', parse: parsePlainIP },
     { id: 'px_v4_myip', label: '海外/代理 IPv4 (myip.la)', channel: '海外/代理 IPv4', url: 'https://v4.myip.la/', parse: parsePlainIP },
 
-    // Overseas / Proxy / Residential IPv6
     { id: 'px_v6_ipify', label: '海外/代理 IPv6 (ipify)', channel: '海外/代理 IPv6', url: 'https://api6.ipify.org?format=json', parse: t => ({ ip: (JSON.parse(t) || {}).ip || '', geo: '' }) },
     { id: 'px_v6_ipsb', label: '海外/代理 IPv6 (ip.sb)', channel: '海外/代理 IPv6', url: 'https://api-ipv6.ip.sb/ip', parse: parsePlainIP },
     { id: 'px_v6_ican', label: '海外/代理 IPv6 (icanhazip)', channel: '海外/代理 IPv6', url: 'https://ipv6.icanhazip.com/', parse: parsePlainIP },
     { id: 'px_v6_ident', label: '海外/代理 IPv6 (ident.me)', channel: '海外/代理 IPv6', url: 'https://v6.ident.me/', parse: parsePlainIP },
     { id: 'px_v6_myip', label: '海外/代理 IPv6 (myip.la)', channel: '海外/代理 IPv6', url: 'https://v6.myip.la/', parse: parsePlainIP },
 
-    // Overseas GeoIP & Dual-stack enrichment
     { id: 'geo_ipsb', label: '海外 GeoIP (ip.sb)', channel: '海外/代理出口', url: 'https://api.ip.sb/geoip', parse: t => { const d = JSON.parse(t) || {}; const geo = [d.country_code || d.country, d.city || d.region, d.organization || d.isp].filter(Boolean).join(' · '); return { ip: d.ip || '', geo }; } },
     { id: 'geo_cf', label: 'Cloudflare 双栈', channel: '海外/代理出口', url: 'https://www.cloudflare.com/cdn-cgi/trace', parse: parseTrace },
     { id: 'geo_ifcfg', label: '海外双栈 (ifconfig.me)', channel: '海外/代理出口', url: 'https://ifconfig.me/ip', parse: parsePlainIP },
@@ -870,8 +1095,7 @@ pre.codebox {
             finish();
             return;
           }
-          const cand = ev.candidate.candidate;
-          const parts = cand.split(' ');
+          const parts = ev.candidate.candidate.split(' ');
           if (parts.length >= 5) {
             const addr = parts[4];
             if (addr && !addr.endsWith('.local')) {
@@ -895,7 +1119,7 @@ pre.codebox {
     host.innerHTML = state.probeStates.map(p => {
       let cls = 'st-run', txt = '探测中…';
       if (p.status === 'ok') { cls = 'st-ok'; txt = p.ip || 'OK'; }
-      else if (p.status === 'fail') { cls = 'st-fail'; txt = '无响应/不支持'; }
+      else if (p.status === 'fail') { cls = 'st-fail'; txt = '无响应'; }
       return '<div class="probe-chip"><span>' + esc(p.label) + '</span><span class="' + cls + '" title="' + esc(txt) + '">' + esc(txt) + '</span></div>';
     }).join('');
   }
@@ -903,10 +1127,16 @@ pre.codebox {
   function updateScanProgress() {
     const total = state.probeStates.length;
     const finished = state.probeStates.filter(p => p.status !== 'running').length;
-    document.getElementById('scanProgressText').textContent = '探测源 ' + finished + ' / ' + total;
+    document.getElementById('scanProgressText').textContent = finished + ' / ' + total;
     document.getElementById('scanProgressFill').style.width = total ? Math.round((finished / total) * 100) + '%' : '0%';
+    const track = document.getElementById('scanProgressTrack');
     if (finished >= total && total > 0) {
-      document.getElementById('scanStatusText').textContent = '扫描完成 · 共识别到 ' + state.ipMap.size + ' 个不重复公网出口 IP（请按需手动勾选或点击单卡按钮添加）';
+      track.style.display = 'none';
+      const groups = buildSubnetGroups();
+      document.getElementById('scanStatusText').textContent =
+        '扫描完成 · 共 ' + state.ipMap.size + ' 个 IP，归属 ' + groups.length + ' 个网段（可单独选网段或单 IP，也可同时选）';
+    } else {
+      track.style.display = '';
     }
   }
 
@@ -914,9 +1144,9 @@ pre.codebox {
     if (state.scanning) return;
     state.scanning = true;
     document.getElementById('btnRescan').disabled = true;
-    document.getElementById('scanStatusText').textContent = '正在并发扫描国内直连 IPv4/IPv6、海外代理/住宅 IPv4/IPv6、Cloudflare 与 WebRTC 出口…';
+    document.getElementById('scanProgressTrack').style.display = '';
+    document.getElementById('scanStatusText').textContent = '正在并发探测国内直连、海外代理/住宅与 WebRTC 出口…';
 
-    // Always seed the server-seen source IP first
     if (BOOT.server_ip) {
       recordDiscoveredIP(BOOT.server_ip, '面板来源', '');
     }
@@ -998,17 +1228,24 @@ pre.codebox {
   async function inspectAllDiscovered() {
     const ips = Array.from(state.ipMap.keys());
     if (!ips.length || !state.sessionAlive) return;
+    const extraCidrs = [];
+    state.subnetMap.forEach(sub => {
+      extraCidrs.push(getSubnetTargetCIDR(sub, ''));
+    });
     try {
-      const data = await callSessionAPI('inspect', { ips });
+      const data = await callSessionAPI('inspect', { ips, cidrs: extraCidrs });
       if (data && Array.isArray(data.items)) {
         for (const it of data.items) {
           const entry = state.ipMap.get(it.ip);
-          if (entry) {
-            entry.inspect = it;
-          }
+          if (entry) entry.inspect = it;
         }
-        renderIPCards();
       }
+      if (data && data.subnets && typeof data.subnets === 'object') {
+        Object.keys(data.subnets).forEach(k => {
+          state.subnetInspect.set(k, data.subnets[k]);
+        });
+      }
+      renderIPCards();
     } catch {
       // ignore transient errors during background inspect
     }
@@ -1027,28 +1264,33 @@ pre.codebox {
     return opts;
   }
 
-  function buildAutoRemark(entry, cidr) {
+  function buildIPAutoRemark(entry) {
     const manual = document.getElementById('optRemark').value.trim();
     if (manual) return manual;
     const chs = Array.from(entry.channels);
     const base = chs.length ? chs.slice(0, 2).join('+') : (entry.family === 'v6' ? 'IPv6' : 'IPv4');
-    const suffix = cidr.includes('/') ? ' [' + cidr.split('/')[1] + '段]' : '';
     const geo = entry.geo ? ' · ' + entry.geo : '';
-    return ('2FA自助: ' + base + suffix + geo).slice(0, 120);
+    return ('2FA自助: ' + base + geo).slice(0, 120);
   }
 
-  function cidrPillLabel(cidr, family) {
-    if (!cidr.includes('/')) return family === 'v6' ? '单 IP (/128)' : '单 IP (/32)';
-    return '/' + cidr.split('/')[1] + ' 网段';
+  function buildSubnetAutoRemark(group, targetCidr) {
+    const manual = document.getElementById('optRemark').value.trim();
+    if (manual) return manual;
+    const chSet = new Set();
+    let geo = '';
+    group.members.forEach(m => {
+      m.channels.forEach(c => chSet.add(c));
+      if (!geo && m.geo) geo = m.geo;
+    });
+    const chs = Array.from(chSet);
+    const base = chs.length ? chs.slice(0, 2).join('+') : (group.sub.family === 'v6' ? 'IPv6' : 'IPv4');
+    const suffix = ' [/' + targetCidr.split('/')[1] + '段]';
+    const geoPart = geo ? ' · ' + geo : '';
+    return ('2FA自助: ' + base + suffix + geoPart).slice(0, 120);
   }
 
-  function renderIPCards() {
-    const host = document.getElementById('ipCards');
-    const list = Array.from(state.ipMap.values());
-    document.getElementById('foundCountBadge').textContent = list.length + ' 个';
-
-    // Sort priority: banned first -> unwhitelisted -> whitelisted; v6/v4 clear grouping
-    list.sort((a, b) => {
+  function sortMembers(members) {
+    return members.sort((a, b) => {
       const aBan = a.inspect && a.inspect.banned ? 1 : 0;
       const bBan = b.inspect && b.inspect.banned ? 1 : 0;
       if (aBan !== bBan) return bBan - aBan;
@@ -1060,80 +1302,201 @@ pre.codebox {
       if (aSrv !== bSrv) return bSrv - aSrv;
       return a.ip.localeCompare(b.ip);
     });
+  }
 
-    if (!list.length) {
-      host.innerHTML = '<div class="empty-box">暂未扫到公网出口 IP，可点击上方「重新扫描」或在下方手动输入。</div>';
+  function buildSubnetGroups() {
+    const buckets = new Map();
+    state.ipMap.forEach(entry => {
+      let arr = buckets.get(entry.groupKey);
+      if (!arr) {
+        arr = [];
+        buckets.set(entry.groupKey, arr);
+      }
+      arr.push(entry);
+    });
+
+    const groups = [];
+    buckets.forEach((members, key) => {
+      sortMembers(members);
+      const sub = ensureSubnetState(key, members[0].family);
+      const targetCidr = getSubnetTargetCIDR(sub, members[0].ip);
+      const subIns = state.subnetInspect.get(targetCidr) || null;
+      const bannedMemberCount = members.filter(m => m.inspect && m.inspect.banned).length;
+      const unwhitelistedMemberCount = members.filter(m => !(m.inspect && m.inspect.whitelisted)).length;
+      const hasServerIP = members.some(m => m.channels.has('面板来源'));
+      groups.push({
+        key,
+        sub,
+        targetCidr,
+        subIns,
+        members,
+        bannedMemberCount,
+        unwhitelistedMemberCount,
+        hasServerIP,
+      });
+    });
+
+    groups.sort((a, b) => {
+      const aBan = (a.subIns && a.subIns.banned ? 1 : 0) + a.bannedMemberCount;
+      const bBan = (b.subIns && b.subIns.banned ? 1 : 0) + b.bannedMemberCount;
+      if ((aBan > 0) !== (bBan > 0)) return bBan - aBan;
+      const aUnwl = a.unwhitelistedMemberCount > 0 ? 1 : 0;
+      const bUnwl = b.unwhitelistedMemberCount > 0 ? 1 : 0;
+      if (aUnwl !== bUnwl) return bUnwl - aUnwl;
+      if (a.hasServerIP !== b.hasServerIP) return (b.hasServerIP ? 1 : 0) - (a.hasServerIP ? 1 : 0);
+      if (a.members.length !== b.members.length) return b.members.length - a.members.length;
+      return a.key.localeCompare(b.key);
+    });
+    return groups;
+  }
+
+  function wlTypeText(t) {
+    return ({ static: '永久白名单', knock: '2FA 敲门', ddns: 'DDNS 白名单', mesh: '组内互信' })[t] || '已加白';
+  }
+
+  function renderIPCards() {
+    const host = document.getElementById('ipCards');
+    const groups = buildSubnetGroups();
+    const totalIPs = state.ipMap.size;
+    document.getElementById('foundCountBadge').textContent =
+      groups.length > 0 ? (totalIPs + ' IP · ' + groups.length + ' 网段') : '0 IP';
+
+    if (!groups.length) {
+      host.innerHTML = '<div class="empty-box">暂未扫到公网出口 IP，可点击上方「重扫」或在下方手动补充。</div>';
       updateStickyBar();
       return;
     }
 
-    host.innerHTML = list.map(entry => {
-      const ins = entry.inspect;
-      const isBanned = !!(ins && ins.banned);
-      const isWL = !!(ins && ins.whitelisted);
-      const cardCls = ['ip-card'];
-      if (entry.checked) cardCls.push('selected');
-      if (isBanned) cardCls.push('is-banned');
-      else if (isWL) cardCls.push('is-whitelisted');
+    host.innerHTML = groups.map(g => {
+      const { sub, targetCidr, subIns, members, bannedMemberCount } = g;
+      const subBanned = !!(subIns && subIns.banned);
+      const subWL = !!(subIns && subIns.whitelisted);
+      const grpCls = ['subnet-group'];
+      if (subBanned || bannedMemberCount > 0) grpCls.push('has-banned');
+      if (subWL) grpCls.push('subnet-wl');
+      if (sub.checked) grpCls.push('subnet-checked');
 
-      let statusBadges = '<span class="badge">状态检测中…</span>';
-      if (ins) {
-        const parts = [];
-        if (isBanned) {
-          parts.push('<span class="badge danger" title="' + esc(ins.ban_reason || '') + '">🚫 黑名单封禁中' + (ins.ban_reason ? '：' + esc(ins.ban_reason) : '') + '</span>');
-        }
-        if (isWL) {
-          const wlLabelMap = { static: '永久白名单', knock: '2FA 敲门白名单', ddns: 'DDNS 白名单', mesh: '组内互信节点' };
-          const wlText = wlLabelMap[ins.whitelist_type] || '已在白名单';
-          const matchTxt = ins.whitelist_match && ins.whitelist_match !== entry.ip ? ' (' + ins.whitelist_match + ')' : '';
-          parts.push('<span class="badge ok">✅ ' + esc(wlText + matchTxt) + '</span>');
-        } else if (!isBanned) {
-          parts.push('<span class="badge warn">⚪ 未在白名单</span>');
-        }
-        statusBadges = parts.join(' ');
-      }
+      const famBadge = '<span class="badge">' + (sub.family === 'v6' ? 'IPv6 网段' : 'IPv4 网段') + '</span>';
+      const cntBadge = members.length > 1
+        ? '<span class="badge info">同段 ' + members.length + ' IP</span>'
+        : '<span class="badge">1 IP</span>';
 
-      const channelBadges = Array.from(entry.channels).map(ch =>
-        '<span class="badge ' + channelBadgeClass(ch) + '">' + esc(ch) + '</span>'
-      ).join('');
-      const famBadge = '<span class="badge">' + (entry.family === 'v6' ? 'IPv6' : 'IPv4') + '</span>';
-
-      const suggestions = (ins && Array.isArray(ins.suggested_cidrs) && ins.suggested_cidrs.length)
-        ? ins.suggested_cidrs
-        : [entry.ip];
-      if (!suggestions.includes(entry.selectedCidr)) {
-        entry.selectedCidr = suggestions[0];
-      }
-
-      const pillsHTML = suggestions.length > 1
-        ? '<div class="cidr-pills"><span class="meta-line">放行范围：</span>' + suggestions.map(c =>
-            '<button type="button" class="pill ' + (entry.selectedCidr === c ? 'active' : '') + '" data-pick-ip="' + esc(entry.ip) + '" data-cidr="' + esc(c) + '">' + esc(cidrPillLabel(c, entry.family)) + '</button>'
-          ).join('') +
-          (entry.selectedCidr.includes('/') ? '<span class="meta-line mono" style="color:var(--accent)">→ ' + esc(entry.selectedCidr) + '</span>' : '') +
-          (entry.family === 'v6' ? '<span class="meta-line">（家宽 IPv6 后缀常变，推荐选 /64 或 /56）</span>' : '') +
-          '</div>'
+      const prefixToggle = sub.family === 'v6'
+        ? '<span class="prefix-seg" title="切换该网段放行掩码">' +
+            '<button type="button" data-sub-prefix="' + esc(sub.key) + '" data-bits="64" class="' + (sub.prefixBits === 64 ? 'active' : '') + '">/64</button>' +
+            '<button type="button" data-sub-prefix="' + esc(sub.key) + '" data-bits="56" class="' + (sub.prefixBits === 56 ? 'active' : '') + '">/56</button>' +
+          '</span>'
         : '';
 
-      const actionBtnText = entry.busy
-        ? '处理中…'
-        : (isBanned ? '🔓 加白并解封' : (isWL && entry.selectedCidr === entry.ip ? '↻ 续期/覆盖' : '＋ 添加白名单'));
-      const actionBtnCls = isBanned ? 'btn sm danger' : (isWL && entry.selectedCidr === entry.ip ? 'btn sm' : 'btn sm primary');
+      const subStatusParts = [];
+      if (subBanned) {
+        subStatusParts.push('<span class="badge danger" title="' + esc(subIns.ban_reason || '') + '">🚫 网段封禁</span>');
+      } else if (bannedMemberCount > 0) {
+        subStatusParts.push('<span class="badge danger">⚠️ 含 ' + bannedMemberCount + ' 个被封</span>');
+      }
+      if (subIns) {
+        if (subWL) {
+          const matchTxt = subIns.whitelist_match && subIns.whitelist_match !== targetCidr ? ' (' + subIns.whitelist_match + ')' : '';
+          subStatusParts.push('<span class="badge ok">✅ ' + esc(wlTypeText(subIns.whitelist_type) + matchTxt) + '</span>');
+        } else if (!subBanned) {
+          subStatusParts.push('<span class="badge warn">网段未加白</span>');
+        }
+      }
 
-      return '<div class="' + cardCls.join(' ') + '">' +
-        '<div class="ip-left">' +
-          '<input type="checkbox" class="ip-cb" data-cb-ip="' + esc(entry.ip) + '" ' + (entry.checked ? 'checked' : '') + ' ' + (!state.sessionAlive ? 'disabled' : '') + '>' +
-          '<div class="ip-main">' +
-            '<div class="ip-addr-row"><span class="ip-addr">' + esc(entry.ip) + '</span>' + famBadge + statusBadges + '</div>' +
-            '<div class="tags-row">' + channelBadges + (entry.geo ? '<span class="badge">📍 ' + esc(entry.geo) + '</span>' : '') + '</div>' +
-            pillsHTML +
+      const subBtnText = sub.busy
+        ? '处理中…'
+        : (subBanned || bannedMemberCount > 0 ? '🔓 加白网段' : (subWL ? '↻ 续期网段' : '＋ 加白网段'));
+      const subBtnCls = (subBanned || bannedMemberCount > 0)
+        ? 'btn xs danger'
+        : (subWL ? 'btn xs' : 'btn xs accent');
+
+      const membersHTML = members.map(entry => {
+        const ins = entry.inspect;
+        const isBanned = !!(ins && ins.banned);
+        const isWL = !!(ins && ins.whitelisted);
+        const rowCls = ['ip-row'];
+        if (entry.checked) rowCls.push('selected');
+        if (isBanned) rowCls.push('is-banned');
+
+        let statusHTML = '<span class="badge">检测中…</span>';
+        if (ins) {
+          const parts = [];
+          if (isBanned) {
+            parts.push('<span class="badge danger" title="' + esc(ins.ban_reason || '') + '">🚫 封禁' + (ins.ban_reason ? '：' + esc(ins.ban_reason) : '') + '</span>');
+          }
+          if (isWL) {
+            const matchTxt = ins.whitelist_match && ins.whitelist_match !== entry.ip ? ' (' + ins.whitelist_match + ')' : '';
+            parts.push('<span class="badge ok">✅ ' + esc(wlTypeText(ins.whitelist_type) + matchTxt) + '</span>');
+          } else if (!isBanned) {
+            parts.push('<span class="badge warn">未加白</span>');
+          }
+          statusHTML = parts.join('');
+        }
+
+        const chTags = Array.from(entry.channels).map(ch =>
+          '<span class="tag-ch ' + channelTagClass(ch) + '">' + esc(ch) + '</span>'
+        ).join('');
+        const geoTag = entry.geo ? '<span class="tag-ch">📍 ' + esc(entry.geo) + '</span>' : '';
+
+        const ipBtnText = entry.busy
+          ? '处理中…'
+          : (isBanned ? '🔓 加白解封' : (isWL ? '↻ 续期' : '＋ 加白'));
+        const ipBtnCls = isBanned ? 'btn xs danger' : (isWL ? 'btn xs' : 'btn xs primary');
+
+        return '<div class="' + rowCls.join(' ') + '">' +
+          '<div class="ip-left">' +
+            '<input type="checkbox" class="row-cb" data-cb-ip="' + esc(entry.ip) + '" ' + (entry.checked ? 'checked' : '') + ' ' + (!state.sessionAlive ? 'disabled' : '') + '>' +
+            '<div class="ip-body">' +
+              '<div class="ip-main-line"><span class="ip-addr">' + esc(entry.ip) + '</span>' + statusHTML + '</div>' +
+              '<div class="ip-meta-line">' + chTags + geoTag + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="row-actions">' +
+            '<button type="button" class="' + ipBtnCls + '" data-add-ip="' + esc(entry.ip) + '" ' + (entry.busy || !state.sessionAlive ? 'disabled' : '') + '>' + ipBtnText + '</button>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+
+      return '<div class="' + grpCls.join(' ') + '">' +
+        '<div class="subnet-head">' +
+          '<div class="subnet-left">' +
+            '<input type="checkbox" class="row-cb" data-cb-subnet="' + esc(sub.key) + '" ' + (sub.checked ? 'checked' : '') + ' ' + (!state.sessionAlive ? 'disabled' : '') + '>' +
+            '<div class="subnet-info">' +
+              '<span class="subnet-cidr">' + esc(targetCidr) + '</span>' +
+              prefixToggle + famBadge + cntBadge + subStatusParts.join('') +
+            '</div>' +
+          '</div>' +
+          '<div class="row-actions">' +
+            '<button type="button" class="' + subBtnCls + '" data-add-subnet="' + esc(sub.key) + '" ' + (sub.busy || !state.sessionAlive ? 'disabled' : '') + '>' + subBtnText + '</button>' +
           '</div>' +
         '</div>' +
-        '<div class="ip-actions">' +
-          '<button type="button" class="' + actionBtnCls + '" data-add-one="' + esc(entry.ip) + '" ' + (entry.busy || !state.sessionAlive ? 'disabled' : '') + '>' + actionBtnText + '</button>' +
-        '</div>' +
+        '<div class="subnet-members">' + membersHTML + '</div>' +
       '</div>';
     }).join('');
 
+    host.querySelectorAll('[data-cb-subnet]').forEach(cb => {
+      cb.onchange = () => {
+        const sub = state.subnetMap.get(cb.dataset.cbSubnet);
+        if (sub) {
+          sub.checked = cb.checked;
+          renderIPCards();
+        }
+      };
+    });
+    host.querySelectorAll('[data-sub-prefix]').forEach(btn => {
+      btn.onclick = () => {
+        const sub = state.subnetMap.get(btn.dataset.subPrefix);
+        const bits = Number(btn.dataset.bits);
+        if (sub && (bits === 64 || bits === 56) && sub.prefixBits !== bits) {
+          sub.prefixBits = bits;
+          renderIPCards();
+          scheduleInspect();
+        }
+      };
+    });
+    host.querySelectorAll('[data-add-subnet]').forEach(btn => {
+      btn.onclick = () => addSingleSubnet(btn.dataset.addSubnet);
+    });
     host.querySelectorAll('[data-cb-ip]').forEach(cb => {
       cb.onchange = () => {
         const entry = state.ipMap.get(cb.dataset.cbIp);
@@ -1143,29 +1506,65 @@ pre.codebox {
         }
       };
     });
-    host.querySelectorAll('[data-pick-ip]').forEach(btn => {
-      btn.onclick = () => {
-        const entry = state.ipMap.get(btn.dataset.pickIp);
-        if (entry) {
-          entry.selectedCidr = btn.dataset.cidr;
-          renderIPCards();
-        }
-      };
-    });
-    host.querySelectorAll('[data-add-one]').forEach(btn => {
-      btn.onclick = () => addSingleEntry(btn.dataset.addOne);
+    host.querySelectorAll('[data-add-ip]').forEach(btn => {
+      btn.onclick = () => addSingleIP(btn.dataset.addIp);
     });
     updateStickyBar();
   }
 
+  // Collect selected subnets + selected single IPs independently (NEVER merge single IPs into subnets!)
+  function collectSelectedTargets() {
+    const groups = buildSubnetGroups();
+    const out = [];
+    let subnetCount = 0;
+    let ipCount = 0;
+    const seenExact = new Set();
+
+    groups.forEach(g => {
+      if (g.sub.checked) {
+        if (!seenExact.has(g.targetCidr)) {
+          seenExact.add(g.targetCidr);
+          out.push({
+            kind: 'subnet',
+            key: g.key,
+            cidr: g.targetCidr,
+            remark: buildSubnetAutoRemark(g, g.targetCidr),
+          });
+          subnetCount++;
+        }
+      }
+      g.members.forEach(entry => {
+        if (entry.checked) {
+          if (!seenExact.has(entry.ip)) {
+            seenExact.add(entry.ip);
+            out.push({
+              kind: 'ip',
+              key: entry.ip,
+              cidr: entry.ip,
+              remark: buildIPAutoRemark(entry),
+            });
+            ipCount++;
+          }
+        }
+      });
+    });
+
+    return { items: out, subnetCount, ipCount };
+  }
+
   function updateStickyBar() {
-    const selected = Array.from(state.ipMap.values()).filter(e => e.checked);
-    document.getElementById('selectedCount').textContent = String(selected.length);
+    const sel = collectSelectedTargets();
+    const total = sel.items.length;
+    document.getElementById('selectedCount').textContent = String(total);
+    const parts = [];
+    if (sel.subnetCount > 0) parts.push(sel.subnetCount + ' 网段');
+    if (sel.ipCount > 0) parts.push(sel.ipCount + ' 单IP');
+    document.getElementById('selectedBreakdown').textContent = parts.length ? '（' + parts.join(' · ') + '）' : '';
     const btn = document.getElementById('btnApplySelected');
-    btn.disabled = !state.sessionAlive || selected.length === 0;
-    document.getElementById('selectedHint').textContent = selected.length > 0
-      ? '目标：' + selected.map(e => e.selectedCidr).join(', ')
-      : '请手动勾选要放行的 IP 或直接点单卡右侧按钮';
+    btn.disabled = !state.sessionAlive || total === 0;
+    document.getElementById('selectedHint').textContent = total > 0
+      ? sel.items.map(x => x.cidr).join(', ')
+      : '勾选网段或单个 IP，或点击右侧按钮单独添加';
   }
 
   async function submitItems(items, onDone) {
@@ -1176,10 +1575,10 @@ pre.codebox {
     const unbanCnt = Array.isArray(res.unbanned_cidrs) ? res.unbanned_cidrs.length : 0;
     const errs = (res.results || []).filter(r => !r.ok);
     if (okCnt > 0) {
-      let msg = '✅ 已同步全集群白名单 ' + okCnt + ' 项';
-      if (unbanCnt > 0) msg += '，并立即解封黑名单 ' + unbanCnt + ' 项';
+      let msg = '✅ 已同步全网白名单 ' + okCnt + ' 项（独立保存）';
+      if (unbanCnt > 0) msg += '，并解封 ' + unbanCnt + ' 项';
       if (Array.isArray(res.pruned_cidrs) && res.pruned_cidrs.length > 0) {
-        msg += '（超上限自动淘汰旧敲门 ' + res.pruned_cidrs.length + ' 项）';
+        msg += '（淘汰旧敲门 ' + res.pruned_cidrs.length + ' 项）';
       }
       toast(msg, 'ok');
     }
@@ -1190,13 +1589,13 @@ pre.codebox {
     if (onDone) onDone(res);
   }
 
-  async function addSingleEntry(ip) {
+  async function addSingleIP(ip) {
     const entry = state.ipMap.get(ip);
     if (!entry || entry.busy) return;
     entry.busy = true;
     renderIPCards();
     try {
-      await submitItems([{ cidr: entry.selectedCidr, remark: buildAutoRemark(entry, entry.selectedCidr) }]);
+      await submitItems([{ cidr: entry.ip, remark: buildIPAutoRemark(entry) }]);
       entry.checked = false;
     } catch (err) {
       toast(err.message || '提交失败', 'err');
@@ -1206,21 +1605,37 @@ pre.codebox {
     }
   }
 
+  async function addSingleSubnet(groupKey) {
+    const group = buildSubnetGroups().find(g => g.key === groupKey);
+    if (!group || group.sub.busy) return;
+    group.sub.busy = true;
+    renderIPCards();
+    try {
+      await submitItems([{ cidr: group.targetCidr, remark: buildSubnetAutoRemark(group, group.targetCidr) }]);
+      group.sub.checked = false;
+    } catch (err) {
+      toast(err.message || '提交失败', 'err');
+    } finally {
+      group.sub.busy = false;
+      renderIPCards();
+    }
+  }
+
   async function addSelectedEntries() {
-    const selected = Array.from(state.ipMap.values()).filter(e => e.checked);
-    if (!selected.length) return;
+    const sel = collectSelectedTargets();
+    if (!sel.items.length) return;
     const btn = document.getElementById('btnApplySelected');
     btn.disabled = true;
-    btn.textContent = '正在同步全网防火墙…';
+    btn.textContent = '同步中…';
     try {
-      const items = selected.map(e => ({ cidr: e.selectedCidr, remark: buildAutoRemark(e, e.selectedCidr) }));
-      await submitItems(items);
-      selected.forEach(e => { e.checked = false; });
+      await submitItems(sel.items.map(x => ({ cidr: x.cidr, remark: x.remark })));
+      state.subnetMap.forEach(s => { s.checked = false; });
+      state.ipMap.forEach(e => { e.checked = false; });
       renderIPCards();
     } catch (err) {
       toast(err.message || '批量提交失败', 'err');
     } finally {
-      btn.textContent = '✅ 将勾选 IP 加入白名单';
+      btn.textContent = '✅ 加入白名单';
       updateStickyBar();
     }
   }
@@ -1273,7 +1688,7 @@ pre.codebox {
       }
       const m = Math.floor(remain / 60);
       const s = remain % 60;
-      el.textContent = '⏳ 会话剩余 ' + m + ':' + String(s).padStart(2, '0');
+      el.textContent = '⏳ 剩余 ' + m + ':' + String(s).padStart(2, '0');
       remain--;
       setTimeout(tick, 1000);
     };
@@ -1285,7 +1700,7 @@ pre.codebox {
   const ttlDefOpt = document.querySelector('#optTTL option[value="default"]');
   if (ttlDefOpt) {
     const d = Number(BOOT.default_ttl);
-    ttlDefOpt.textContent = d <= 0 ? '沿用系统默认（永久有效）' : '沿用系统默认（' + d + ' 小时）';
+    ttlDefOpt.textContent = d <= 0 ? '默认（永久）' : '默认（' + d + '小时）';
   }
   if (BOOT.was_banned) {
     document.getElementById('rescueBanner').style.display = '';
@@ -1303,31 +1718,44 @@ pre.codebox {
   document.getElementById('btnRescan').onclick = () => runAllScans();
   document.getElementById('btnApplySelected').onclick = () => addSelectedEntries();
   document.getElementById('btnManualAdd').onclick = () => addManualEntries();
-  document.getElementById('btnSelectAll').onclick = () => {
+
+  document.getElementById('btnSelectAllIPs').onclick = () => {
+    if (!state.ipMap.size) { toast('暂未扫描到可勾选的 IP', 'info'); return; }
     state.ipMap.forEach(e => { e.checked = true; });
     renderIPCards();
-    if (!state.ipMap.size) toast('暂未扫描到可勾选的 IP', 'info');
+  };
+  document.getElementById('btnSelectAllSubnets').onclick = () => {
+    if (!state.subnetMap.size) { toast('暂未扫描到可勾选的网段', 'info'); return; }
+    state.subnetMap.forEach(s => { s.checked = true; });
+    renderIPCards();
   };
   document.getElementById('btnSelectBanned').onclick = () => {
     let n = 0;
-    state.ipMap.forEach(e => { e.checked = !!(e.inspect && e.inspect.banned); if (e.checked) n++; });
+    state.subnetMap.forEach(s => { s.checked = false; });
+    state.ipMap.forEach(e => {
+      e.checked = !!(e.inspect && e.inspect.banned);
+      if (e.checked) n++;
+    });
     renderIPCards();
     if (!n) toast('当前没有检测到处于黑名单封禁状态的 IP', 'info');
   };
   document.getElementById('btnSelectUnwhitelisted').onclick = () => {
+    state.subnetMap.forEach(s => { s.checked = false; });
     state.ipMap.forEach(e => { e.checked = !(e.inspect && e.inspect.whitelisted); });
     renderIPCards();
   };
   document.getElementById('btnSelectClear').onclick = () => {
+    state.subnetMap.forEach(s => { s.checked = false; });
     state.ipMap.forEach(e => { e.checked = false; });
     renderIPCards();
   };
+
   document.getElementById('btnCopyKnockFull').onclick = async () => {
     try { await navigator.clipboard.writeText(knockFullTemplate); toast('已复制完整敲门链接模板', 'ok'); }
     catch { toast(knockFullTemplate, 'info'); }
   };
   document.getElementById('btnCopyHelperRepo').onclick = async () => {
-    try { await navigator.clipboard.writeText(helperRepoUrl); toast('已复制配套本地助手 GitHub 文件夹链接', 'ok'); }
+    try { await navigator.clipboard.writeText(helperRepoUrl); toast('已复制本地助手 GitHub 链接', 'ok'); }
     catch { toast(helperRepoUrl, 'info'); }
   };
   document.getElementById('btnRevoke').onclick = async () => {

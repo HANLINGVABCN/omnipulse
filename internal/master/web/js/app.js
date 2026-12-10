@@ -2,14 +2,14 @@ import { api, cancelAllFollowUpRefreshes, esc, getToken, isNavAbortedError, mark
 import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
 import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=79';
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
-import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=88';
-import { setSecurityTab } from './views/security.js?v=79';
+import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=90';
+import { setSecurityTab } from './views/security.js?v=90';
 import { renderProxyView, setProxySelectedNode } from './views/proxy.js?v=79';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79';
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=79';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=79';
-import { setDriveShelfVisible } from './drive-shelf.js?v=79';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=80';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=89';
+import { setDriveShelfVisible } from './drive-shelf.js?v=89';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=90';
 import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
 
 const VIEW_TITLES = {
