@@ -209,8 +209,20 @@ func TestOmniPulseMasterAgentFullE2E(t *testing.T) {
 		t.Fatalf("agent.New: %v", err)
 	}
 	agCtx, agCancel := context.WithCancel(context.Background())
-	defer agCancel()
-	go func() { _ = ag.Run(agCtx) }()
+	agDone := make(chan struct{})
+	go func() {
+		defer close(agDone)
+		_ = ag.Run(agCtx)
+	}()
+	defer func() {
+		agCancel()
+		select {
+		case <-agDone:
+		case <-time.After(3 * time.Second):
+		}
+		// Allow any in-flight config cache write goroutine to settle before t.TempDir() RemoveAll.
+		time.Sleep(80 * time.Millisecond)
+	}()
 
 	// Wait until Agent is online in Hub
 	deadline := time.Now().Add(8 * time.Second)
