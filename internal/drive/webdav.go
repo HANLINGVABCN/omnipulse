@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -57,7 +58,17 @@ type Service struct {
 const (
 	MeshRPCPath   = "/__op_mesh_rpc"
 	MeshRPCHeader = "X-OmniPulse-Mesh-RPC"
+	// WebDAVSubDir is the dedicated folder under each drive root for all WebDAV files.
+	WebDAVSubDir = "WebDAV"
 )
+
+func ensureWebDAVDir(root string) (string, error) {
+	davDir := filepath.Join(root, WebDAVSubDir)
+	if err := os.MkdirAll(davDir, 0o755); err != nil {
+		return "", err
+	}
+	return davDir, nil
+}
 
 // MeshRPCToken derives the shared secret header token used strictly between Master and Agent
 // when Drive RPC falls back over the encrypted EasyTier private mesh listener.
@@ -154,6 +165,10 @@ func (s *Service) Apply(ctx context.Context, cfg *protocol.DriveAgentConfig) err
 		s.requestedRoot = root
 		s.fallbackUsed = fallbackUsed
 	}
+	// Automatically ensure dedicated WebDAV folder exists under the drive root.
+	if _, dErr := ensureWebDAVDir(s.fs.RootDir()); dErr != nil {
+		s.logger.Warn("ensure WebDAV folder warning", "root", s.fs.RootDir(), "error", dErr)
+	}
 	cp := *cfg
 	s.cfg = &cp
 	s.lastErr = ""
@@ -219,12 +234,16 @@ func (s *Service) reconcileWebDAVLocked() {
 }
 
 func (s *Service) startWebDAVLocked(addr, root string) error {
+	davDir, err := ensureWebDAVDir(root)
+	if err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
 	davHandler := &webdav.Handler{
-		FileSystem: webdav.Dir(root),
+		FileSystem: webdav.Dir(davDir),
 		LockSystem: webdav.NewMemLS(),
 	}
 	muxHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -535,10 +554,15 @@ func (s *Service) handleWebDAVProxy(req protocol.RPCRequestPayload) protocol.RPC
 		httpReq.Host = hostVals[0]
 	}
 
+	davDir, err := ensureWebDAVDir(f.RootDir())
+	if err != nil {
+		return fail(fmt.Errorf("prepare WebDAV folder: %w", err))
+	}
+
 	rec := httptest.NewRecorder()
 	handler := &webdav.Handler{
 		Prefix:     prefix,
-		FileSystem: webdav.Dir(f.RootDir()),
+		FileSystem: webdav.Dir(davDir),
 		LockSystem: ls,
 	}
 	handler.ServeHTTP(rec, httpReq)

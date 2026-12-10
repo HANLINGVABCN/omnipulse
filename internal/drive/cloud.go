@@ -1715,11 +1715,49 @@ func copyCloudPath(ctx context.Context, p CloudProvider, srcRel, dstRel string, 
 	return p.Upload(ctx, dstRel, rc, sz)
 }
 
+func cloudWebDAVPath(rel string) string {
+	rel = cleanRelPath(rel)
+	if rel == "" {
+		return WebDAVSubDir
+	}
+	return WebDAVSubDir + "/" + rel
+}
+
+func stripCloudWebDAVPrefix(p string) string {
+	p = cleanRelPath(p)
+	if p == WebDAVSubDir {
+		return ""
+	}
+	if strings.HasPrefix(p, WebDAVSubDir+"/") {
+		return strings.TrimPrefix(p, WebDAVSubDir+"/")
+	}
+	return p
+}
+
+func ensureCloudWebDAVDir(ctx context.Context, p CloudProvider) {
+	if _, isS3 := p.(*s3Provider); isS3 {
+		if entries, err := p.List(ctx, ""); err == nil {
+			for _, it := range entries {
+				if it.IsDir && it.Name == WebDAVSubDir {
+					return
+				}
+			}
+		}
+		_ = p.Mkdir(ctx, WebDAVSubDir)
+		return
+	}
+	if _, err := p.List(ctx, WebDAVSubDir); err == nil {
+		return
+	}
+	_ = p.Mkdir(ctx, WebDAVSubDir)
+}
+
 func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p CloudProvider) {
 	prefix = strings.TrimRight(prefix, "/")
 	encPrefix := "/" + encodePathSegments(strings.TrimPrefix(prefix, "/"))
 	rel := strings.TrimPrefix(r.URL.Path, prefix)
 	rel = cleanRelPath(rel)
+	davRel := cloudWebDAVPath(rel)
 
 	switch r.Method {
 	case http.MethodOptions:
@@ -1737,27 +1775,28 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 		var entries []CloudEntry
 		isDir := true
 		if rel == "" {
+			ensureCloudWebDAVDir(r.Context(), p)
 			if depth != "0" {
 				var err error
-				entries, err = p.List(r.Context(), "")
+				entries, err = p.List(r.Context(), WebDAVSubDir)
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusBadGateway)
 					return
 				}
 			}
 		} else {
-			list, err := p.List(r.Context(), rel)
+			list, err := p.List(r.Context(), davRel)
 			if err == nil {
 				if depth != "0" {
 					entries = list
 				}
 			} else {
 				// Could be a single file; inspect parent
-				parent := path.Dir(rel)
+				parent := path.Dir(davRel)
 				if parent == "." {
-					parent = ""
+					parent = WebDAVSubDir
 				}
-				base := path.Base(rel)
+				base := path.Base(davRel)
 				pList, pErr := p.List(r.Context(), parent)
 				if pErr != nil {
 					http.Error(w, pErr.Error(), http.StatusNotFound)
@@ -1817,7 +1856,11 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 		if isDir {
 			writeResp(baseHref, true, 0, time.Now().UTC(), "")
 			for _, it := range entries {
-				eh := encPrefix + "/" + encodePathSegments(it.Path)
+				clientRel := stripCloudWebDAVPrefix(it.Path)
+				if clientRel == "" {
+					continue
+				}
+				eh := encPrefix + "/" + encodePathSegments(clientRel)
 				if it.IsDir {
 					eh += "/"
 				}
@@ -1834,10 +1877,11 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 
 	case http.MethodGet, http.MethodHead:
 		if rel == "" {
+			ensureCloudWebDAVDir(r.Context(), p)
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		res, err := DownloadCloud(r.Context(), p, rel, r.Header.Get("Range"))
+		res, err := DownloadCloud(r.Context(), p, davRel, r.Header.Get("Range"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
@@ -1882,7 +1926,8 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 			http.Error(w, "invalid target path", http.StatusBadRequest)
 			return
 		}
-		if err := p.Upload(r.Context(), rel, r.Body, r.ContentLength); err != nil {
+		ensureCloudWebDAVDir(r.Context(), p)
+		if err := p.Upload(r.Context(), davRel, r.Body, r.ContentLength); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -1894,7 +1939,8 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 			http.Error(w, "invalid dir path", http.StatusBadRequest)
 			return
 		}
-		if err := p.Mkdir(r.Context(), rel); err != nil {
+		ensureCloudWebDAVDir(r.Context(), p)
+		if err := p.Mkdir(r.Context(), davRel); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -1903,10 +1949,10 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 
 	case http.MethodDelete:
 		if rel == "" {
-			http.Error(w, "cannot delete drive root", http.StatusForbidden)
+			http.Error(w, "cannot delete WebDAV root", http.StatusForbidden)
 			return
 		}
-		if err := p.Delete(r.Context(), rel); err != nil {
+		if err := p.Delete(r.Context(), davRel); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -1914,12 +1960,17 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 		return
 
 	case "MOVE":
+		if rel == "" {
+			http.Error(w, "cannot move WebDAV root", http.StatusForbidden)
+			return
+		}
 		newRel, ok := extractDAVDestinationRel(r.Header.Get("Destination"), prefix)
-		if !ok {
+		if !ok || newRel == "" {
 			http.Error(w, "missing Destination", http.StatusBadRequest)
 			return
 		}
-		if err := p.Rename(r.Context(), rel, newRel); err != nil {
+		ensureCloudWebDAVDir(r.Context(), p)
+		if err := p.Rename(r.Context(), davRel, cloudWebDAVPath(newRel)); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -1927,16 +1978,21 @@ func ServeCloudWebDAV(w http.ResponseWriter, r *http.Request, prefix string, p C
 		return
 
 	case "COPY":
+		if rel == "" {
+			http.Error(w, "cannot copy WebDAV root", http.StatusForbidden)
+			return
+		}
 		newRel, ok := extractDAVDestinationRel(r.Header.Get("Destination"), prefix)
-		if !ok {
+		if !ok || newRel == "" {
 			http.Error(w, "missing Destination", http.StatusBadRequest)
 			return
 		}
+		ensureCloudWebDAVDir(r.Context(), p)
 		depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
 		if depth == "" {
 			depth = "infinity"
 		}
-		if err := copyCloudPath(r.Context(), p, rel, newRel, depth, 16); err != nil {
+		if err := copyCloudPath(r.Context(), p, davRel, cloudWebDAVPath(newRel), depth, 16); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}

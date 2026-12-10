@@ -369,6 +369,18 @@
     }
   }, true);
 
+  window.addEventListener('omnipulse-add-selected-to-shelf', () => {
+    const items = collectSelectedItems();
+    try {
+      window.parent.postMessage({
+        type: 'omnipulse-shelf-collected',
+        mountId: MOUNT_ID,
+        mountName: MOUNT_NAME,
+        items,
+      }, window.location.origin);
+    } catch {}
+  });
+
   function mapPathsToShelfItems(selPaths) {
     const fm = window.__OP_FM;
     const allFiles = (fm && typeof fm.getFiles === 'function') ? (fm.getFiles() || []) : [];
@@ -488,8 +500,10 @@
     window.addEventListener('keydown', onKey, true);
   });
 
-  // Mobile touch long-press (300ms) drag from file list into floating shelf
-  // Quick vertical swipes continue scrolling the list natively without interruption.
+  // Mobile touch gesture coordination:
+  // - Quick vertical swipe -> native list scrolling
+  // - Hold still for 800ms -> opens file context menu (handled by drive setupTouch, NOT hijacked here)
+  // - Hold >= 280ms then move finger (>10px), OR deliberate horizontal swipe (>22px) -> drag into floating shelf
   document.addEventListener('touchstart', (e) => {
     if (!MOUNT_ID || e.touches.length !== 1) return;
     if (e.target.closest('button, input, textarea, select, a, .ctx-menu, .modal')) return;
@@ -502,23 +516,48 @@
     const startY = t0.clientY;
     let lastX = startX;
     let lastY = startY;
+    let dragArmed = false;
     let dragging = false;
-    let timer = null;
+    let armTimer = null;
+    let ctxGuardTimer = null;
+    let scrollAborted = false;
+
+    // Suppress native browser ~500ms touch callout/contextmenu while holding so our 800ms menu & drag work cleanly
+    const ctxMenuEl = document.getElementById('ctxMenu');
+    let suppressNativeCtx = true;
+    const onNativeCtx = (ev) => {
+      if (suppressNativeCtx && ev.target && ev.target.closest && ev.target.closest('#fileList .file-item')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+    window.addEventListener('contextmenu', onNativeCtx, true);
 
     const cleanup = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
+      suppressNativeCtx = false;
+      window.removeEventListener('contextmenu', onNativeCtx, true);
+      if (armTimer) {
+        clearTimeout(armTimer);
+        armTimer = null;
+      }
+      if (ctxGuardTimer) {
+        clearTimeout(ctxGuardTimer);
+        ctxGuardTimer = null;
       }
       window.removeEventListener('touchmove', onTouchMove, true);
       window.removeEventListener('touchend', onTouchEnd, true);
       window.removeEventListener('touchcancel', onTouchCancel, true);
       document.body.style.userSelect = '';
       activeIframeDrag = false;
+      window.__OP_SHELF_DRAGGING = false;
     };
 
     const startTouchDrag = () => {
-      timer = null;
+      if (dragging || scrollAborted) return;
+      if (ctxMenuEl && ctxMenuEl.classList.contains('show')) {
+        cleanup();
+        return;
+      }
       const items = buildItemsForPressedPath(pressedPath);
       if (!items.length) {
         cleanup();
@@ -526,12 +565,13 @@
       }
       dragging = true;
       activeIframeDrag = true;
+      window.__OP_SHELF_DRAGGING = true;
       suppressNextClickUntil = Date.now() + 700;
       suppressNextCtxUntil = Date.now() + 900;
       document.body.style.userSelect = 'none';
       document.documentElement.classList.add('op-shelf-suppress-hover');
       try {
-        if (navigator.vibrate) navigator.vibrate(24);
+        if (navigator.vibrate) navigator.vibrate(20);
       } catch {}
       try {
         window.parent.postMessage({
@@ -544,7 +584,23 @@
       } catch {}
     };
 
-    timer = setTimeout(startTouchDrag, 300);
+    // Arm drag after 280ms WITHOUT triggering drag yet — if user keeps holding still until 800ms, context menu opens!
+    armTimer = setTimeout(() => {
+      armTimer = null;
+      if (!scrollAborted && !(ctxMenuEl && ctxMenuEl.classList.contains('show'))) {
+        dragArmed = true;
+      }
+    }, 280);
+
+    // At 780ms, if still not dragging, yield cleanly to the 800ms context menu
+    ctxGuardTimer = setTimeout(() => {
+      ctxGuardTimer = null;
+      if (!dragging) {
+        dragArmed = false;
+        scrollAborted = true;
+        cleanup();
+      }
+    }, 780);
 
     const onTouchMove = (ev) => {
       if (!ev.touches || ev.touches.length !== 1) {
@@ -555,10 +611,25 @@
       lastX = t.clientX;
       lastY = t.clientY;
       if (!dragging) {
-        if (Math.hypot(lastX - startX, lastY - startY) > 10) {
-          // User is scrolling the list — abort long-press immediately
+        if (ctxMenuEl && ctxMenuEl.classList.contains('show')) {
           cleanup();
+          return;
         }
+        const dx = lastX - startX;
+        const dy = lastY - startY;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= 10) return;
+
+        // If user already held >= 280ms and now moves, OR performs deliberate horizontal swipe -> start drag to shelf
+        const deliberateHorizontal = Math.abs(dx) > 22 && Math.abs(dx) > Math.abs(dy) * 1.6;
+        if (dragArmed || deliberateHorizontal) {
+          ev.preventDefault();
+          startTouchDrag();
+          return;
+        }
+        // Quick vertical movement -> native list scroll, abort drag cleanly
+        scrollAborted = true;
+        cleanup();
         return;
       }
       ev.preventDefault();

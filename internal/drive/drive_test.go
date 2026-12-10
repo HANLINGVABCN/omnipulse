@@ -222,9 +222,12 @@ func TestAgentWebDAVProxyChineseMountName(t *testing.T) {
 	if r2.Status != http.StatusCreated && r2.Status != http.StatusNoContent {
 		t.Fatalf("PUT expected 201/204, got %d", r2.Status)
 	}
-	onDisk, err := os.ReadFile(filepath.Join(root, "docs", "hello.txt"))
+	onDisk, err := os.ReadFile(filepath.Join(root, WebDAVSubDir, "docs", "hello.txt"))
 	if err != nil || string(onDisk) != "hello-seattle-disk" {
-		t.Fatalf("expected file written on agent disk, got %q err=%v", string(onDisk), err)
+		t.Fatalf("expected file written under %s folder on agent disk, got %q err=%v", WebDAVSubDir, string(onDisk), err)
+	}
+	if _, rootLeak := os.Stat(filepath.Join(root, "docs", "hello.txt")); rootLeak == nil {
+		t.Fatalf("WebDAV file must be isolated under %s/, not drive root", WebDAVSubDir)
 	}
 	r3 := callDav("PROPFIND", prefix+"/docs/", map[string][]string{"Depth": {"1"}}, nil)
 	body3, _ := base64.StdEncoding.DecodeString(r3.BodyB64)
@@ -316,13 +319,14 @@ func TestServeCloudWebDAVRangeLockAndCopy(t *testing.T) {
 	defer func() { AllowPrivateEndpointsForTest = prevAllow }()
 
 	upDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(upDir, "video.bin"), []byte("0123456789ABCDEF"), 0644); err != nil {
+	davDir := filepath.Join(upDir, WebDAVSubDir)
+	if err := os.MkdirAll(filepath.Join(davDir, "album"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(upDir, "album"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(davDir, "video.bin"), []byte("0123456789ABCDEF"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(upDir, "album", "note.txt"), []byte("hello-copy"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(davDir, "album", "note.txt"), []byte("hello-copy"), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -352,12 +356,12 @@ func TestServeCloudWebDAVRangeLockAndCopy(t *testing.T) {
 		t.Fatalf("OPTIONS Allow missing LOCK/COPY: %q", rec.Header().Get("Allow"))
 	}
 
-	// 2. PROPFIND includes supportedlock
+	// 2. PROPFIND includes supportedlock and returns hrefs stripped of WebDAV/ prefix
 	req = httptest.NewRequest("PROPFIND", prefix+"/", nil)
 	req.Header.Set("Depth", "1")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusMultiStatus || !strings.Contains(rec.Body.String(), "<D:supportedlock>") {
+	if rec.Code != http.StatusMultiStatus || !strings.Contains(rec.Body.String(), "<D:supportedlock>") || !strings.Contains(rec.Body.String(), prefix+"/video.bin") {
 		t.Fatalf("PROPFIND failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
@@ -389,7 +393,7 @@ func TestServeCloudWebDAVRangeLockAndCopy(t *testing.T) {
 	}
 
 	// 5. LOCK create + refresh + UNLOCK
-	lockBody := `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner><D:href>hanling</D:href></D:owner></D:lockinfo>`
+	lockBody := `<?xml version="1.0" encoding="utf-8"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner><D:href>alice</D:href></D:owner></D:lockinfo>`
 	req = httptest.NewRequest("LOCK", prefix+"/video.bin", strings.NewReader(lockBody))
 	req.Header.Set("Timeout", "Second-600")
 	rec = httptest.NewRecorder()
@@ -398,7 +402,7 @@ func TestServeCloudWebDAVRangeLockAndCopy(t *testing.T) {
 		t.Fatalf("LOCK failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 	lockTok := rec.Header().Get("Lock-Token")
-	if !strings.HasPrefix(lockTok, "<urn:uuid:") || !strings.Contains(rec.Body.String(), "hanling") {
+	if !strings.HasPrefix(lockTok, "<urn:uuid:") || !strings.Contains(rec.Body.String(), "alice") {
 		t.Fatalf("LOCK token/body invalid: token=%q body=%s", lockTok, rec.Body.String())
 	}
 	// Refresh lock with If header
@@ -418,28 +422,53 @@ func TestServeCloudWebDAVRangeLockAndCopy(t *testing.T) {
 		t.Fatalf("UNLOCK failed: code=%d", rec.Code)
 	}
 
-	// 6. COPY single file & directory recursively
+	// 6. COPY single file & directory recursively (stored inside WebDAV/ folder)
 	req = httptest.NewRequest("COPY", prefix+"/video.bin", nil)
-	req.Header.Set("Destination", "https://vps.hanling.me"+prefix+"/video-copy.bin")
+	req.Header.Set("Destination", "https://panel.example.com"+prefix+"/video-copy.bin")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("COPY file failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	copied, err := os.ReadFile(filepath.Join(upDir, "video-copy.bin"))
+	copied, err := os.ReadFile(filepath.Join(davDir, "video-copy.bin"))
 	if err != nil || string(copied) != "0123456789ABCDEF" {
-		t.Fatalf("COPY file content mismatch: err=%v got=%q", err, string(copied))
+		t.Fatalf("COPY file content mismatch under WebDAV/: err=%v got=%q", err, string(copied))
 	}
 
 	req = httptest.NewRequest("COPY", prefix+"/album", nil)
-	req.Header.Set("Destination", "https://vps.hanling.me"+prefix+"/album-copy")
+	req.Header.Set("Destination", "https://panel.example.com"+prefix+"/album-copy")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("COPY dir failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
-	dirCopied, err := os.ReadFile(filepath.Join(upDir, "album-copy", "note.txt"))
+	dirCopied, err := os.ReadFile(filepath.Join(davDir, "album-copy", "note.txt"))
 	if err != nil || string(dirCopied) != "hello-copy" {
-		t.Fatalf("COPY dir content mismatch: err=%v got=%q", err, string(dirCopied))
+		t.Fatalf("COPY dir content mismatch under WebDAV/: err=%v got=%q", err, string(dirCopied))
+	}
+
+	// 7. Auto-creation of WebDAV folder on a brand-new empty cloud drive
+	emptyUpDir := t.TempDir()
+	emptyUpSrv := httptest.NewServer(&webdav.Handler{
+		FileSystem: webdav.Dir(emptyUpDir),
+		LockSystem: webdav.NewMemLS(),
+	})
+	defer emptyUpSrv.Close()
+	emptyProv, err := NewCloudProvider("webdav", CloudMountConfig{URL: emptyUpSrv.URL})
+	if err != nil {
+		t.Fatalf("NewCloudProvider empty: %v", err)
+	}
+	emptyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ServeCloudWebDAV(w, r, prefix, emptyProv)
+	})
+	putReq := httptest.NewRequest(http.MethodPut, prefix+"/auto.txt", strings.NewReader("auto-webdav-folder"))
+	putRec := httptest.NewRecorder()
+	emptyHandler.ServeHTTP(putRec, putReq)
+	if putRec.Code != http.StatusCreated {
+		t.Fatalf("PUT on fresh cloud drive failed: code=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+	autoData, err := os.ReadFile(filepath.Join(emptyUpDir, WebDAVSubDir, "auto.txt"))
+	if err != nil || string(autoData) != "auto-webdav-folder" {
+		t.Fatalf("expected auto-created WebDAV/auto.txt, got %q err=%v", string(autoData), err)
 	}
 }

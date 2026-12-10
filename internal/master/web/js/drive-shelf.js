@@ -243,7 +243,7 @@ function renderShelf() {
         </div>
       </div>
       <div class="shelf-tip">
-        桌面直接拖拽；手机长按文件可拖入，长按或横滑下方条目可拖出，也可直接点下方快捷按钮（条目不会自动减少）。
+        桌面拖拽；手机长按 800ms 出右键菜单或按住拖入，拖出篮外松手即复制（篮内松手取消，条目不会自动减少）。
       </div>
       <div class="shelf-body" id="shelfBody">
         ${items.length === 0 ? `
@@ -431,8 +431,16 @@ function bindExpandedEvents() {
   }
 
   shelfEl.querySelectorAll('.shelf-item-del[data-del-key]').forEach((btn) => {
-    btn.onclick = (e) => {
+    btn.addEventListener('touchstart', (e) => {
       e.stopPropagation();
+    }, { passive: true });
+    btn.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+    });
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      lastTouchHandledAt = Date.now();
       removeItemByKey(btn.dataset.delKey);
     };
   });
@@ -699,10 +707,11 @@ function bindExpandedEvents() {
         ? `📤 ${dragPayload[0].is_dir ? '📁' : '📄'} ${dragPayload[0].name}`
         : `📤 复制 ${dragPayload.length} 个项目`;
       showGhost(label, lastX, lastY, true);
-      updateOutboundHover(lastX, lastY, dragPayload.length, true);
+      // Do NOT penetrate the shelf panel itself: user must drag OUTSIDE the shelf to target a drive/folder
+      updateOutboundHover(lastX, lastY, dragPayload.length, false);
     };
 
-    timer = setTimeout(activateOutboundTouchDrag, 260);
+    timer = setTimeout(activateOutboundTouchDrag, 360);
 
     const onTouchMove = (ev) => {
       if (!ev.touches || ev.touches.length !== 1) {
@@ -717,8 +726,8 @@ function bindExpandedEvents() {
         const dy = lastY - startY;
         const dist = Math.hypot(dx, dy);
         if (dist < 10) return;
-        // Horizontal drag grabs item out immediately; vertical drag scrolls shelf body
-        if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+        // Require deliberate wide horizontal swipe (>32px) to grab out, preventing accidental triggers near delete button
+        if (Math.abs(dx) > 32 && Math.abs(dx) > Math.abs(dy) * 1.8) {
           ev.preventDefault();
           activateOutboundTouchDrag();
           return;
@@ -735,7 +744,7 @@ function bindExpandedEvents() {
         ? `📤 ${dragPayload[0].is_dir ? '📁' : '📄'} ${dragPayload[0].name}`
         : `📤 复制 ${dragPayload.length} 个项目`;
       showGhost(label, lastX, lastY, true);
-      updateOutboundHover(lastX, lastY, dragPayload.length, true);
+      updateOutboundHover(lastX, lastY, dragPayload.length, false);
     };
 
     const onTouchEnd = (ev) => {
@@ -747,13 +756,15 @@ function bindExpandedEvents() {
         lastY = ct.clientY;
       }
       const dropTarget = outboundDropTarget;
+      const releasedOutsideShelf = !isPointOverShelf(lastX, lastY, 0);
       cleanup();
       clearOutboundHover();
       lastTouchHandledAt = Date.now();
 
       if (wasDragging) {
         ev.preventDefault();
-        if (dropTarget) {
+        // Only trigger copy when explicitly released OUTSIDE the shelf panel onto a valid target
+        if (dropTarget && releasedOutsideShelf) {
           startCrossDriveTransfer(dragPayload, dropTarget);
         }
         return;

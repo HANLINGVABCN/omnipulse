@@ -2308,20 +2308,29 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
   font-size: 10.5px;
 }
 .shelf-item-del {
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   border-radius: 6px;
   border: none;
   background: transparent;
   color: var(--ui-muted);
-  font-size: 15px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  touch-action: manipulation;
   transition: color 0.12s, background 0.12s;
+}
+@media (pointer: coarse), (max-width: 768px) {
+  .shelf-item-del {
+    width: 36px;
+    height: 36px;
+    font-size: 18px;
+    margin-left: 4px;
+  }
 }
 .shelf-item-del:hover {
   color: var(--ui-danger);

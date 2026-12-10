@@ -68,7 +68,7 @@ MAX_REQUEST_WORKERS = int(os.environ.get('WEBDAV_MAX_WORKERS', 32))
 # 同一 IP 连续请求间隔若超过此值，视为一次新的下载会话。
 # 用于把多线程/Range 分块下载收敛成"1 次下载"，而非每个分片算 1 次。
 SHARE_SESSION_GAP = 30 * 60
-WEBDAV_DIR_NAME = 'webdav'
+WEBDAV_DIR_NAME = 'WebDAV'
 DOWNLOAD_DIR_NAME = 'download'
 REMOTE_TASK_SAMPLE_LIMIT = 240
 # 远程下载的单文件上限，避免一条链接把磁盘刷爆。

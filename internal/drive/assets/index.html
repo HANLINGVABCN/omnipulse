@@ -1913,6 +1913,7 @@ body {
     <button class="ctx-item" id="ctxCopy" onclick="ctxCopy()"><span class="ctx-icon">📋</span>复制</button>
     <button class="ctx-item" id="ctxCut" onclick="ctxCut()"><span class="ctx-icon">✂️</span>剪切</button>
     <button class="ctx-item" id="ctxPaste" onclick="ctxPaste()"><span class="ctx-icon">📌</span>粘贴</button>
+    <button class="ctx-item" id="ctxToShelf" onclick="ctxToShelf()" style="display:none;"><span class="ctx-icon">🧺</span>放入中转篮</button>
     <div class="ctx-divider"></div>
     <button class="ctx-item" id="ctxRename" onclick="ctxRename()"><span class="ctx-icon">✏️</span>重命名</button>
     <button class="ctx-item" onclick="openCreateModal(); hideCtx();"><span class="ctx-icon">➕</span>新建</button>
@@ -3010,6 +3011,12 @@ function showCtx(x, y) {
     setDisabled('ctxCopy', !hasSel);
     setDisabled('ctxCut', !hasSel);
     setDisabled('ctxPaste', false);
+    const shelfBtn = document.getElementById('ctxToShelf');
+    if (shelfBtn) {
+        const inEmbed = !!(window.parent && window.parent !== window);
+        shelfBtn.style.display = inEmbed ? '' : 'none';
+        if (inEmbed) setDisabled('ctxToShelf', !hasSel);
+    }
     setDisabled('ctxRename', !singleFile);
     setDisabled('ctxDelete', !hasSel);
     setDisabled('ctxProps', !singleFile);
@@ -3105,6 +3112,14 @@ function ctxCopy() {
     clipboard = { action: 'copy', paths: [...selected] };
     toast(`已复制 ${selected.size} 个项目`, 'info');
     syncCutFileItems();
+}
+
+function ctxToShelf() {
+    hideCtx();
+    if (!selected.size) return;
+    try {
+        window.dispatchEvent(new CustomEvent('omnipulse-add-selected-to-shelf'));
+    } catch {}
 }
 
 function ctxCut() {
@@ -4010,24 +4025,91 @@ function setupKeyboard() {
 }
 
 /* ============================================================
-   Touch (mobile long-press)
+   Touch (mobile long-press 800ms -> context menu)
    ============================================================ */
 function setupTouch() {
     let timer = null;
+    let startX = 0;
+    let startY = 0;
+    let longPressOpened = false;
+    let suppressClickUntil = 0;
+    let suppressSamePointUntil = 0;
+
+    const clearTimer = () => {
+        if (timer) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    };
+
+    document.addEventListener('click', (e) => {
+        const now = Date.now();
+        if (now < suppressSamePointUntil && Math.hypot((e.clientX || 0) - startX, (e.clientY || 0) - startY) < 18) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+        }
+        if (now < suppressClickUntil && !e.target.closest('.ctx-menu')) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+    }, true);
+
     document.addEventListener('touchstart', (e) => {
+        clearTimer();
+        longPressOpened = false;
+        if (!e.touches || e.touches.length !== 1) return;
+        if (e.target.closest('button, input, textarea, select, a, .ctx-menu, .modal')) return;
         const item = e.target.closest('.file-item');
         if (!item) return;
+        const t = e.touches[0];
+        startX = t.clientX;
+        startY = t.clientY;
         timer = setTimeout(() => {
+            timer = null;
+            if (window.__OP_SHELF_DRAGGING) return;
             const idx = parseInt(item.dataset.idx);
             const f = getVisibleFiles()[idx];
-            if (f) {
-                if (!selected.has(f.path)) { selected.clear(); selected.add(f.path); renderFiles(); }
-                showCtx(0, 0);
+            if (!f) return;
+            if (!selected.has(f.path)) {
+                selected.clear();
+                selected.add(f.path);
+                syncSelectedFileItems();
             }
-        }, 2000);
+            longPressOpened = true;
+            suppressClickUntil = Date.now() + 600;
+            window.__OP_CTX_OPENED_AT = Date.now();
+            try { if (vibrateEnabled && navigator.vibrate) navigator.vibrate(25); } catch {}
+            showCtx(startX, startY);
+        }, 800);
     }, { passive: true });
-    document.addEventListener('touchend', () => clearTimeout(timer), { passive: true });
-    document.addEventListener('touchmove', () => clearTimeout(timer), { passive: true });
+
+    document.addEventListener('touchmove', (e) => {
+        if (!timer) return;
+        if (window.__OP_SHELF_DRAGGING || !e.touches || e.touches.length !== 1) {
+            clearTimer();
+            return;
+        }
+        const t = e.touches[0];
+        if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10) {
+            clearTimer();
+        }
+    }, { passive: true });
+
+    document.addEventListener('touchend', (e) => {
+        clearTimer();
+        if (longPressOpened) {
+            longPressOpened = false;
+            if (e.cancelable) e.preventDefault();
+            suppressClickUntil = Date.now() + 450;
+            suppressSamePointUntil = Date.now() + 250;
+        }
+    }, { passive: false });
+
+    document.addEventListener('touchcancel', () => {
+        clearTimer();
+        longPressOpened = false;
+    }, { passive: true });
 }
 
 /* ============================================================
@@ -4246,6 +4328,12 @@ function showCtx(x, y) {
     setDisabled('ctxCopy', !hasSel);
     setDisabled('ctxCut', !hasSel);
     setDisabled('ctxPaste', false);
+    const shelfBtn = document.getElementById('ctxToShelf');
+    if (shelfBtn) {
+        const inEmbed = !!(window.parent && window.parent !== window);
+        shelfBtn.style.display = inEmbed ? '' : 'none';
+        if (inEmbed) setDisabled('ctxToShelf', !hasSel);
+    }
     setDisabled('ctxRename', !singleFile);
     setDisabled('ctxDelete', !hasSel);
     setDisabled('ctxProps', !singleFile);
