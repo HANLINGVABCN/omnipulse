@@ -1,6 +1,6 @@
 import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=79';
 import { renderQRSvg } from '../qrcode.js?v=79';
-import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=92';
+import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=93';
 
 let selectedNodeID = '';
 let proxyCustomMode = false;

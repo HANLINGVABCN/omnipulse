@@ -259,6 +259,45 @@ func ResolveMeshNodeEndpoint(node storage.NodeRecord, mn storage.MeshNodeRecord,
 	return res
 }
 
+// ResolveProxyInboundHost picks the best reachable inbound address (IPv4 vs IPv6) for a node's proxy protocol.
+// Prevents outbound-only SNAT IPv4 nodes (e.g. IPv6-only Azure VMs) from advertising an unreachable IPv4.
+func (s *Server) resolveProxyInboundHost(node storage.NodeRecord, listenPort int, proto string) string {
+	v4 := strings.TrimSpace(node.PublicIPv4)
+	v6 := strings.TrimSpace(node.PublicIPv6)
+	if v4 == "" {
+		return v6
+	}
+	if v6 == "" {
+		return v4
+	}
+	// 1. Reuse EasyTier mesh reachability insight if available (already detects SNAT-only IPv4 -> probe_v6)
+	if s != nil && s.store != nil {
+		if mn, err := s.store.GetMeshNode(node.ID); err == nil && mn != nil && mn.Enabled {
+			ep := ResolveMeshNodeEndpoint(node, *mn, node.Status == "online")
+			if ep.EntrySource == "probe_v6" {
+				return v6
+			}
+			if ep.EntrySource == "probe_v4" {
+				return v4
+			}
+		}
+	}
+	// 2. For TCP-based proxy protocols, directly probe v4:port vs [v6]:port (cached 60s)
+	low := strings.ToLower(strings.TrimSpace(proto))
+	isUDPOnly := low == "hysteria2" || low == "tuic"
+	if !isUDPOnly && listenPort > 0 && node.Status == "online" {
+		cacheKey := fmt.Sprintf("proxy:%s:%d", node.ID, listenPort)
+		v4OK, v6OK := probeNodeEndpointsCached(cacheKey, v4, v6, listenPort)
+		if !v4OK && v6OK {
+			return v6
+		}
+		if v4OK {
+			return v4
+		}
+	}
+	return v4
+}
+
 func probeSingleEndpoint(cacheKey, host string, port int) bool {
 	key := fmt.Sprintf("m|%s|%d", host, port)
 	now := time.Now()

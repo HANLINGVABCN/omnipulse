@@ -208,4 +208,47 @@ func TestProxyPortConflictDetectionAndCustomProxySubsFlow(t *testing.T) {
 	if !foundLivePort || !foundChainDialer {
 		t.Fatalf("expected live updated port 35555 and chain dialer-proxy, got YAML:\n%s", pubRec.Body.String())
 	}
+
+	// 7. Outbound-SNAT IPv4 + reachable IPv6 node (Azure IPv6-only scenario) must automatically select PublicIPv6
+	origDial := meshDialProbe
+	defer func() {
+		meshDialProbe = origDial
+		InvalidateMeshEndpointProbe("")
+	}()
+	InvalidateMeshEndpointProbe("")
+	meshDialProbe = func(host string, port int) bool {
+		return host == "2001:db8:400::88" && port == 443
+	}
+	if err := srv.store.ProvisionNode(srv.cfg.TenantID, "vps-v6-only", "agent", "Azure-V6", nil, "sec-v6", "", time.Time{}, nil); err != nil {
+		t.Fatalf("ProvisionNode v6: %v", err)
+	}
+	if err := srv.store.UpsertHeartbeat(srv.cfg.TenantID, protocol.HeartbeatPayload{
+		NodeID:     "vps-v6-only",
+		PublicIPv4: "198.51.100.44", // unreachable outbound SNAT IPv4
+		PublicIPv6: "2001:db8:400::88",
+		SysMetrics: &protocol.SysMetrics{HasSingBox: true, IsRoot: true},
+	}, time.Now().UTC()); err != nil {
+		t.Fatalf("UpsertHeartbeat v6: %v", err)
+	}
+	v6Toggle, _ := json.Marshal(map[string]any{"protocol": "vless_reality", "enabled": true, "port": 443})
+	v6Req := httptest.NewRequest(http.MethodPost, "/api/proxy/nodes/vps-v6-only/toggle", bytes.NewReader(v6Toggle))
+	v6Req.Header.Set("Authorization", "Bearer "+tok)
+	v6Rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(v6Rec, v6Req)
+	if v6Rec.Code != http.StatusOK {
+		t.Fatalf("enable v6 node vless failed: %d %s", v6Rec.Code, v6Rec.Body.String())
+	}
+	pNodes, _, _, _ := srv.collectProjectProxyNodes()
+	foundV6 := false
+	for _, pn := range pNodes {
+		if pn.NodeID == "vps-v6-only" {
+			foundV6 = true
+			if pn.Server != "2001:db8:400::88" || pn.AltServer != "198.51.100.44" {
+				t.Fatalf("expected IPv6-only node to auto-pick reachable PublicIPv6 2001:db8:400::88, got server=%q alt=%q", pn.Server, pn.AltServer)
+			}
+		}
+	}
+	if !foundV6 {
+		t.Fatalf("vps-v6-only missing from collectProjectProxyNodes")
+	}
 }

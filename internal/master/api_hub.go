@@ -1966,10 +1966,7 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		host := node.PublicIPv4
-		if host == "" {
-			host = node.PublicIPv6
-		}
+		host := s.resolveProxyInboundHost(*node, req.Port, req.Protocol)
 		if host == "" {
 			host = "YOUR_SERVER_IP"
 		}
@@ -2229,10 +2226,7 @@ func (s *Server) handleProxySubscription(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		}
-		host := n.PublicIPv4
-		if host == "" {
-			host = n.PublicIPv6
-		}
+		host := s.resolveProxyInboundHost(n, inb.ListenPort, inb.Protocol)
 		if host == "" {
 			continue
 		}

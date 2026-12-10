@@ -123,15 +123,41 @@ function buildChainDisplayName(hops) {
   return hops.map(h => h.name || `${protoLabel(h.protocol)}-${h.server}`).join(' → ');
 }
 
-function renderLatencyBadge(res) {
+function openTestErrorModal(res) {
+  if (!res) return;
+  const card = showModal(`
+    <h3>❌ 测速诊断详情</h3>
+    <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px">
+      <div style="padding:9px 11px;border-radius:8px;background:var(--ui-surface-2);border:1px solid var(--ui-border)">
+        <div><strong>结论：</strong><span style="color:var(--ui-danger)">${esc(res.error || '测速失败')}</span></div>
+        ${res.tester_node_alias ? `<div class="muted" style="margin-top:4px"><strong>测速机器：</strong>${esc(res.tester_node_alias)}</div>` : ''}
+        ${res.tested_target ? `<div class="muted mono" style="margin-top:4px;word-break:break-all"><strong>测试链路：</strong>${esc(res.tested_target)}</div>` : ''}
+      </div>
+      ${res.detail ? `
+        <div>
+          <div class="muted" style="font-size:11.5px;margin-bottom:4px">sing-box / 底层错误详情：</div>
+          <pre class="code-box" style="margin:0;max-height:220px;overflow:auto;font-size:11.5px;white-space:pre-wrap;word-break:break-all">${esc(res.detail)}</pre>
+        </div>
+      ` : ''}
+    </div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:12px">
+      <button type="button" class="btn primary" id="testErrClose">知道了</button>
+    </div>
+  `);
+  card.querySelector('#testErrClose').onclick = closeModal;
+}
+
+function renderLatencyBadge(res, rowKey = '') {
   if (!res) return '<span class="muted" style="font-size:11.5px">-</span>';
-  if (res.testing) return '<span class="badge warn">⏳ 测速中…</span>';
+  if (res.testing) return '<span class="badge warn">⏳ 测速…</span>';
   if (res.ok) {
     const ms = Number(res.latency_ms) || 1;
     const cls = ms <= 180 ? 'ok' : (ms <= 450 ? 'warn' : 'danger');
     return `<span class="badge ${cls}" title="经 ${esc(res.tester_node_alias || '')} 实测 HTTP ${res.status_code || 204}">${ms}ms</span>`;
   }
-  return `<span class="badge danger" title="${esc(res.error || '连接失败')}">✗ ${esc((res.error || '失败').slice(0, 14))}</span>`;
+  const shortTxt = String(res.error || '失败').replace(/^Get\s+"[^"]+":\s*/i, '');
+  const disp = shortTxt.length > 10 ? shortTxt.slice(0, 10) + '…' : shortTxt;
+  return `<button type="button" class="badge danger pc-err-badge" data-err-key="${esc(rowKey)}" style="border:0;cursor:pointer" title="点击查看完整错误：${esc(res.detail || res.error || '')}">✗ ${esc(disp)}</button>`;
 }
 
 async function runProxyTest(hops, testers, onNeedPicker) {
@@ -439,7 +465,7 @@ export async function renderCustomProxyManagerView(container, nav) {
           <td><span class="wl-remark-editable ext-rename-span" data-id="${esc(n.id)}" title="点击修改名称"><span>${esc(n.name)}</span><span class="wl-remark-pen">✎</span></span></td>
           <td>${chainHTML}</td>
           <td class="mono muted" style="font-size:11.5px">${esc(n.server || '-')}:${n.port || '-'}</td>
-          <td data-mgr-lat="${esc(n.id)}">${renderLatencyBadge(mgrTestResults.get(n.id))}</td>
+          <td data-mgr-lat="${esc(n.id)}">${renderLatencyBadge(mgrTestResults.get(n.id), n.id)}</td>
           <td>
             <div class="btn-row" style="gap:5px">
               <button type="button" class="btn sm mgr-test-one" data-id="${esc(n.id)}">⚡ 测速</button>
@@ -498,7 +524,17 @@ export async function renderCustomProxyManagerView(container, nav) {
         const res = await runProxyTest(rec.hops, testerNodesCache, () => openTesterNodePickerModal(testerNodesCache, refreshTesterBtn));
         if (!res) { mgrTestResults.delete(rec.id); if (cell) cell.innerHTML = renderLatencyBadge(null); return; }
         mgrTestResults.set(rec.id, res);
-        if (cell) cell.innerHTML = renderLatencyBadge(res);
+        if (cell) {
+          cell.innerHTML = renderLatencyBadge(res, rec.id);
+          const eb = cell.querySelector('.pc-err-badge');
+          if (eb) eb.onclick = () => openTestErrorModal(res);
+        }
+      };
+    });
+    wrap.querySelectorAll('.pc-err-badge').forEach(eb => {
+      eb.onclick = () => {
+        const res = mgrTestResults.get(eb.dataset.errKey);
+        if (res) openTestErrorModal(res);
       };
     });
 
@@ -586,7 +622,11 @@ export async function renderCustomProxyManagerView(container, nav) {
         const res = await runProxyTest(rec.hops, testerNodesCache);
         if (res) {
           mgrTestResults.set(rec.id, res);
-          if (cell) cell.innerHTML = renderLatencyBadge(res);
+          if (cell) {
+            cell.innerHTML = renderLatencyBadge(res, rec.id);
+            const eb = cell.querySelector('.pc-err-badge');
+            if (eb) eb.onclick = () => openTestErrorModal(res);
+          }
         }
       }
     };
@@ -640,6 +680,7 @@ export async function renderCustomProxyEditorView(container, subID, nav) {
     section: meta.section || 'scratch', // 'project' | 'custom' | 'scratch' | 'right'
     cn_locked: !!meta.cn_locked,
     node_status: meta.node_status || '',
+    alt_server: meta.alt_server || '',
     entry: entry ? {
       name: entry.name || buildChainDisplayName(entry.hops),
       kind: (entry.hops && entry.hops.length > 1) ? 'chain' : 'single',
@@ -649,7 +690,7 @@ export async function renderCustomProxyEditorView(container, subID, nav) {
 
   // Left table slots: project rows + custom external rows + at least 10 blank rows
   let leftSlots = [
-    ...projNodes.map(p => makeRow({ name: p.name, kind: 'single', hops: p.hops }, { section: 'project', cn_locked: p.cn_locked, node_status: p.node_status })),
+    ...projNodes.map(p => makeRow({ name: p.name, kind: 'single', hops: p.hops }, { section: 'project', cn_locked: p.cn_locked, node_status: p.node_status, alt_server: p.alt_server || '' })),
     ...customNodes.map(c => makeRow({ name: c.name, kind: c.kind, hops: c.hops }, { section: 'custom' })),
   ];
   // Right table slots: saved subscription items + at least 10 blank rows
@@ -847,6 +888,12 @@ export async function renderCustomProxyEditorView(container, subID, nav) {
     const lastHop = e.hops[e.hops.length - 1] || {};
     const lat = testResults.get(slot.rowKey);
 
+    const canSwapFamily = !isChain && !!slot.alt_server;
+    const curIsV6 = String(lastHop.server || '').includes(':');
+    const familyToggleBtn = canSwapFamily
+      ? `<button type="button" class="btn xs pc-btn-ipfam" data-side="${side}" data-row-key="${esc(slot.rowKey)}" title="切换此节点使用 IPv4 / IPv6 地址（备用：${esc(slot.alt_server)}）">${curIsV6 ? 'IPv6⇄v4' : 'IPv4⇄v6'}</button>`
+      : '';
+
     const chainDetail = isChain
       ? `<div class="pc-chain-flow">${e.hops.map((h, i) => `
           <span class="pc-hop-pill">
@@ -855,7 +902,7 @@ export async function renderCustomProxyEditorView(container, subID, nav) {
           </span>
           ${i < e.hops.length - 1 ? '<span class="pc-arrow">→</span>' : ''}
         `).join('')}</div>`
-      : `<div class="mono muted" style="font-size:11px;margin-top:2px">${esc(protoLabel(lastHop.protocol))} · ${esc(lastHop.server || '-')}:${lastHop.port || '-'}</div>`;
+      : `<div class="mono muted" style="font-size:11px;margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span>${esc(protoLabel(lastHop.protocol))} · ${esc(lastHop.server || '-')}:${lastHop.port || '-'}</span>${familyToggleBtn}</div>`;
 
     const badges = [];
     if (isChain) badges.push(`<span class="badge accent">链式 ${e.hops.length}跳</span>`);
@@ -870,7 +917,7 @@ export async function renderCustomProxyEditorView(container, subID, nav) {
         </div>
         ${chainDetail}
       </td>
-      <td style="width:82px;text-align:center" data-lat-key="${esc(slot.rowKey)}">${renderLatencyBadge(lat)}</td>
+      <td style="width:94px;text-align:center" data-lat-key="${esc(slot.rowKey)}">${renderLatencyBadge(lat, slot.rowKey)}</td>
       <td style="width:128px">
         <div class="btn-row" style="gap:4px;justify-content:flex-end">
           <button type="button" class="btn xs pc-btn-test" data-side="${side}" data-row-key="${esc(slot.rowKey)}" title="使用所选 sing-box 机器测试">⚡</button>
@@ -1034,6 +1081,34 @@ export async function renderCustomProxyEditorView(container, subID, nav) {
       };
     });
 
+    // Switch dual-stack project node between IPv4 and IPv6
+    hostEl.querySelectorAll('.pc-btn-ipfam').forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const slot = findSlot(side, btn.dataset.rowKey);
+        if (!slot || !slot.entry || slot.entry.hops.length !== 1 || !slot.alt_server) return;
+        const hop = slot.entry.hops[0];
+        const prev = hop.server;
+        hop.server = slot.alt_server;
+        hop.server_pinned = true;
+        slot.alt_server = prev;
+        if (hop.clash_proxy) hop.clash_proxy.server = hop.server;
+        testResults.delete(slot.rowKey);
+        if (side === 'right') markDirty(true);
+        paintBothTables();
+        toast(`已切换「${slot.entry.name}」地址为 ${hop.server}`, 'ok');
+      };
+    });
+
+    // Click failed latency badge to view full error diagnostic
+    hostEl.querySelectorAll('.pc-err-badge').forEach(eb => {
+      eb.onclick = (e) => {
+        e.stopPropagation();
+        const res = testResults.get(eb.dataset.errKey);
+        if (res) openTestErrorModal(res);
+      };
+    });
+
     // Test single row via selected sing-box machine
     hostEl.querySelectorAll('.pc-btn-test').forEach(btn => {
       btn.onclick = async (e) => {
@@ -1050,7 +1125,11 @@ export async function renderCustomProxyEditorView(container, subID, nav) {
           return;
         }
         testResults.set(slot.rowKey, res);
-        if (cell) cell.innerHTML = renderLatencyBadge(res);
+        if (cell) {
+          cell.innerHTML = renderLatencyBadge(res, slot.rowKey);
+          const eb = cell.querySelector('.pc-err-badge');
+          if (eb) eb.onclick = (ev) => { ev.stopPropagation(); openTestErrorModal(res); };
+        }
       };
     });
   };
@@ -1127,7 +1206,11 @@ export async function renderCustomProxyEditorView(container, subID, nav) {
         const res = await runProxyTest(slot.entry.hops, testerNodesCache);
         if (res) {
           testResults.set(slot.rowKey, res);
-          if (cell) cell.innerHTML = renderLatencyBadge(res);
+          if (cell) {
+            cell.innerHTML = renderLatencyBadge(res, slot.rowKey);
+            const eb = cell.querySelector('.pc-err-badge');
+            if (eb) eb.onclick = (ev) => { ev.stopPropagation(); openTestErrorModal(res); };
+          }
         }
       }
     };

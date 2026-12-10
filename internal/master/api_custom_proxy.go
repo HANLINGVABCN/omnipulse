@@ -45,9 +45,10 @@ type projectProxyNodeView struct {
 	Name       string                 `json:"name"`
 	Kind       string                 `json:"kind"`
 	Protocol   string                 `json:"protocol"`
-	RawProto   string                 `json:"raw_protocol"`
-	Server     string                 `json:"server"`
-	Port       int                    `json:"port"`
+	RawProto    string                  `json:"raw_protocol"`
+	Server      string                  `json:"server"`
+	AltServer   string                  `json:"alt_server,omitempty"`
+	Port        int                     `json:"port"`
 	Fingerprint string                `json:"fingerprint"`
 	Hops       []proxydeploy.CustomHop `json:"hops"`
 	ShareURI   string                 `json:"share_uri,omitempty"`
@@ -110,12 +111,17 @@ func (s *Server) collectProjectProxyNodes() ([]projectProxyNodeView, map[string]
 			continue
 		}
 		activeProtosByNode[n.ID] = append(activeProtosByNode[n.ID], inb.Protocol)
-		host := n.PublicIPv4
-		if host == "" {
-			host = n.PublicIPv6
-		}
+		host := s.resolveProxyInboundHost(n, inb.ListenPort, inb.Protocol)
 		if host == "" {
 			continue
+		}
+		altHost := ""
+		if strings.TrimSpace(n.PublicIPv4) != "" && strings.TrimSpace(n.PublicIPv6) != "" {
+			if host == strings.TrimSpace(n.PublicIPv4) {
+				altHost = strings.TrimSpace(n.PublicIPv6)
+			} else {
+				altHost = strings.TrimSpace(n.PublicIPv4)
+			}
 		}
 		spec, err := proxydeploy.ParseInboundSpec(inb.ConfigJSON)
 		if err != nil {
@@ -158,6 +164,7 @@ func (s *Server) collectProjectProxyNodes() ([]projectProxyNodeView, map[string]
 			Protocol:    hop.Protocol,
 			RawProto:    inb.Protocol,
 			Server:      hop.Server,
+			AltServer:   altHost,
 			Port:        hop.Port,
 			Fingerprint: hop.Fingerprint,
 			Hops:        []proxydeploy.CustomHop{hop},
@@ -297,7 +304,7 @@ func (s *Server) buildCustomSubView(r *http.Request, rec storage.CustomProxySubR
 		if items == nil {
 			items = []proxydeploy.CustomEntry{}
 		}
-		v.Items = items
+		v.Items = s.resolveEntriesLive(items)
 	}
 	return v
 }
@@ -314,6 +321,23 @@ func (s *Server) resolveEntriesLive(entries []proxydeploy.CustomEntry) []proxyde
 		for _, h := range e.Hops {
 			if strings.HasPrefix(h.RefID, "op:") {
 				if live, ok := projByRef[h.RefID]; ok {
+					// Only preserve an explicit alternate IP if the user manually pinned IPv4/IPv6 via the toggle
+					if h.ServerPinned && h.Server != "" && h.Server != live.Server && live.ClashProxy != nil {
+						parts := strings.Split(h.RefID, ":")
+						if len(parts) == 3 {
+							if nRec, nErr := s.store.GetNodeByID(s.cfg.TenantID, parts[1]); nErr == nil {
+								v4 := strings.TrimSpace(nRec.PublicIPv4)
+								v6 := strings.TrimSpace(nRec.PublicIPv6)
+								if (h.Server == v4 && v4 != "") || (h.Server == v6 && v6 != "") {
+									live.Server = h.Server
+									live.ServerPinned = true
+									live.ClashProxy["server"] = h.Server
+									live.Fingerprint = proxydeploy.ComputeHopFingerprint(live.Protocol, live.Server, live.Port, live.ClashProxy)
+									live.ShareURI = proxydeploy.BuildShareURIFromClashProxy(live.Name, live.ClashProxy)
+								}
+							}
+						}
+					}
 					resolvedHops = append(resolvedHops, live)
 					continue
 				}
@@ -760,12 +784,18 @@ func (s *Server) handleCustomProxyTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "测速结果解析失败"})
 		return
 	}
+	targets := make([]string, 0, len(resolved[0].Hops))
+	for _, h := range resolved[0].Hops {
+		targets = append(targets, fmt.Sprintf("%s (%s:%d)", h.Name, h.Server, h.Port))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                res.OK,
 		"latency_ms":        res.LatencyMS,
 		"status_code":       res.StatusCode,
 		"method":            res.Method,
 		"error":             res.Error,
+		"detail":            res.Detail,
+		"tested_target":     strings.Join(targets, " → "),
 		"tester_node_id":    node.ID,
 		"tester_node_alias": node.Alias,
 	})

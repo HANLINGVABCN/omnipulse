@@ -4,7 +4,7 @@ import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
 import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=91';
 import { setSecurityTab } from './views/security.js?v=91';
-import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=92';
+import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=93';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79';
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=79';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=89';

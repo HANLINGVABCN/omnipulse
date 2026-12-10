@@ -20,8 +20,9 @@ type CustomHop struct {
 	Source      string         `json:"source,omitempty"` // "project" | "custom"
 	Name        string         `json:"name"`
 	Protocol    string         `json:"protocol"`
-	Server      string         `json:"server"`
-	Port        int            `json:"port"`
+	Server       string         `json:"server"`
+	ServerPinned bool           `json:"server_pinned,omitempty"`
+	Port         int            `json:"port"`
 	Fingerprint string         `json:"fingerprint"`
 	ClashProxy  map[string]any `json:"clash_proxy,omitempty"`
 	ShareURI    string         `json:"share_uri,omitempty"`
@@ -1701,7 +1702,8 @@ func BuildSingBoxTestConfig(hops []CustomHop, localPort int) ([]byte, error) {
 
 	doc := map[string]any{
 		"log": map[string]any{
-			"level": "error",
+			"level":     "warn",
+			"timestamp": false,
 		},
 		"dns": map[string]any{
 			"servers": []map[string]any{

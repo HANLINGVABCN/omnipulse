@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	xproxy "golang.org/x/net/proxy"
@@ -23,7 +25,30 @@ type ProxyTestResult struct {
 	StatusCode int    `json:"status_code,omitempty"`
 	Method     string `json:"method,omitempty"`
 	Error      string `json:"error,omitempty"`
+	Detail     string `json:"detail,omitempty"`
 }
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.buf.Len() < 8192 {
+		b.buf.Write(p)
+	}
+	return len(p), nil
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 
 // testSem limits concurrent ephemeral sing-box test processes on an edge node.
 var testSem = make(chan struct{}, 4)
@@ -115,10 +140,11 @@ func (m *Manager) TestProxyHops(ctx context.Context, hops []CustomHop) ProxyTest
 	defer cancel()
 
 	cmd := exec.CommandContext(testCtx, binPath, "run", "-c", tmpPath)
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	var logBuf syncLogBuffer
+	cmd.Stdout = &logBuf
+	cmd.Stderr = &logBuf
 	if err := cmd.Start(); err != nil {
-		return ProxyTestResult{OK: false, Error: "启动 sing-box 测速进程失败: " + err.Error()}
+		return ProxyTestResult{OK: false, Error: "启动 sing-box 测速进程失败", Detail: err.Error()}
 	}
 	procDone := make(chan error, 1)
 	go func() {
@@ -140,14 +166,11 @@ func (m *Manager) TestProxyHops(ctx context.Context, hops []CustomHop) ProxyTest
 	for time.Now().Before(deadline) {
 		select {
 		case wErr := <-procDone:
-			msg := strings.TrimSpace(stderrBuf.String())
-			if len(msg) > 260 {
-				msg = msg[len(msg)-260:]
-			}
+			msg := cleanSingBoxLog(logBuf.String())
 			if msg == "" && wErr != nil {
 				msg = wErr.Error()
 			}
-			return ProxyTestResult{OK: false, Error: "sing-box 启动失败: " + msg}
+			return ProxyTestResult{OK: false, Error: "sing-box 启动失败", Detail: msg}
 		default:
 		}
 		conn, dErr := net.DialTimeout("tcp", localAddr, 100*time.Millisecond)
@@ -159,12 +182,12 @@ func (m *Manager) TestProxyHops(ctx context.Context, hops []CustomHop) ProxyTest
 		time.Sleep(50 * time.Millisecond)
 	}
 	if !ready {
-		return ProxyTestResult{OK: false, Error: "sing-box 测速监听就绪超时"}
+		return ProxyTestResult{OK: false, Error: "sing-box 就绪超时", Detail: cleanSingBoxLog(logBuf.String())}
 	}
 
 	socksDialer, err := xproxy.SOCKS5("tcp", localAddr, nil, &net.Dialer{Timeout: 6 * time.Second})
 	if err != nil {
-		return ProxyTestResult{OK: false, Error: "SOCKS5 拨号初始化失败: " + err.Error()}
+		return ProxyTestResult{OK: false, Error: "SOCKS5 初始化失败", Detail: err.Error()}
 	}
 	httpClient := &http.Client{
 		Timeout: 7 * time.Second,
@@ -190,7 +213,10 @@ func (m *Manager) TestProxyHops(ctx context.Context, hops []CustomHop) ProxyTest
 	resp, err := httpClient.Do(req)
 	elapsed := time.Since(start).Milliseconds()
 	if err != nil {
-		return ProxyTestResult{OK: false, Method: "sing-box", Error: summarizeTestErr(err)}
+		time.Sleep(40 * time.Millisecond) // allow sing-box to flush outbound error line
+		sbLog := cleanSingBoxLog(logBuf.String())
+		shortErr, detail := summarizeTestErr(err, sbLog)
+		return ProxyTestResult{OK: false, Method: "sing-box", Error: shortErr, Detail: detail}
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -213,26 +239,56 @@ func (m *Manager) TestProxyHops(ctx context.Context, hops []CustomHop) ProxyTest
 		LatencyMS:  elapsed,
 		StatusCode: resp.StatusCode,
 		Method:     "sing-box",
-		Error:      fmt.Sprintf("目标返回 HTTP %d", resp.StatusCode),
+		Error:      fmt.Sprintf("HTTP %d", resp.StatusCode),
+		Detail:     fmt.Sprintf("目标返回 HTTP 状态码 %d", resp.StatusCode),
 	}
 }
 
-func summarizeTestErr(err error) string {
-	s := strings.TrimSpace(err.Error())
-	low := strings.ToLower(s)
-	switch {
-	case strings.Contains(low, "context deadline exceeded"), strings.Contains(low, "timeout"):
-		return "连接超时"
-	case strings.Contains(low, "connection refused"):
-		return "连接被拒绝"
-	case strings.Contains(low, "eof"):
-		return "连接意外中断 (EOF)"
-	case strings.Contains(low, "no such host"):
-		return "域名无法解析"
-	default:
-		if len(s) > 120 {
-			return s[:120] + "…"
+func cleanSingBoxLog(raw string) string {
+	s := ansiEscapeRe.ReplaceAllString(raw, "")
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	kept := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if ln != "" {
+			kept = append(kept, ln)
 		}
-		return s
+	}
+	if len(kept) > 6 {
+		kept = kept[len(kept)-6:]
+	}
+	out := strings.Join(kept, "\n")
+	if len(out) > 480 {
+		out = out[len(out)-480:]
+	}
+	return out
+}
+
+func summarizeTestErr(err error, sbLog string) (string, string) {
+	rawErr := strings.TrimSpace(err.Error())
+	combined := strings.ToLower(rawErr + "\n" + sbLog)
+	detail := rawErr
+	if sbLog != "" {
+		detail = sbLog + "\n(" + rawErr + ")"
+	}
+	switch {
+	case strings.Contains(combined, "network is unreachable"), strings.Contains(combined, "no route to host"):
+		return "网络不可达(IPv4/IPv6不通)", detail
+	case strings.Contains(combined, "connection refused"):
+		return "目标拒绝连接", detail
+	case strings.Contains(combined, "i/o timeout"), strings.Contains(combined, "context deadline exceeded"), strings.Contains(combined, "timeout"):
+		return "连接超时", detail
+	case strings.Contains(combined, "reality"), strings.Contains(combined, "handshake"), strings.Contains(combined, "certificate"), strings.Contains(combined, "tls:"):
+		return "TLS/Reality 握手失败", detail
+	case strings.Contains(combined, "authentication"), strings.Contains(combined, "invalid user"), strings.Contains(combined, "bad password"):
+		return "认证失败(密码/UUID错)", detail
+	case strings.Contains(combined, "no such host"):
+		return "域名无法解析", detail
+	case strings.Contains(combined, "eof"), strings.Contains(combined, "connection reset"):
+		return "连接被重置(EOF)", detail
+	case strings.Contains(combined, "general socks server failure"):
+		return "代理拨号失败(目标不可达)", detail
+	default:
+		return "连接失败", detail
 	}
 }
