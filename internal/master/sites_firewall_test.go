@@ -1,7 +1,10 @@
 package master
 
 import (
+	"encoding/json"
+	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +128,222 @@ func TestDisableAllSitesByNodePreservesConfigAsStopped(t *testing.T) {
 	list, err := st.ListSites("n1")
 	if err != nil || len(list) != 1 || list[0].Domain != "keep.example.com" || list[0].Enabled {
 		t.Fatalf("expected 1 preserved disabled site, got %+v err=%v", list, err)
+	}
+}
+
+func TestSiteEngineSettingsStorageAndFirewallHTTP3Proto(t *testing.T) {
+	st, err := storage.Open(filepath.Join(t.TempDir(), "seng.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	cfg := config.MasterConfig{TenantID: "default"}
+	hub := NewHub(&cfg, st, nil, nil)
+	const nodeID = "node-h3"
+	_ = st.ProvisionNode("default", nodeID, "agent", "H3Node", nil, "secret", "", time.Time{}, nil)
+
+	// Default settings: PassRealIP=true, DisableHTTP3=false
+	def, err := st.GetSiteNodeSettings(nodeID)
+	if err != nil {
+		t.Fatalf("GetSiteNodeSettings default: %v", err)
+	}
+	if !def.PassRealIP || def.DisableHTTP3 || def.GlobalDirectives != "" {
+		t.Fatalf("unexpected default settings: %+v", def)
+	}
+
+	def.Enabled = true
+	def.DisableHTTP3 = true
+	def.PassRealIP = false
+	def.GlobalDirectives = "grace_period 5s"
+	if err := st.UpsertSiteNodeSettings(def); err != nil {
+		t.Fatalf("UpsertSiteNodeSettings: %v", err)
+	}
+	got, err := st.GetSiteNodeSettings(nodeID)
+	if err != nil {
+		t.Fatalf("GetSiteNodeSettings after upsert: %v", err)
+	}
+	if !got.DisableHTTP3 || got.PassRealIP || got.GlobalDirectives != "grace_period 5s" {
+		t.Fatalf("storage round-trip mismatch: %+v", got)
+	}
+
+	// Add HTTPS site -> DisableHTTP3=true must open 443 TCP-only (no UDP/QUIC)
+	_ = st.UpsertSite(protocol.SiteRecord{
+		ID: "s-https", NodeID: nodeID, Domain: "secure.example.com", Type: "proxy", Upstream: "127.0.0.1:8080",
+		Enabled: true, TLSMode: "auto", AutoHTTPS: true,
+	})
+	findPortProto := func(rules []protocol.FirewallPortRule, port int) string {
+		for _, r := range rules {
+			if r.Port == port && r.Source == "site" {
+				return r.Proto
+			}
+		}
+		return ""
+	}
+	if proto := findPortProto(hub.EffectiveFirewallPorts(nodeID, nil), 443); proto != "tcp" {
+		t.Fatalf("expected 443 proto=tcp when DisableHTTP3=true, got %q", proto)
+	}
+
+	// Toggle DisableHTTP3=false -> 443 opens both TCP & UDP
+	got.DisableHTTP3 = false
+	_ = st.UpsertSiteNodeSettings(got)
+	if proto := findPortProto(hub.EffectiveFirewallPorts(nodeID, nil), 443); proto != "both" {
+		t.Fatalf("expected 443 proto=both when DisableHTTP3=false, got %q", proto)
+	}
+
+	// HTTP-only unified CustomBlockMode site must NOT force 443 open
+	_ = st.DeleteSite(nodeID, "s-https")
+	_ = st.UpsertSite(protocol.SiteRecord{
+		ID: "s-http", NodeID: nodeID, Domain: "plain.example.com", Type: "proxy", Upstream: "127.0.0.1:8080",
+		Enabled: true, TLSMode: "off", AutoHTTPS: false, CustomBlockMode: true,
+		CustomBlock: "http://plain.example.com {\n\treverse_proxy 127.0.0.1:8080\n}\n",
+	})
+	if proto443 := findPortProto(hub.EffectiveFirewallPorts(nodeID, nil), 443); proto443 != "" {
+		t.Fatalf("expected HTTP-only unified site not to open 443, got proto=%q", proto443)
+	}
+	if proto80 := findPortProto(hub.EffectiveFirewallPorts(nodeID, nil), 80); proto80 != "tcp" {
+		t.Fatalf("expected HTTP-only site to open 80 tcp, got %q", proto80)
+	}
+}
+
+func TestSitesUnifiedSyncAPIEndpoints(t *testing.T) {
+	srv, ts, token := newTestMaster(t)
+	const nodeID = "node-sync-1"
+	_ = srv.store.ProvisionNode("default", nodeID, "agent", "SyncNode", nil, "secret", "", time.Time{}, nil)
+	_ = srv.store.UpsertSiteCert(protocol.SiteCertRecord{
+		ID:      "cert-wild",
+		Name:    "Wildcard Cert",
+		Domains: "*.example.com, example.com",
+		Source:  "manual",
+		CertPEM: "dummy-cert",
+		KeyPEM:  "dummy-key",
+	})
+
+	// 1. Inspect a complex block via /api/sites/inspect-block
+	rawBlock := strings.Join([]string{
+		"# My Service",
+		"svc.example.com {",
+		"\tbasic_auth {",
+		"\t\tops $2a$10$existingbcrypthashvalue1234567890",
+		"\t}",
+		"\tredir / /app permanent",
+		"\treverse_proxy 10.66.0.3:5000 {",
+		"\t\theader_up X-Foo bar",
+		"\t}",
+		"}",
+		"",
+	}, "\n")
+	code, body := apiDo(t, ts, token, http.MethodPost, "/api/sites/inspect-block", map[string]any{
+		"block": rawBlock,
+		"base":  map[string]any{"id": "site-svc"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("inspect-block status=%d body=%s", code, body)
+	}
+	var inspResp struct {
+		OK           bool                          `json:"ok"`
+		Site         protocol.SiteRecord           `json:"site"`
+		Capabilities protocol.SiteFormCapabilities `json:"capabilities"`
+	}
+	if err := json.Unmarshal(body, &inspResp); err != nil || !inspResp.OK {
+		t.Fatalf("inspect-block parse err=%v body=%s", err, body)
+	}
+	if inspResp.Capabilities.RoutingLocked || !inspResp.Capabilities.HasAdvanced || inspResp.Site.Upstream != "10.66.0.3:5000" || inspResp.Site.BasicAuthUser != "ops" {
+		t.Fatalf("unexpected inspect-block result: site=%+v caps=%+v", inspResp.Site, inspResp.Capabilities)
+	}
+
+	// 2. Patch block via /api/sites/patch-block (blank basic_auth_pass must preserve existing hash in block!)
+	code, body = apiDo(t, ts, token, http.MethodPost, "/api/sites/patch-block", map[string]any{
+		"node_id":        nodeID,
+		"existing_block": rawBlock,
+		"site": map[string]any{
+			"id":              "site-svc",
+			"domain":          "svc2.example.com",
+			"type":            "proxy",
+			"upstream":        "10.66.0.9:7000",
+			"tls_mode":        "cert_ref",
+			"cert_id":         "cert-wild",
+			"max_body_mb":     500,
+			"encode_gzip":     true,
+			"basic_auth_user": "ops",
+			"basic_auth_pass": "",
+		},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("patch-block status=%d body=%s", code, body)
+	}
+	var patchResp struct {
+		OK    bool   `json:"ok"`
+		Block string `json:"block"`
+	}
+	_ = json.Unmarshal(body, &patchResp)
+	for _, want := range []string{
+		"svc2.example.com {",
+		"cert_cert-wild.crt",
+		"ops $2a$10$existingbcrypthashvalue1234567890",
+		"redir / /app permanent",
+		"reverse_proxy 10.66.0.9:7000 {",
+		"header_up X-Foo bar",
+		"max_size 500MB",
+	} {
+		if !strings.Contains(patchResp.Block, want) {
+			t.Fatalf("patch-block missing %q:\n%s", want, patchResp.Block)
+		}
+	}
+
+	// 3. Save via unified POST /api/sites/nodes/{id}/sites with patch_from_form=true (including multi-handle locked routing)
+	multiHandleBlock := "multi.example.com {\n\thandle /api/* {\n\t\treverse_proxy 127.0.0.1:9000\n\t}\n\thandle {\n\t\troot * /var/www/ui\n\t\tfile_server\n\t}\n}\n"
+	code, body = apiDo(t, ts, token, http.MethodPost, "/api/sites/nodes/"+nodeID+"/sites", map[string]any{
+		"id":              "site-multi",
+		"domain":          "multi-updated.example.com",
+		"enabled":         true,
+		"tls_mode":        "cert_ref",
+		"cert_id":         "cert-wild",
+		"encode_gzip":     true,
+		"custom_block":    multiHandleBlock,
+		"patch_from_form": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("save multi-handle site status=%d body=%s", code, body)
+	}
+	saved, err := srv.store.GetSite(nodeID, "site-multi")
+	if err != nil {
+		t.Fatalf("GetSite site-multi: %v", err)
+	}
+	if saved.Domain != "multi-updated.example.com" || saved.CertID != "cert-wild" || !saved.EncodeGzip {
+		t.Fatalf("expected DB columns synced from canonical patched block, got %+v", saved)
+	}
+	if !strings.Contains(saved.CustomBlock, "handle /api/* {") || !strings.Contains(saved.CustomBlock, "reverse_proxy 127.0.0.1:9000") || !strings.Contains(saved.CustomBlock, "encode zstd gzip") {
+		t.Fatalf("expected multi-handle routes preserved and gzip added:\n%s", saved.CustomBlock)
+	}
+
+	// 4. Engine settings: conflicting h3 / unbalanced braces are rejected even while node is offline
+	settingsPath := "/api/sites/nodes/" + nodeID + "/settings"
+	code, body = apiDo(t, ts, token, http.MethodPost, settingsPath, map[string]any{
+		"enabled": true, "http_port": 80, "https_port": 443, "pass_real_ip": true,
+		"disable_http3":     true,
+		"global_directives": "servers {\n\tprotocols h1 h2 h3\n}",
+	})
+	if code != http.StatusBadRequest || !strings.Contains(string(body), "h3") {
+		t.Fatalf("expected 400 h3 conflict, got %d %s", code, body)
+	}
+	code, body = apiDo(t, ts, token, http.MethodPost, settingsPath, map[string]any{
+		"enabled": true, "http_port": 80, "https_port": 443,
+		"global_directives": "}\nevil.example.com {\n\trespond hi\n",
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for brace escape, got %d %s", code, body)
+	}
+	code, body = apiDo(t, ts, token, http.MethodPost, settingsPath, map[string]any{
+		"enabled": true, "http_port": 80, "https_port": 443, "pass_real_ip": true,
+		"disable_http3":     true,
+		"global_directives": "servers {\n\ttrusted_proxies static 10.66.0.0/16\n}",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected valid engine settings saved, got %d %s", code, body)
+	}
+	stSaved, _ := srv.store.GetSiteNodeSettings(nodeID)
+	if !stSaved.DisableHTTP3 || !stSaved.PassRealIP || !strings.Contains(stSaved.GlobalDirectives, "trusted_proxies") {
+		t.Fatalf("unexpected saved engine settings: %+v", stSaved)
 	}
 }

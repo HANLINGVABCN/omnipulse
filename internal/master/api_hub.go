@@ -74,6 +74,8 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/sites/certs/renew", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCertRenew)))
 	s.mux.HandleFunc("/api/sites/render-block", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesRenderBlock)))
 	s.mux.HandleFunc("/api/sites/parse-block", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesParseBlock)))
+	s.mux.HandleFunc("/api/sites/inspect-block", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesInspectBlock)))
+	s.mux.HandleFunc("/api/sites/patch-block", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesPatchBlock)))
 	s.mux.HandleFunc("/api/sites/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesNodeAction)))
 
 	// Multi-Machine Drive & Public Share Download

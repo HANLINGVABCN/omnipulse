@@ -104,10 +104,43 @@ func (s *Server) listRedactedCerts() []protocol.SiteCertRecord {
 
 func (s *Server) enrichAndRedactSites(list []protocol.SiteRecord, globalAutoFail2ban bool) []protocol.SiteRecord {
 	hydrated := s.hub.hydrateSiteCertRefs(list)
+	certMap := make(map[string]protocol.SiteCertRecord)
+	if certs, err := s.store.ListSiteCerts(); err == nil {
+		for _, c := range certs {
+			certMap[c.ID] = c
+		}
+	}
 	out := make([]protocol.SiteRecord, 0, len(hydrated))
 	for _, item := range hydrated {
+		blk := sites.RenderSingleSiteBlock(item, globalAutoFail2ban, "/var/lib/omnipulse", sites.DefaultAccessLogPath)
+		var caps protocol.SiteFormCapabilities
+		if strings.TrimSpace(blk) != "" {
+			if parsed, c, _, err := sites.InspectSingleSiteBlock(blk, item); err == nil {
+				caps = c
+				if item.CustomBlockMode && strings.TrimSpace(item.CustomBlock) != "" {
+					parsed.ID = item.ID
+					parsed.NodeID = item.NodeID
+					parsed.Enabled = item.Enabled
+					parsed.CustomBlockMode = item.CustomBlockMode
+					parsed.CustomBlock = item.CustomBlock
+					parsed.CreatedAt = item.CreatedAt
+					parsed.UpdatedAt = item.UpdatedAt
+					if parsed.CertID != "" {
+						if cert, ok := certMap[parsed.CertID]; ok {
+							parsed.CertName = cert.Name
+							parsed.CustomCertPEM = cert.CertPEM
+							parsed.CustomKeyPEM = cert.KeyPEM
+							_, _, _, parsed.CustomCertInfo = protocol.ParseCertPEMMeta(cert.CertPEM)
+						}
+					}
+					item = parsed
+				}
+			}
+		}
 		red := item.RedactedForAPI()
-		red.RenderedBlock = sites.RenderSingleSiteFormBlock(item, globalAutoFail2ban, "/var/lib/omnipulse", sites.DefaultAccessLogPath)
+		red.RenderedBlock = blk
+		capsCopy := caps
+		red.FormMeta = &capsCopy
 		out = append(out, red)
 	}
 	return out
@@ -529,15 +562,102 @@ func (s *Server) handleSitesParseBlock(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
 		return
 	}
-	parsed, warns, err := sites.ParseSingleSiteBlockToForm(req.Block, req.Base)
+	parsed, caps, warns, err := sites.InspectSingleSiteBlock(req.Block, req.Base)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	if parsed.CertID != "" {
+		if c, cErr := s.store.GetSiteCert(parsed.CertID); cErr == nil {
+			parsed.CertName = c.Name
+			parsed.CustomCertPEM = c.CertPEM
+			parsed.CustomKeyPEM = c.KeyPEM
+			_, _, _, parsed.CustomCertInfo = protocol.ParseCertPEMMeta(c.CertPEM)
+		}
+	}
+	red := parsed.RedactedForAPI()
+	red.FormMeta = &caps
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":       true,
-		"site":     parsed.RedactedForAPI(),
-		"warnings": warns,
+		"ok":           true,
+		"site":         red,
+		"capabilities": caps,
+		"warnings":     warns,
+	})
+}
+
+// handleSitesInspectBlock extracts structured basic fields & non-conflicting capabilities from a site Caddyfile block.
+func (s *Server) handleSitesInspectBlock(w http.ResponseWriter, r *http.Request) {
+	s.handleSitesParseBlock(w, r)
+}
+
+// handleSitesPatchBlock surgically applies structured form fields onto an existing single-site Caddyfile block
+// without clobbering unknown directives, reverse_proxy subdirectives, multi-route handle blocks, or comments.
+func (s *Server) handleSitesPatchBlock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		NodeID        string              `json:"node_id"`
+		ExistingBlock string              `json:"existing_block"`
+		Site          protocol.SiteRecord `json:"site"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+		return
+	}
+	st, _ := s.store.GetSiteNodeSettings(req.NodeID)
+	rec := req.Site
+	if rec.ID != "" && req.NodeID != "" {
+		if existing, err := s.store.GetSite(req.NodeID, rec.ID); err == nil {
+			if rec.BasicAuthUser != "" && rec.BasicAuthHash == "" {
+				rec.BasicAuthHash = existing.BasicAuthHash
+			}
+			if rec.EffectiveTLSMode() != "cert_ref" {
+				if strings.TrimSpace(rec.CustomCertPEM) == "" {
+					rec.CustomCertPEM = existing.CustomCertPEM
+				}
+				if strings.TrimSpace(rec.CustomKeyPEM) == "" {
+					rec.CustomKeyPEM = existing.CustomKeyPEM
+				}
+			}
+		}
+	}
+	if rec.BasicAuthUser != "" && rec.BasicAuthPass != "" {
+		if h, err := bcrypt.GenerateFromPassword([]byte(rec.BasicAuthPass), bcrypt.DefaultCost); err == nil {
+			rec.BasicAuthHash = string(h)
+		}
+	}
+	if rec.CertID != "" {
+		if c, err := s.store.GetSiteCert(rec.CertID); err == nil {
+			rec.CertName = c.Name
+			rec.CustomCertPEM = c.CertPEM
+			rec.CustomKeyPEM = c.KeyPEM
+		}
+	}
+	patched, err := sites.PatchSingleSiteBlockFromForm(req.ExistingBlock, rec, st.AutoFail2ban, "/var/lib/omnipulse", sites.DefaultAccessLogPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	parsed, caps, warns, _ := sites.InspectSingleSiteBlock(patched, rec)
+	if parsed.CertID != "" && parsed.CertName == "" {
+		if c, cErr := s.store.GetSiteCert(parsed.CertID); cErr == nil {
+			parsed.CertName = c.Name
+			parsed.CustomCertPEM = c.CertPEM
+			parsed.CustomKeyPEM = c.KeyPEM
+			_, _, _, parsed.CustomCertInfo = protocol.ParseCertPEMMeta(c.CertPEM)
+		}
+	}
+	red := parsed.RedactedForAPI()
+	red.RenderedBlock = patched
+	red.FormMeta = &caps
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"block":        patched,
+		"site":         red,
+		"capabilities": caps,
+		"warnings":     warns,
 	})
 }
 
@@ -675,17 +795,50 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 			}
 			req.NodeID = nodeID
 			req = req.Normalized()
-			if req.CustomCaddyfileMode && strings.TrimSpace(req.CustomCaddyfile) != "" && s.hub.IsNodeOnline(nodeID) {
-				curList, _ := s.store.ListSites(nodeID)
-				vCtx, vCancel := context.WithTimeout(r.Context(), 25*time.Second)
-				_, vErr := s.callNodeJSONRPC(vCtx, nodeID, "sites", "validate", map[string]any{
-					"caddyfile":  req.CustomCaddyfile,
-					"temp_certs": s.collectTempCertsForValidation(curList),
-				})
-				vCancel()
-				if vErr != nil {
-					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": vErr.Error()})
+			if !req.CustomCaddyfileMode {
+				if err := sites.CheckGlobalEngineSettings(req.DisableHTTP3, req.GlobalDirectives); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 					return
+				}
+			}
+			if s.hub.IsNodeOnline(nodeID) {
+				snap := s.hub.NodeRuntime(nodeID)
+				curList, _ := s.store.ListSites(nodeID)
+				if req.CustomCaddyfileMode && strings.TrimSpace(req.CustomCaddyfile) != "" {
+					vCtx, vCancel := context.WithTimeout(r.Context(), 25*time.Second)
+					_, vErr := s.callNodeJSONRPC(vCtx, nodeID, "sites", "validate", map[string]any{
+						"caddyfile":  req.CustomCaddyfile,
+						"temp_certs": s.collectTempCertsForValidation(curList),
+					})
+					vCancel()
+					if vErr != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": vErr.Error()})
+						return
+					}
+				} else if !req.CustomCaddyfileMode && snap.Sites != nil && snap.Sites.CaddyInstalled && (strings.TrimSpace(req.GlobalDirectives) != "" || req.DisableHTTP3 || req.Enabled) {
+					candHydrated := s.hub.hydrateSiteCertRefs(curList)
+					candCfg := protocol.SiteAgentConfig{
+						Enabled:          true,
+						HTTPPort:         req.HTTPPort,
+						HTTPSPort:        req.HTTPSPort,
+						ACMEEmail:        req.ACMEEmail,
+						AutoFail2ban:     req.AutoFail2ban,
+						DisableHTTP3:     req.DisableHTTP3,
+						PassRealIP:       req.PassRealIP,
+						GlobalDirectives: req.GlobalDirectives,
+						Sites:            candHydrated,
+					}
+					rendered := sites.RenderCaddyfile(candCfg, "/var/lib/omnipulse", sites.DefaultAccessLogPath)
+					vCtx, vCancel := context.WithTimeout(r.Context(), 25*time.Second)
+					_, vErr := s.callNodeJSONRPC(vCtx, nodeID, "sites", "validate", map[string]any{
+						"caddyfile":  rendered,
+						"temp_certs": s.collectTempCertsForValidation(curList),
+					})
+					vCancel()
+					if vErr != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": vErr.Error()})
+						return
+					}
 				}
 			}
 			if err := s.store.UpsertSiteNodeSettings(req); err != nil {
@@ -714,11 +867,15 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"items": s.enrichAndRedactSites(list, st.AutoFail2ban)})
 		case http.MethodPost, http.MethodPut:
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-			var req protocol.SiteRecord
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			var reqBody struct {
+				protocol.SiteRecord
+				PatchFromForm bool `json:"patch_from_form"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
 				return
 			}
+			req := reqBody.SiteRecord
 			req.NodeID = nodeID
 			if strings.TrimSpace(req.Type) == "" {
 				req.Type = "proxy"
@@ -726,6 +883,12 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 			var existing *protocol.SiteRecord
 			if strings.TrimSpace(req.ID) != "" {
 				existing, _ = s.store.GetSite(nodeID, req.ID)
+			}
+
+			// Preserve existing block on lightweight list toggles when CustomBlock was omitted
+			if existing != nil && existing.CustomBlockMode && strings.TrimSpace(req.CustomBlock) == "" && !reqBody.PatchFromForm {
+				req.CustomBlockMode = true
+				req.CustomBlock = existing.CustomBlock
 			}
 
 			// Preserve existing secrets on edit when left blank.
@@ -770,18 +933,11 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 				req.BasicAuthHash = existing.BasicAuthHash
 			}
 
-			if err := protocol.ValidateSiteRecord(req); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-			if strings.TrimSpace(req.ID) == "" {
-				hexID, _ := security.GenerateSecretHex(6)
-				req.ID = "site-" + hexID
-			}
+			stCur, _ := s.store.GetSiteNodeSettings(nodeID)
+			certIssued := false
 
 			// Auto-issue Let's Encrypt cert via Cloudflare DNS-01 if legacy site-level cf_dns mode is chosen
-			certIssued := false
-			if !req.CustomBlockMode && req.TLSMode == "cf_dns" && req.Enabled {
+			if (reqBody.PatchFromForm || !req.CustomBlockMode) && req.TLSMode == "cf_dns" && req.Enabled {
 				doms, dErr := sites.NormalizeACMEDomains(req.Domain)
 				if dErr != nil {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": dErr.Error()})
@@ -794,6 +950,120 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 					}
 					certIssued = true
 				}
+			}
+
+			// Unified single-source-of-truth reconciliation:
+			// 1) PatchFromForm: surgically patch existing Caddyfile block with form edits (preserving all complex rules).
+			// 2) Direct config block save: parse canonical Caddyfile block to keep SQLite metadata & CertID synced.
+			if reqBody.PatchFromForm {
+				baseBlk := strings.TrimSpace(req.CustomBlock)
+				if baseBlk == "" && existing != nil {
+					baseBlk = sites.RenderSingleSiteBlock(*existing, stCur.AutoFail2ban, "/var/lib/omnipulse", sites.DefaultAccessLogPath)
+				}
+				if baseBlk == "" {
+					// Brand-new site built from form: validate full form record before generating block
+					req.CustomBlockMode = false
+					if err := protocol.ValidateSiteRecord(req); err != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+						return
+					}
+				} else {
+					// Existing/edited block: validate only the unlocked form fields so complex routes never conflict
+					baseParsed, caps, _, iErr := sites.InspectSingleSiteBlock(baseBlk, req)
+					if iErr != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "配置文件解析失败: " + iErr.Error()})
+						return
+					}
+					if !caps.BasicAuthLocked && req.BasicAuthUser != "" && req.BasicAuthPass == "" && req.BasicAuthHash == "" && baseParsed.BasicAuthHash != "" {
+						req.BasicAuthHash = baseParsed.BasicAuthHash
+					}
+					valRec := req
+					valRec.CustomBlockMode = false
+					if caps.RoutingLocked {
+						valRec.Type = "proxy"
+						valRec.Upstream = "127.0.0.1:80"
+					}
+					if caps.BasicAuthLocked {
+						valRec.BasicAuthUser = ""
+						valRec.BasicAuthHash = ""
+						valRec.BasicAuthPass = ""
+					}
+					if err := protocol.ValidateSiteRecord(valRec); err != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+						return
+					}
+				}
+				if strings.TrimSpace(req.ID) == "" {
+					hexID, _ := security.GenerateSecretHex(6)
+					req.ID = "site-" + hexID
+				}
+				// Hydrate cert PEM temporarily when rendering/patching
+				patchRec := req
+				if patchRec.CertID != "" {
+					if c, cErr := s.store.GetSiteCert(patchRec.CertID); cErr == nil {
+						patchRec.CustomCertPEM = c.CertPEM
+						patchRec.CustomKeyPEM = c.KeyPEM
+					}
+				}
+				patched, pErr := sites.PatchSingleSiteBlockFromForm(baseBlk, patchRec, stCur.AutoFail2ban, "/var/lib/omnipulse", sites.DefaultAccessLogPath)
+				if pErr != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "同步表单到配置文件失败: " + pErr.Error()})
+					return
+				}
+				req.CustomBlock = patched
+				req.CustomBlockMode = true
+			}
+
+			if req.CustomBlockMode && strings.TrimSpace(req.CustomBlock) != "" {
+				parsed, _, _, pErr := sites.InspectSingleSiteBlock(req.CustomBlock, req)
+				if pErr != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "配置文件解析失败: " + pErr.Error()})
+					return
+				}
+				// Sync extracted structured metadata from canonical config block into DB columns
+				req.Domain = parsed.Domain
+				if strings.TrimSpace(parsed.Type) != "" {
+					req.Type = parsed.Type
+				}
+				req.Upstream = parsed.Upstream
+				req.RootDir = parsed.RootDir
+				req.TLSMode = parsed.EffectiveTLSMode()
+				req.AutoHTTPS = req.TLSMode == "auto"
+				req.CertID = parsed.CertID
+				req.EncodeGzip = parsed.EncodeGzip
+				req.AutoFail2ban = parsed.AutoFail2ban
+				req.UpstreamInsecure = parsed.UpstreamInsecure
+				req.MaxBodyMB = parsed.MaxBodyMB
+				req.SPAFallback = parsed.SPAFallback
+				req.DirBrowse = parsed.DirBrowse
+				req.BasicAuthUser = parsed.BasicAuthUser
+				req.BasicAuthHash = parsed.BasicAuthHash
+				if strings.TrimSpace(req.Remark) == "" && strings.TrimSpace(parsed.Remark) != "" {
+					req.Remark = parsed.Remark
+				}
+				if (req.TLSMode == "custom" || req.TLSMode == "cf_dns") && existing != nil {
+					if strings.TrimSpace(req.CustomCertPEM) == "" {
+						req.CustomCertPEM = existing.CustomCertPEM
+					}
+					if strings.TrimSpace(req.CustomKeyPEM) == "" {
+						req.CustomKeyPEM = existing.CustomKeyPEM
+					}
+				}
+				if req.TLSMode == "cert_ref" && req.CertID != "" {
+					if _, cErr := s.store.GetSiteCert(req.CertID); cErr != nil {
+						writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "配置引用的证书库记录不存在，请检查 tls 路径或重新选择证书"})
+						return
+					}
+				}
+			}
+
+			if err := protocol.ValidateSiteRecord(req); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			if strings.TrimSpace(req.ID) == "" {
+				hexID, _ := security.GenerateSecretHex(6)
+				req.ID = "site-" + hexID
 			}
 
 			if req.Enabled && s.hub.IsNodeOnline(nodeID) {
@@ -820,12 +1090,15 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 					}
 					candHydrated := s.hub.hydrateSiteCertRefs(candList)
 					candCfg := protocol.SiteAgentConfig{
-						Enabled:      true,
-						HTTPPort:     st.HTTPPort,
-						HTTPSPort:    st.HTTPSPort,
-						ACMEEmail:    st.ACMEEmail,
-						AutoFail2ban: st.AutoFail2ban,
-						Sites:        candHydrated,
+						Enabled:          true,
+						HTTPPort:         st.HTTPPort,
+						HTTPSPort:        st.HTTPSPort,
+						ACMEEmail:        st.ACMEEmail,
+						AutoFail2ban:     st.AutoFail2ban,
+						DisableHTTP3:     st.DisableHTTP3,
+						PassRealIP:       st.PassRealIP,
+						GlobalDirectives: st.GlobalDirectives,
+						Sites:            candHydrated,
 					}
 					rendered := sites.RenderCaddyfile(candCfg, "/var/lib/omnipulse", sites.DefaultAccessLogPath)
 					vCtx, vCancel := context.WithTimeout(r.Context(), 20*time.Second)

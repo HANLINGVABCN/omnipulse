@@ -98,40 +98,53 @@ func (c SiteCertRecord) RedactedForAPI(usedBy int) SiteCertRecord {
 	return cp
 }
 
+// SiteFormCapabilities describes which sections of a site's Caddyfile block can be edited
+// directly in the visual form without conflicting with complex hand-written directives.
+type SiteFormCapabilities struct {
+	RoutingLocked   bool     `json:"routing_locked,omitempty"`
+	RoutingReason   string   `json:"routing_reason,omitempty"`
+	TLSLocked       bool     `json:"tls_locked,omitempty"`
+	TLSReason       string   `json:"tls_reason,omitempty"`
+	BasicAuthLocked bool     `json:"basic_auth_locked,omitempty"`
+	HasAdvanced     bool     `json:"has_advanced,omitempty"`
+	AdvancedItems   []string `json:"advanced_items,omitempty"`
+}
+
 // SiteRecord represents one hosted website / reverse-proxy rule on an edge node (backed by Caddy).
 type SiteRecord struct {
-	ID               string    `json:"id"`
-	NodeID           string    `json:"node_id"`
-	Domain           string    `json:"domain"`                     // e.g. "blog.example.com" or "a.com, www.a.com"
-	Type             string    `json:"type"`                       // "proxy" | "static" | "redirect"
-	Upstream         string    `json:"upstream,omitempty"`         // e.g. "127.0.0.1:3000" or "https://target.com"
-	RootDir          string    `json:"root_dir,omitempty"`         // e.g. "/var/www/site"
-	Enabled          bool      `json:"enabled"`
-	AutoHTTPS        bool      `json:"auto_https"`
-	TLSMode          string    `json:"tls_mode,omitempty"`         // "auto" | "cert_ref" | "cf_dns" | "custom" | "off"
-	CertID           string    `json:"cert_id,omitempty"`          // references site_certs.id when tls_mode == "cert_ref"
-	CertName         string    `json:"cert_name,omitempty"`        // transient display label
-	CustomCertPEM    string    `json:"custom_cert_pem,omitempty"`
-	CustomKeyPEM     string    `json:"custom_key_pem,omitempty"`
-	HasCustomCert    bool      `json:"has_custom_cert,omitempty"`
-	CustomCertInfo   string    `json:"custom_cert_info,omitempty"`
-	EncodeGzip       bool      `json:"encode_gzip"`
-	AutoFail2ban     bool      `json:"auto_fail2ban"`
-	UpstreamInsecure bool      `json:"upstream_insecure,omitempty"`
-	MaxBodyMB        int       `json:"max_body_mb,omitempty"`
-	SPAFallback      bool      `json:"spa_fallback,omitempty"`
-	DirBrowse        bool      `json:"dir_browse,omitempty"`
-	BasicAuthUser    string    `json:"basic_auth_user,omitempty"`
-	BasicAuthHash    string    `json:"basic_auth_hash,omitempty"`
-	BasicAuthPass    string    `json:"basic_auth_pass,omitempty"` // transient write-only field
-	HasBasicAuth     bool      `json:"has_basic_auth,omitempty"`
-	ExtraDirectives  string    `json:"extra_directives,omitempty"` // optional Caddyfile lines inside site block
-	CustomBlockMode  bool      `json:"custom_block_mode,omitempty"`
-	CustomBlock      string    `json:"custom_block,omitempty"`
-	RenderedBlock    string    `json:"rendered_block,omitempty"` // transient preview of form-rendered block
-	Remark           string    `json:"remark,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID               string                `json:"id"`
+	NodeID           string                `json:"node_id"`
+	Domain           string                `json:"domain"`             // e.g. "blog.example.com" or "a.com, www.a.com"
+	Type             string                `json:"type"`               // "proxy" | "static" | "redirect"
+	Upstream         string                `json:"upstream,omitempty"` // e.g. "127.0.0.1:3000" or "https://target.com"
+	RootDir          string                `json:"root_dir,omitempty"` // e.g. "/var/www/site"
+	Enabled          bool                  `json:"enabled"`
+	AutoHTTPS        bool                  `json:"auto_https"`
+	TLSMode          string                `json:"tls_mode,omitempty"`  // "auto" | "cert_ref" | "cf_dns" | "custom" | "off" | "custom_raw"
+	CertID           string                `json:"cert_id,omitempty"`   // references site_certs.id when tls_mode == "cert_ref"
+	CertName         string                `json:"cert_name,omitempty"` // transient display label
+	CustomCertPEM    string                `json:"custom_cert_pem,omitempty"`
+	CustomKeyPEM     string                `json:"custom_key_pem,omitempty"`
+	HasCustomCert    bool                  `json:"has_custom_cert,omitempty"`
+	CustomCertInfo   string                `json:"custom_cert_info,omitempty"`
+	EncodeGzip       bool                  `json:"encode_gzip"`
+	AutoFail2ban     bool                  `json:"auto_fail2ban"`
+	UpstreamInsecure bool                  `json:"upstream_insecure,omitempty"`
+	MaxBodyMB        int                   `json:"max_body_mb,omitempty"`
+	SPAFallback      bool                  `json:"spa_fallback,omitempty"`
+	DirBrowse        bool                  `json:"dir_browse,omitempty"`
+	BasicAuthUser    string                `json:"basic_auth_user,omitempty"`
+	BasicAuthHash    string                `json:"basic_auth_hash,omitempty"`
+	BasicAuthPass    string                `json:"basic_auth_pass,omitempty"` // transient write-only field
+	HasBasicAuth     bool                  `json:"has_basic_auth,omitempty"`
+	ExtraDirectives  string                `json:"extra_directives,omitempty"` // optional Caddyfile lines inside site block
+	CustomBlockMode  bool                  `json:"custom_block_mode,omitempty"`
+	CustomBlock      string                `json:"custom_block,omitempty"`
+	RenderedBlock    string                `json:"rendered_block,omitempty"` // transient canonical Caddyfile block for this site
+	FormMeta         *SiteFormCapabilities `json:"form_meta,omitempty"`      // transient sync capabilities extracted from block
+	Remark           string                `json:"remark,omitempty"`
+	CreatedAt        time.Time             `json:"created_at"`
+	UpdatedAt        time.Time             `json:"updated_at"`
 }
 
 func (s SiteRecord) EffectiveTLSMode() string {
@@ -142,6 +155,8 @@ func (s SiteRecord) EffectiveTLSMode() string {
 		return "cf_dns"
 	case "custom":
 		return "custom"
+	case "custom_raw":
+		return "custom_raw"
 	case "off", "http":
 		return "off"
 	case "auto":
@@ -193,6 +208,9 @@ type SiteNodeSettings struct {
 	ACMEEmail           string    `json:"acme_email,omitempty"`
 	AutoOpenFirewall    bool      `json:"auto_open_firewall"`
 	AutoFail2ban        bool      `json:"auto_fail2ban"`
+	DisableHTTP3        bool      `json:"disable_http3"`
+	PassRealIP          bool      `json:"pass_real_ip"`
+	GlobalDirectives    string    `json:"global_directives,omitempty"`
 	CustomCaddyfileMode bool      `json:"custom_caddyfile_mode"`
 	CustomCaddyfile     string    `json:"custom_caddyfile,omitempty"`
 	UpdatedAt           time.Time `json:"updated_at"`
@@ -206,6 +224,8 @@ func DefaultSiteNodeSettings(nodeID string) SiteNodeSettings {
 		HTTPSPort:        443,
 		AutoOpenFirewall: true,
 		AutoFail2ban:     true,
+		DisableHTTP3:     false,
+		PassRealIP:       true,
 	}
 }
 
@@ -217,6 +237,7 @@ func (s SiteNodeSettings) Normalized() SiteNodeSettings {
 		s.HTTPSPort = 443
 	}
 	s.ACMEEmail = strings.TrimSpace(s.ACMEEmail)
+	s.GlobalDirectives = strings.TrimSpace(strings.ReplaceAll(s.GlobalDirectives, "\r\n", "\n"))
 	return s
 }
 
@@ -226,6 +247,9 @@ type SiteAgentConfig struct {
 	HTTPSPort           int          `json:"https_port"`
 	ACMEEmail           string       `json:"acme_email,omitempty"`
 	AutoFail2ban        bool         `json:"auto_fail2ban"`
+	DisableHTTP3        bool         `json:"disable_http3,omitempty"`
+	PassRealIP          bool         `json:"pass_real_ip,omitempty"`
+	GlobalDirectives    string       `json:"global_directives,omitempty"`
 	CustomCaddyfileMode bool         `json:"custom_caddyfile_mode"`
 	CustomCaddyfile     string       `json:"custom_caddyfile,omitempty"`
 	Sites               []SiteRecord `json:"sites,omitempty"`
@@ -288,7 +312,7 @@ func ValidateSiteRecord(s SiteRecord) error {
 	}
 
 	tlsMode := strings.ToLower(strings.TrimSpace(s.TLSMode))
-	if tlsMode != "" && tlsMode != "auto" && tlsMode != "cert_ref" && tlsMode != "custom" && tlsMode != "cf_dns" && tlsMode != "off" {
+	if tlsMode != "" && tlsMode != "auto" && tlsMode != "cert_ref" && tlsMode != "custom" && tlsMode != "custom_raw" && tlsMode != "cf_dns" && tlsMode != "off" {
 		return fmt.Errorf("不支持的 HTTPS 模式: %s", s.TLSMode)
 	}
 	switch s.EffectiveTLSMode() {

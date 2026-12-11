@@ -6,7 +6,7 @@ import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from 
 import { setSecurityTab } from './views/security.js?v=91';
 import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=93';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79';
-import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=79';
+import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=95';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=89';
 import { setDriveShelfVisible } from './drive-shelf.js?v=89';
 import { renderSettingsView, setSettingsSection } from './views/settings.js?v=91';

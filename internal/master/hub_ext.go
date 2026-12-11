@@ -977,7 +977,7 @@ func (h *Hub) autoSiteFirewallPorts(nodeID string) []protocol.FirewallPortRule {
 	}
 	anyHTTPS := st.CustomCaddyfileMode
 	for _, s := range list {
-		if s.Enabled && (s.CustomBlockMode || s.EffectiveTLSMode() != "off") {
+		if s.Enabled && (s.EffectiveTLSMode() != "off" || (s.CustomBlockMode && strings.TrimSpace(s.TLSMode) == "")) {
 			anyHTTPS = true
 			break
 		}
@@ -986,8 +986,12 @@ func (h *Hub) autoSiteFirewallPorts(nodeID string) []protocol.FirewallPortRule {
 		{Proto: "tcp", Port: st.HTTPPort, Action: "accept", Source: "site", Remark: "网站托管 HTTP (Caddy)"},
 	}
 	if anyHTTPS && st.HTTPSPort != st.HTTPPort {
+		httpsProto := "both"
+		if st.DisableHTTP3 {
+			httpsProto = "tcp"
+		}
 		out = append(out, protocol.FirewallPortRule{
-			Proto: "both", Port: st.HTTPSPort, Action: "accept", Source: "site", Remark: "网站托管 HTTPS (Caddy)",
+			Proto: httpsProto, Port: st.HTTPSPort, Action: "accept", Source: "site", Remark: "网站托管 HTTPS (Caddy)",
 		})
 	}
 	return out
@@ -1033,6 +1037,9 @@ func (h *Hub) buildSiteAgentConfig(nodeID string) *protocol.SiteAgentConfig {
 		HTTPSPort:           st.HTTPSPort,
 		ACMEEmail:           st.ACMEEmail,
 		AutoFail2ban:        st.AutoFail2ban,
+		DisableHTTP3:        st.DisableHTTP3,
+		PassRealIP:          st.PassRealIP,
+		GlobalDirectives:    st.GlobalDirectives,
 		CustomCaddyfileMode: st.CustomCaddyfileMode,
 		CustomCaddyfile:     st.CustomCaddyfile,
 		Sites:               list,

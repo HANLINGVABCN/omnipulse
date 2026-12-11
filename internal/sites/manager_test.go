@@ -233,3 +233,112 @@ func TestSitesLazyNoAutoDownloadAndUninstall(t *testing.T) {
 		t.Fatalf("expected CaddyInstalled=false after Uninstall")
 	}
 }
+
+func TestRenderCaddyfileGlobalEngineSettings(t *testing.T) {
+	baseSites := []protocol.SiteRecord{
+		{
+			ID:        "p1",
+			Domain:    "proxy.example.com",
+			Type:      "proxy",
+			Upstream:  "127.0.0.1:3000",
+			Enabled:   true,
+			AutoHTTPS: true,
+		},
+		{
+			ID:              "p2",
+			Domain:          "custom.example.com",
+			Type:            "proxy",
+			Upstream:        "127.0.0.1:4000",
+			Enabled:         true,
+			CustomBlockMode: true,
+			CustomBlock:     "custom.example.com {\n\trequest_header X-Real-IP {http.request.header.CF-Connecting-IP}\n\treverse_proxy 127.0.0.1:4000\n}\n",
+		},
+		{
+			ID:        "s1",
+			Domain:    "static.example.com",
+			Type:      "static",
+			RootDir:   "/var/www/demo",
+			Enabled:   true,
+			AutoHTTPS: true,
+		},
+	}
+
+	// 1. DisableHTTP3 + PassRealIP + plain GlobalDirectives
+	cfg1 := protocol.SiteAgentConfig{
+		Enabled:          true,
+		HTTPPort:         80,
+		HTTPSPort:        443,
+		DisableHTTP3:     true,
+		PassRealIP:       true,
+		GlobalDirectives: "grace_period 5s",
+		Sites:            baseSites,
+	}
+	out1 := RenderCaddyfile(cfg1, "/var/lib/omnipulse", DefaultAccessLogPath)
+	for _, want := range []string{
+		"\tservers {\n\t\tprotocols h1 h2\n\t}",
+		"\tgrace_period 5s",
+		"\trequest_header X-Real-IP {client_ip}",
+		"\trequest_header X-Real-IP {http.request.header.CF-Connecting-IP}",
+	} {
+		if !strings.Contains(out1, want) {
+			t.Fatalf("out1 missing %q:\n%s", want, out1)
+		}
+	}
+	// Only p1 should have auto-injected {client_ip}; p2 already has X-Real-IP, s1 is static
+	if strings.Count(out1, "request_header X-Real-IP {client_ip}") != 1 {
+		t.Fatalf("expected exactly 1 auto-injected X-Real-IP header, got:\n%s", out1)
+	}
+
+	// 2. DisableHTTP3 merged into user's existing unnamed servers { ... } block without duplicating
+	cfg2 := protocol.SiteAgentConfig{
+		Enabled:          true,
+		HTTPPort:         80,
+		HTTPSPort:        443,
+		DisableHTTP3:     true,
+		PassRealIP:       false,
+		GlobalDirectives: "servers {\n\ttrusted_proxies static 10.66.0.0/16\n}",
+		Sites:            baseSites[:1],
+	}
+	out2 := RenderCaddyfile(cfg2, "/var/lib/omnipulse", DefaultAccessLogPath)
+	if strings.Count(out2, "servers {") != 1 {
+		t.Fatalf("expected protocols merged into existing servers block (single servers block), got:\n%s", out2)
+	}
+	if !strings.Contains(out2, "protocols h1 h2") || !strings.Contains(out2, "trusted_proxies static 10.66.0.0/16") {
+		t.Fatalf("expected both protocols and trusted_proxies in servers block:\n%s", out2)
+	}
+	if strings.Contains(out2, "X-Real-IP") {
+		t.Fatalf("expected no X-Real-IP injection when PassRealIP=false:\n%s", out2)
+	}
+
+	// 3. Named servers block only: inject protocols into it AND emit an unnamed default block; strip stray h3
+	cfg3 := cfg2
+	cfg3.GlobalDirectives = "servers :443 {\n\tprotocols h1 h2 h3\n\ttimeouts {\n\t\tread_body 10s\n\t}\n}\nservers :80 {\n\ttrusted_proxies static 10.0.0.0/8\n}"
+	out3 := RenderCaddyfile(cfg3, "/var/lib/omnipulse", DefaultAccessLogPath)
+	if strings.Contains(out3, "h3") {
+		t.Fatalf("expected h3 stripped when DisableHTTP3=true:\n%s", out3)
+	}
+	if strings.Count(out3, "protocols h1 h2") != 3 {
+		t.Fatalf("expected protocols h1 h2 in unnamed + both named servers blocks:\n%s", out3)
+	}
+	if !strings.Contains(out3, "\tservers {\n\t\tprotocols h1 h2\n\t}") || !strings.Contains(out3, "read_body 10s") {
+		t.Fatalf("expected unnamed default servers block and preserved sub-blocks:\n%s", out3)
+	}
+}
+
+func TestCheckGlobalEngineSettings(t *testing.T) {
+	if err := CheckGlobalEngineSettings(true, "grace_period 5s\nservers {\n\ttrusted_proxies static 10.66.0.0/16\n}"); err != nil {
+		t.Fatalf("expected valid directives, got %v", err)
+	}
+	if err := CheckGlobalEngineSettings(false, "servers {\n\tprotocols h1 h2 h3\n}"); err != nil {
+		t.Fatalf("h3 allowed when DisableHTTP3=false, got %v", err)
+	}
+	if err := CheckGlobalEngineSettings(true, "servers {\n\tprotocols h1 h2 h3\n}"); err == nil || !strings.Contains(err.Error(), "h3") {
+		t.Fatalf("expected h3 conflict error, got %v", err)
+	}
+	if err := CheckGlobalEngineSettings(false, "}\nevil.example.com {\n\trespond hi\n"); err == nil {
+		t.Fatalf("expected error for directives escaping the global block")
+	}
+	if err := CheckGlobalEngineSettings(false, "servers {\n\ttrusted_proxies static 10.0.0.0/8"); err == nil {
+		t.Fatalf("expected error for unclosed brace")
+	}
+}

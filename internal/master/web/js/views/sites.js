@@ -29,7 +29,7 @@ function fmtNodeTarget(nodeView) {
 
 function getEffectiveTLSMode(s) {
   const m = (s.tls_mode || '').toLowerCase().trim();
-  if (m === 'cert_ref' || m === 'cf_dns' || m === 'custom' || m === 'off' || m === 'auto') return m;
+  if (m === 'cert_ref' || m === 'cf_dns' || m === 'custom' || m === 'custom_raw' || m === 'off' || m === 'auto') return m;
   if (s.cert_id) return 'cert_ref';
   return s.auto_https === false ? 'off' : 'auto';
 }
@@ -75,6 +75,7 @@ function makeDefaultSiteDraft(prefill = null) {
     custom_block_mode: false,
     custom_block: '',
     rendered_block: '',
+    form_meta: null,
     remark: '',
   }, prefill || {});
 }
@@ -259,6 +260,9 @@ function openInstallCaddyModal(nodeView, onInstalled) {
           acme_email: card.querySelector('#icEmail').value.trim(),
           auto_open_firewall: card.querySelector('#icAutoFW').checked,
           auto_fail2ban: card.querySelector('#icAutoF2B').checked,
+          disable_http3: !!st.disable_http3,
+          pass_real_ip: st.pass_real_ip !== false,
+          global_directives: st.global_directives || '',
         },
       });
       const r = await api(`/api/sites/nodes/${encodeURIComponent(nodeView.node_id)}/install`, { method: 'POST' });
@@ -276,7 +280,7 @@ function openInstallCaddyModal(nodeView, onInstalled) {
 }
 
 function openSiteSettingsModal(nodeView, onSaved) {
-  const st = nodeView.settings || { enabled: true, http_port: 80, https_port: 443, acme_email: '', auto_open_firewall: true, auto_fail2ban: true };
+  const st = nodeView.settings || { enabled: true, http_port: 80, https_port: 443, acme_email: '', auto_open_firewall: true, auto_fail2ban: true, disable_http3: false, pass_real_ip: true, global_directives: '' };
   const targetLabel = fmtNodeTarget(nodeView);
   const card = showModal(`
     <h3>⚙️ 站点引擎设置</h3>
@@ -457,7 +461,7 @@ export async function renderSitesView(container) {
             upstream: pre.prefillUpstream || '',
             remark: pre.prefillRemark || '',
           });
-          editingSiteState = { isNew: true, nodeId: nv.node_id, tab: 'form', draft, blockText: '' };
+          editingSiteState = { isNew: true, nodeId: nv.node_id, tab: 'form', draft, blockText: '', caps: {} };
         } else {
           toast(`请先在 ${nv.alias || nv.node_id} 点击「⬇ 安装 Caddy」，安装后再绑定域名`, 'info');
         }
@@ -659,7 +663,7 @@ function renderSitesNodeDetail(container, nv) {
   }
   container.querySelector('#btnSiteRefresh').onclick = () => renderSitesView(container);
   const openNewSite = () => {
-    editingSiteState = { isNew: true, nodeId: nv.node_id, tab: 'form', draft: makeDefaultSiteDraft(), blockText: '' };
+    editingSiteState = { isNew: true, nodeId: nv.node_id, tab: 'form', draft: makeDefaultSiteDraft(), blockText: '', caps: {} };
     renderSingleSiteEditorPage(container, nv, () => renderSitesView(container));
   };
   const newBtn = container.querySelector('#btnNewSite');
@@ -749,10 +753,12 @@ function paintSitesListPane(host, nv, rootContainer, openNewSite, onReload) {
       </div>` : ''}
     <div class="compact-panel">
       <div class="table-wrap"><table class="table">
-        <thead><tr><th>域名与生效模式</th><th>类型</th><th>转发目标 / 目录</th><th>HTTPS 证书 & 策略</th><th>状态</th><th>操作</th></tr></thead>
+        <thead><tr><th>域名</th><th>类型</th><th>转发目标 / 目录</th><th>HTTPS 证书 & 策略</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>${list.map((s, idx) => {
           const firstDom = (s.domain || '').split(/[,\s]+/).filter(Boolean)[0] || '';
           const tlsMode = getEffectiveTLSMode(s);
+          const meta = s.form_meta || {};
+          const advItems = Array.isArray(meta.advanced_items) ? meta.advanced_items : [];
           const href = firstDom.startsWith('http://') || firstDom.startsWith('https://')
             ? firstDom
             : (firstDom.startsWith(':') || firstDom.startsWith('*.') ? '' : `${tlsMode !== 'off' ? 'https' : 'http'}://${firstDom}`);
@@ -763,22 +769,25 @@ function paintSitesListPane(host, nv, rootContainer, openNewSite, onReload) {
               ? `<span class="badge ok" style="font-size:10.5px" title="${esc(s.custom_cert_info || '')}">☁️ CF自动证书</span>`
               : (tlsMode === 'custom'
                 ? `<span class="badge accent" style="font-size:10.5px" title="${esc(s.custom_cert_info || '')}">📜 自备证书</span>`
-                : (tlsMode === 'auto'
-                  ? `<span class="badge ok" style="font-size:10.5px">🔒 自动 HTTPS</span>`
-                  : `<span class="badge" style="font-size:10.5px">🔓 仅 HTTP</span>`)));
+                : (tlsMode === 'custom_raw'
+                  ? `<span class="badge accent" style="font-size:10.5px">🔧 自定义 TLS</span>`
+                  : (tlsMode === 'auto'
+                    ? `<span class="badge ok" style="font-size:10.5px">🔒 自动 HTTPS</span>`
+                    : `<span class="badge" style="font-size:10.5px">🔓 仅 HTTP</span>`))));
           return `<tr>
             <td>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                 ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="mono" style="font-weight:600;color:var(--ui-accent)">${esc(s.domain)} ↗</a>` : `<strong class="mono">${esc(s.domain)}</strong>`}
-                ${s.custom_block_mode ? `<span class="badge warn" style="font-size:10px" title="该网站当前以手写的独立配置文件为准">📄 独立配置优先</span>` : ''}
+                ${meta.has_advanced ? `<span class="badge accent" style="font-size:10px" title="包含自定义指令：${esc(advItems.join('、'))}">✨ 含自定义配置</span>` : ''}
               </div>
               ${s.remark ? `<div class="muted" style="font-size:11.5px;margin-top:2px">${esc(s.remark)}</div>` : ''}
             </td>
-            <td>${fmtSiteType(s.type)}</td>
+            <td>${meta.routing_locked ? '<span class="badge accent">🧩 自定义路由</span>' : fmtSiteType(s.type)}</td>
             <td class="mono" style="font-size:12px;max-width:240px;word-break:break-all">
-              ${s.custom_block_mode ? '<span class="muted">由该站独立 Caddyfile 决定</span>' : esc(target || '-')}
-              ${!s.custom_block_mode && s.upstream_insecure ? '<div class="muted" style="font-size:10.5px">跳过上游自签校验</div>' : ''}
-              ${!s.custom_block_mode && s.spa_fallback ? '<div class="muted" style="font-size:10.5px">SPA 单页路由</div>' : ''}
+              ${esc(target || (meta.routing_locked ? '多路由 / 自定义配置' : '-'))}
+              ${meta.routing_locked && target ? '<div class="muted" style="font-size:10.5px">含多路由/自定义路由</div>' : ''}
+              ${!meta.routing_locked && s.upstream_insecure ? '<div class="muted" style="font-size:10.5px">跳过上游自签校验</div>' : ''}
+              ${!meta.routing_locked && s.spa_fallback ? '<div class="muted" style="font-size:10.5px">SPA 单页路由</div>' : ''}
             </td>
             <td>
               <div style="display:flex;gap:4px;flex-wrap:wrap">
@@ -797,7 +806,7 @@ function paintSitesListPane(host, nv, rootContainer, openNewSite, onReload) {
             </td>
             <td>
               <div class="btn-row" style="flex-wrap:wrap">
-                <button class="btn sm primary st-edit" data-idx="${idx}" title="进入该网站的专属配置页（可视化表单 + 独立 Caddyfile）">✏️ 编辑</button>
+                <button class="btn sm primary st-edit" data-idx="${idx}" title="编辑该站点（表单与配置文件实时同步）">✏️ 编辑</button>
                 <button class="btn sm st-diag" data-idx="${idx}" ${!nv.online ? 'disabled' : ''}>🩺 体检</button>
                 <button class="btn sm st-log" data-dom="${esc(firstDom)}" ${!nv.online ? 'disabled' : ''}>📋 日志</button>
                 <button class="btn sm danger st-del" data-id="${esc(s.id)}" data-dom="${esc(s.domain)}">🗑 删除</button>
@@ -815,9 +824,10 @@ function paintSitesListPane(host, nv, rootContainer, openNewSite, onReload) {
       editingSiteState = {
         isNew: false,
         nodeId: nv.node_id,
-        tab: s.custom_block_mode ? 'config' : 'form',
+        tab: 'form',
         draft: { ...s, basic_auth_pass: '' },
-        blockText: s.custom_block_mode && s.custom_block ? s.custom_block : (s.rendered_block || ''),
+        blockText: s.rendered_block || s.custom_block || '',
+        caps: s.form_meta || {},
       };
       renderSingleSiteEditorPage(rootContainer, nv, onReload);
     };
@@ -852,15 +862,16 @@ function paintSitesListPane(host, nv, rootContainer, openNewSite, onReload) {
 }
 
 // =========================================================================
-// Level 3: Dedicated Single-Site Editor Page (Form <-> Independent Config)
+// Level 3: Unified Single-Site Editor (Config as Single Source of Truth)
 // =========================================================================
 function renderSingleSiteEditorPage(container, nv, onReloadAll) {
   const es = editingSiteState;
   const s = es.draft;
+  const caps = es.caps || s.form_meta || {};
+  const advItems = Array.isArray(caps.advanced_items) ? caps.advanced_items : [];
   const targetLabel = fmtNodeTarget(nv);
   const titleName = es.isNew ? '新建网站' : (s.domain || s.id);
   const curTLS = getEffectiveTLSMode(s);
-  const isConfigPriority = !!s.custom_block_mode;
 
   container.innerHTML = `
     <div class="breadcrumb-bar" style="margin-bottom:10px">
@@ -880,20 +891,19 @@ function renderSingleSiteEditorPage(container, nv, onReloadAll) {
       </div>
     </div>
 
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:10px;border-radius:var(--ui-radius-sm);background:var(--ui-surface-2);border:1px solid ${isConfigPriority ? 'rgba(245,158,11,0.45)' : 'var(--ui-border)'}">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:10px;border-radius:var(--ui-radius-sm);background:var(--ui-surface-2);border:1px solid var(--ui-border)">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span class="badge accent mono">🖥️ ${esc(targetLabel)}</span>
-        ${isConfigPriority
-          ? `<span class="badge warn">📄 当前生效：以该站独立配置文件为准（表单不覆盖手写配置）</span>`
-          : `<span class="badge ok">🎛️ 当前生效：以表单配置为准（自动生成该站配置）</span>`}
-        <span class="muted" style="font-size:11.5px">仅影响这一个网站，绝不干扰同机其他网站</span>
+        <span class="badge ok">🔗 表单与配置文件实时同步（以配置文件为标准）</span>
+        ${caps.has_advanced
+          ? `<span class="badge accent" title="${esc(advItems.join('、'))}">✨ 已保留 ${advItems.length} 处源码高级指令（表单修改不覆盖）</span>`
+          : `<span class="muted" style="font-size:11.5px">表单只局部更新对应字段，不覆盖手写高级配置与注释</span>`}
       </div>
-      ${isConfigPriority && !es.isNew ? `<button class="btn sm" id="seSwitchFormMode" type="button">🔄 切回以表单为准</button>` : ''}
     </div>
 
     <div class="sub-tabs" style="margin-bottom:10px">
-      <button class="tab-btn ${es.tab === 'form' ? 'active' : ''}" data-se-tab="form">🎛️ 表单配置（可视化编辑）</button>
-      <button class="tab-btn ${es.tab === 'config' ? 'active' : ''}" data-se-tab="config">📄 该站独立配置（单站 Caddyfile）${isConfigPriority ? ' · 优先中' : ''}</button>
+      <button class="tab-btn ${es.tab === 'form' ? 'active' : ''}" data-se-tab="form">🎛️ 表单配置（可视化快捷编辑）</button>
+      <button class="tab-btn ${es.tab === 'config' ? 'active' : ''}" data-se-tab="config">📄 配置文件（该站 Caddyfile 源码）${caps.has_advanced ? ' · 含高级指令' : ''}</button>
     </div>
 
     <div id="seBody"></div>
@@ -918,15 +928,21 @@ function renderSingleSiteEditorPage(container, nv, onReloadAll) {
   const collectFormIntoDraft = () => {
     const domEl = seBody.querySelector('#sfDomain');
     if (!domEl) return; // Currently on config tab
-    const curType = seBody.querySelector('#sfTypeBtns .btn.primary')?.dataset.st || s.type || 'proxy';
-    const tlsMode = seBody.querySelector('#sfTLSBtns .btn.primary')?.dataset.tls || curTLS;
     s.domain = domEl.value.trim();
-    s.type = curType;
-    s.upstream = curType === 'redirect'
-      ? (seBody.querySelector('#sfRedirURL')?.value.trim() || '')
-      : (curType === 'proxy' ? (seBody.querySelector('#sfUpstream')?.value.trim() || '') : '');
-    s.root_dir = curType === 'static' ? (seBody.querySelector('#sfRootDir')?.value.trim() || '') : s.root_dir;
     s.enabled = !!seBody.querySelector('#sfEnabled')?.checked;
+    s.remark = seBody.querySelector('#sfRemark')?.value.trim() || '';
+    if (!caps.routing_locked) {
+      const curType = seBody.querySelector('#sfTypeBtns .btn.primary')?.dataset.st || s.type || 'proxy';
+      s.type = curType;
+      s.upstream = curType === 'redirect'
+        ? (seBody.querySelector('#sfRedirURL')?.value.trim() || '')
+        : (curType === 'proxy' ? (seBody.querySelector('#sfUpstream')?.value.trim() || '') : '');
+      s.root_dir = curType === 'static' ? (seBody.querySelector('#sfRootDir')?.value.trim() || '') : s.root_dir;
+      s.upstream_insecure = curType === 'proxy' ? !!seBody.querySelector('#sfUpInsecure')?.checked : false;
+      s.spa_fallback = curType === 'static' ? !!seBody.querySelector('#sfSPA')?.checked : false;
+      s.dir_browse = curType === 'static' ? !!seBody.querySelector('#sfBrowse')?.checked : false;
+    }
+    const tlsMode = seBody.querySelector('#sfTLSBtns .btn.primary')?.dataset.tls || curTLS;
     s.tls_mode = tlsMode;
     s.auto_https = tlsMode === 'auto';
     s.cert_id = tlsMode === 'cert_ref' ? (seBody.querySelector('#sfCertPick')?.value || '') : '';
@@ -936,14 +952,11 @@ function renderSingleSiteEditorPage(container, nv, onReloadAll) {
     }
     s.encode_gzip = !!seBody.querySelector('#sfGzip')?.checked;
     s.auto_fail2ban = !!seBody.querySelector('#sfAutoF2B')?.checked;
-    s.upstream_insecure = curType === 'proxy' ? !!seBody.querySelector('#sfUpInsecure')?.checked : false;
     s.max_body_mb = Number(seBody.querySelector('#sfMaxBody')?.value) || 0;
-    s.spa_fallback = curType === 'static' ? !!seBody.querySelector('#sfSPA')?.checked : false;
-    s.dir_browse = curType === 'static' ? !!seBody.querySelector('#sfBrowse')?.checked : false;
-    s.basic_auth_user = seBody.querySelector('#sfAuthUser')?.value.trim() || '';
-    s.basic_auth_pass = seBody.querySelector('#sfAuthPass')?.value || '';
-    s.extra_directives = seBody.querySelector('#sfExtra')?.value || '';
-    s.remark = seBody.querySelector('#sfRemark')?.value.trim() || '';
+    if (!caps.basic_auth_locked) {
+      s.basic_auth_user = seBody.querySelector('#sfAuthUser')?.value.trim() || '';
+      s.basic_auth_pass = seBody.querySelector('#sfAuthPass')?.value || '';
+    }
   };
 
   const collectConfigIntoState = () => {
@@ -951,63 +964,91 @@ function renderSingleSiteEditorPage(container, nv, onReloadAll) {
     if (ed) es.blockText = ed.value;
   };
 
-  const switchModeBtn = container.querySelector('#seSwitchFormMode');
-  if (switchModeBtn) {
-    switchModeBtn.onclick = async () => {
+  const switchToTab = async (nextTab) => {
+    if (nextTab === es.tab) return;
+    if (es.tab === 'form') {
       collectFormIntoDraft();
-      collectConfigIntoState();
-      s.custom_block_mode = false;
-      s.custom_block = es.blockText || s.custom_block || '';
-      try {
-        await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/sites`, { method: 'POST', json: s });
-        toast('已切回「以表单配置为准」并热重载生效！', 'ok');
-        editingSiteState = null;
-        await onReloadAll();
-      } catch (err) {
-        toast('切换失败：' + err.message, 'err');
+      // Surgically patch form edits into live blockText before showing Config tab
+      if (s.domain || es.blockText.trim()) {
+        try {
+          const r = await api('/api/sites/patch-block', {
+            method: 'POST',
+            json: { node_id: nv.node_id, existing_block: es.blockText || '', site: s },
+          });
+          if (r.block !== undefined) es.blockText = r.block;
+          if (r.capabilities) es.caps = r.capabilities;
+        } catch (err) {
+          toast('同步到配置文件提示：' + err.message, 'warn');
+        }
       }
-    };
-  }
+      es.tab = 'config';
+      renderSingleSiteEditorPage(container, nv, onReloadAll);
+      return;
+    }
+    // Config -> Form: inspect live blockText to extract basic fields & locks
+    collectConfigIntoState();
+    if (es.blockText.trim()) {
+      try {
+        const r = await api('/api/sites/inspect-block', {
+          method: 'POST',
+          json: { block: es.blockText, base: s },
+        });
+        if (r.site) {
+          const prevCert = s.custom_cert_pem || '';
+          const prevKey = s.custom_key_pem || '';
+          Object.assign(s, r.site, { basic_auth_pass: '' });
+          if (s.tls_mode === 'custom') {
+            if (!s.custom_cert_pem && prevCert) s.custom_cert_pem = prevCert;
+            if (!s.custom_key_pem && prevKey) s.custom_key_pem = prevKey;
+          }
+        }
+        es.caps = r.capabilities || {};
+      } catch (err) {
+        toast('配置文件有语法问题，请修正后再切回表单：' + err.message, 'err');
+        const outBox = seBody.querySelector('#scOut');
+        if (outBox) {
+          outBox.style.display = 'block';
+          outBox.style.background = 'rgba(239,68,68,0.12)';
+          outBox.style.border = '1px solid rgba(239,68,68,0.4)';
+          outBox.style.color = 'var(--ui-danger)';
+          outBox.textContent = '✕ 无法解析配置文件：' + err.message;
+        }
+        return;
+      }
+    }
+    es.tab = 'form';
+    renderSingleSiteEditorPage(container, nv, onReloadAll);
+  };
 
   container.querySelectorAll('[data-se-tab]').forEach(btn => {
-    btn.onclick = async () => {
-      if (es.tab === 'form') collectFormIntoDraft();
-      else collectConfigIntoState();
-      es.tab = btn.dataset.seTab;
-      // When entering config tab with empty text, auto-generate preview from current form!
-      if (es.tab === 'config' && !es.blockText.trim() && s.domain) {
-        try {
-          const r = await api('/api/sites/render-block', { method: 'POST', json: { node_id: nv.node_id, site: s } });
-          if (r.block) es.blockText = r.block;
-        } catch { /* ignore */ }
-      }
-      renderSingleSiteEditorPage(container, nv, onReloadAll);
-    };
+    btn.onclick = () => switchToTab(btn.dataset.seTab);
   });
 
   if (es.tab === 'config') {
     paintSingleSiteConfigTab(seBody, nv, es, onReloadAll, () => renderSingleSiteEditorPage(container, nv, onReloadAll));
   } else {
-    paintSingleSiteFormTab(seBody, nv, es, container, collectFormIntoDraft, onReloadAll, () => renderSingleSiteEditorPage(container, nv, onReloadAll));
+    paintSingleSiteFormTab(seBody, nv, es, container, collectFormIntoDraft, switchToTab, onReloadAll, () => renderSingleSiteEditorPage(container, nv, onReloadAll));
   }
 }
 
-function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraft, onReloadAll, rerenderSelf) {
+function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraft, switchToTab, onReloadAll, rerenderSelf) {
   const s = es.draft;
+  const caps = es.caps || s.form_meta || {};
+  const advItems = Array.isArray(caps.advanced_items) ? caps.advanced_items : [];
   const curType = s.type || 'proxy';
   const curTLS = getEffectiveTLSMode(s);
   const stdBodyOpts = [0, 50, 100, 500, 1024, 5120];
   const curMaxBody = Number(s.max_body_mb) || 0;
-  const hasBlockToSync = !!(es.blockText && es.blockText.trim());
+  const hasProxySub = advItems.includes('reverse_proxy 高级子指令');
 
   host.innerHTML = `
     <div style="display:flex;flex-direction:column;gap:12px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-        <div class="btn-row" style="flex-wrap:wrap">
-          <button class="btn sm" id="sfSyncFromCfg" type="button" ${!hasBlockToSync ? 'disabled' : ''} title="自动解析当前「独立配置文件」中的域名、目标、压缩、证书等同步回下方表单">📥 从独立配置文件同步回表单</button>
+        <div class="muted" style="font-size:12px">
+          ${caps.has_advanced ? '修改下方基础选项时，仅定向更新配置文件对应行，手写的高级配置会完整保留。' : '表单与「📄 配置文件」实时同步，可直接填写基础配置或切去源码编写高级规则。'}
         </div>
         <div class="btn-row" style="flex-wrap:wrap">
-          <button class="btn sm primary" id="sfSaveForm" type="button">🚀 保存并以表单为准（校验生效）</button>
+          <button class="btn sm primary" id="sfSaveForm" type="button">🚀 保存并生效</button>
         </div>
       </div>
 
@@ -1031,6 +1072,16 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
             </label>
           </div>
 
+          ${caps.routing_locked ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;background:var(--ui-surface-2);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm)">
+              <div style="font-size:12px;line-height:1.55">
+                <strong>🧩 复杂 / 多路径路由由配置文件保留</strong>
+                <div class="muted" style="font-size:11.5px;margin-top:2px">${esc(caps.routing_reason || '检测到高级路由指令，转发路由将原样保留；域名、证书、压缩、防扫日志、上传限制与密码仍可在本表单安全修改。')}</div>
+                ${s.upstream ? `<div class="muted mono" style="font-size:11px;margin-top:3px">已提取到首个上游参考：${esc(s.upstream)}</div>` : ''}
+              </div>
+              <button class="btn sm" id="sfGoConfigRoute" type="button">📄 去配置文件编辑路由</button>
+            </div>
+          ` : `
           <div class="form-row">
             <span>网站类型</span>
             <div class="btn-row" id="sfTypeBtns" style="flex-wrap:wrap">
@@ -1049,6 +1100,7 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
                 <input id="sfUpstream" class="input mono" value="${esc(s.upstream || '')}" placeholder="127.0.0.1:3000">
               </label>
             </div>
+            ${hasProxySub ? `<div class="muted" style="font-size:11.5px;color:var(--ui-ok)">✓ 检测到 <code>reverse_proxy</code> 内含自定义子指令（如 <code>header_up</code> / <code>lb_policy</code>），改上游地址时会自动保留它们。</div>` : ''}
             <label class="check-item">
               <input type="checkbox" id="sfUpInsecure" ${s.upstream_insecure ? 'checked' : ''}>
               <span>🔓 跳过上游自签 HTTPS 证书校验（反代内部 HTTPS 服务时勾选）</span>
@@ -1076,6 +1128,7 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
               <input id="sfRedirURL" class="input mono" value="${curType === 'redirect' ? esc(s.upstream || '') : ''}" placeholder="https://new.example.com">
             </label>
           </div>
+          `}
         </div>
       </div>
 
@@ -1086,11 +1139,13 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
         </div>
         <div style="display:flex;flex-direction:column;gap:10px">
           <div class="btn-row" id="sfTLSBtns" style="flex-wrap:wrap">
+            ${curTLS === 'custom_raw' ? `<button type="button" class="btn sm primary" data-tls="custom_raw">🔧 保留源码自定义 tls</button>` : ''}
             <button type="button" class="btn sm ${curTLS === 'cert_ref' ? 'primary' : ''}" data-tls="cert_ref">🔐 从证书库下拉选择（推荐·泛域名复用）</button>
             <button type="button" class="btn sm ${curTLS === 'auto' ? 'primary' : ''}" data-tls="auto">🔒 自动免费证书 (需开放 80/443)</button>
             <button type="button" class="btn sm ${curTLS === 'custom' ? 'primary' : ''}" data-tls="custom">📜 单站手动贴 PEM</button>
             <button type="button" class="btn sm ${curTLS === 'off' ? 'primary' : ''}" data-tls="off">🔓 仅 HTTP</button>
           </div>
+          ${curTLS === 'custom_raw' && caps.tls_reason ? `<div class="muted" style="font-size:11.5px">${esc(caps.tls_reason)}</div>` : ''}
 
           <div id="sfCertRefBox" style="display:${curTLS === 'cert_ref' ? 'flex' : 'none'};flex-direction:column;gap:8px;padding:10px 12px;background:var(--ui-surface-2);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm)">
             ${cachedCerts.length === 0 ? `
@@ -1151,22 +1206,33 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
             </label>
             <div class="form-row">
               <span>🔑 站点访问密码保护（HTTP Basic Auth）${s.has_basic_auth ? ' · <strong style="color:var(--ui-ok)">已开启</strong>' : ''}</span>
-              <div style="display:flex;gap:6px">
-                <input id="sfAuthUser" class="input mono" value="${esc(s.basic_auth_user || '')}" placeholder="用户名（清空=关闭）">
-                <input id="sfAuthPass" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="" placeholder="${s.has_basic_auth ? '留空保留原密码' : '密码'}">
-              </div>
+              ${caps.basic_auth_locked ? `
+                <div class="muted" style="font-size:11.5px;padding:7px 10px;background:var(--ui-surface-2);border-radius:var(--ui-radius-sm)">检测到路径级或多用户 basic_auth 规则，已由配置文件保留，修改上方其他项不会覆盖。</div>
+              ` : `
+                <div style="display:flex;gap:6px">
+                  <input id="sfAuthUser" class="input mono" value="${esc(s.basic_auth_user || '')}" placeholder="用户名（清空=关闭）">
+                  <input id="sfAuthPass" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" value="" placeholder="${s.has_basic_auth ? '留空保留原密码' : '密码'}">
+                </div>
+              `}
             </div>
           </div>
 
-          <details ${s.extra_directives ? 'open' : ''}>
-            <summary style="cursor:pointer;font-size:12px;color:var(--ui-text-2)">🔧 附加 Caddyfile 指令（表单未覆盖的零碎指令会自动保留在这里；复杂需求推荐直接去「📄 该站独立配置」手写接管）</summary>
-            <textarea id="sfExtra" class="input mono" rows="3" spellcheck="false" style="margin-top:6px;font-size:11.5px" placeholder="例如：header X-Robots-Tag noindex">${esc(s.extra_directives || '')}</textarea>
-          </details>
+          ${caps.has_advanced ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;background:var(--ui-surface-2);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);font-size:12px">
+              <span>✨ 配置文件还包含自定义指令：<strong>${esc(advItems.join('、'))}</strong>（修改上方表单不会覆盖它们）</span>
+              <button class="btn sm" id="sfOpenConfigAdv" type="button">📄 查看 / 编辑源码</button>
+            </div>
+          ` : `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px">
+              <span class="muted">需要自定义 header、路径分流等高级指令？直接切换到上方「📄 配置文件」编写即可，表单不会覆盖。</span>
+              <button class="btn sm" id="sfOpenConfigAdv" type="button">📄 切换到配置文件</button>
+            </div>
+          `}
         </div>
       </div>
 
       <div class="btn-row" style="justify-content:flex-end">
-        <button class="btn primary" id="sfSaveFormBottom" type="button">🚀 保存并以表单为准（校验生效）</button>
+        <button class="btn primary" id="sfSaveFormBottom" type="button">🚀 保存并生效</button>
       </div>
     </div>
   `;
@@ -1185,13 +1251,21 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
     msgBox.textContent = msg;
   };
 
+  const goCfgRoute = host.querySelector('#sfGoConfigRoute');
+  if (goCfgRoute) goCfgRoute.onclick = () => switchToTab('config');
+  const goCfgAdv = host.querySelector('#sfOpenConfigAdv');
+  if (goCfgAdv) goCfgAdv.onclick = () => switchToTab('config');
+
   host.querySelectorAll('[data-st]').forEach(btn => {
     btn.onclick = () => {
       const t = btn.dataset.st;
       host.querySelectorAll('[data-st]').forEach(b => b.classList.toggle('primary', b.dataset.st === t));
-      host.querySelector('#sfProxyBox').style.display = t === 'proxy' ? 'flex' : 'none';
-      host.querySelector('#sfStaticBox').style.display = t === 'static' ? 'flex' : 'none';
-      host.querySelector('#sfRedirBox').style.display = t === 'redirect' ? 'flex' : 'none';
+      const pBox = host.querySelector('#sfProxyBox');
+      const sBox = host.querySelector('#sfStaticBox');
+      const rBox = host.querySelector('#sfRedirBox');
+      if (pBox) pBox.style.display = t === 'proxy' ? 'flex' : 'none';
+      if (sBox) sBox.style.display = t === 'static' ? 'flex' : 'none';
+      if (rBox) rBox.style.display = t === 'redirect' ? 'flex' : 'none';
     };
   });
 
@@ -1227,49 +1301,24 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
   }
 
   const picker = host.querySelector('#sfUpPicker');
-  if (nv.online) {
-    api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/upstreams`).then(res => {
-      const items = Array.isArray(res.items) ? res.items : [];
-      picker.innerHTML = items.length === 0
-        ? `<option value="">未发现可反代的本地容器/端口（请手动填写）</option>`
-        : `<option value="">— 直接选该机运行中的容器/服务 (${items.length}个) —</option>` +
-          items.map(it => `<option value="${esc(it.target)}" ${it.target === s.upstream ? 'selected' : ''}>${esc(it.label)}</option>`).join('');
-    }).catch(() => {
-      picker.innerHTML = `<option value="">扫描端口失败，请手动输入</option>`;
-    });
-  } else {
-    picker.innerHTML = `<option value="">节点离线，请手动填写目标地址</option>`;
-  }
-  picker.onchange = () => {
-    if (picker.value) host.querySelector('#sfUpstream').value = picker.value;
-  };
-
-  // Sync FROM independent config -> TO form
-  host.querySelector('#sfSyncFromCfg').onclick = async () => {
-    collectFormIntoDraft();
-    try {
-      const r = await api('/api/sites/parse-block', {
-        method: 'POST',
-        json: { block: es.blockText, base: s },
+  if (picker) {
+    if (nv.online) {
+      api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/upstreams`).then(res => {
+        const items = Array.isArray(res.items) ? res.items : [];
+        picker.innerHTML = items.length === 0
+          ? `<option value="">未发现可反代的本地容器/端口（请手动填写）</option>`
+          : `<option value="">— 直接选该机运行中的容器/服务 (${items.length}个) —</option>` +
+            items.map(it => `<option value="${esc(it.target)}" ${it.target === s.upstream ? 'selected' : ''}>${esc(it.label)}</option>`).join('');
+      }).catch(() => {
+        picker.innerHTML = `<option value="">扫描端口失败，请手动输入</option>`;
       });
-      Object.assign(s, r.site);
-      rerenderSelf();
-      const warns = Array.isArray(r.warnings) ? r.warnings : [];
-      toast(warns.length ? '已从独立配置文件同步到表单（含高级指令保留提示）' : '✓ 已从独立配置文件同步回表单，核对无误后点击保存即可！', warns.length ? 'info' : 'ok');
-      if (warns.length) {
-        const mb = rootContainer.querySelector('#sfMsgBox');
-        if (mb) {
-          mb.style.display = 'block';
-          mb.style.background = 'rgba(245,158,11,0.12)';
-          mb.style.border = '1px solid rgba(245,158,11,0.4)';
-          mb.style.color = 'var(--ui-warn)';
-          mb.textContent = '📥 已从独立配置文件同步到表单：\n• ' + warns.join('\n• ');
-        }
-      }
-    } catch (err) {
-      showMsg('err', '✕ 解析配置文件失败：' + err.message);
+    } else {
+      picker.innerHTML = `<option value="">节点离线，请手动填写目标地址</option>`;
     }
-  };
+    picker.onchange = () => {
+      if (picker.value) host.querySelector('#sfUpstream').value = picker.value;
+    };
+  }
 
   const doSaveForm = async (btn) => {
     collectFormIntoDraft();
@@ -1278,18 +1327,18 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
       return;
     }
     const origTxt = btn.textContent;
-    btn.disabled = true; btn.textContent = '校验并下发中...';
+    btn.disabled = true; btn.textContent = '同步校验并生效中...';
     try {
       const payload = {
         ...s,
-        custom_block_mode: false,
         custom_block: es.blockText || s.custom_block || '',
+        patch_from_form: true,
       };
       const res = await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/sites`, {
         method: 'POST', json: payload,
       });
       if (res.warn) toast('网站已保存（节点提示：' + res.warn + '）', 'info');
-      else toast(`✓ 网站 ${s.domain} 已按表单配置校验生效！`, 'ok');
+      else toast(`✓ 网站 ${s.domain} 已同步配置并校验生效！`, 'ok');
       editingSiteState = null;
       await onReloadAll();
       scheduleFollowUpRefresh('sites-save', onReloadAll, [1800, 4500, 9000]);
@@ -1313,9 +1362,9 @@ function paintSingleSiteConfigTab(host, nv, es, onReloadAll, rerenderSelf) {
     <div class="compact-panel" style="padding:14px;display:flex;flex-direction:column;gap:10px">
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
         <div class="btn-row" style="flex-wrap:wrap">
-          <button class="btn sm primary" id="scApplyPriority" type="button">⚡ 以此配置为准并生效</button>
-          <button class="btn sm" id="scGenFromForm" type="button" title="按当前表单内容重新生成干净标准的单站 Caddyfile 填入编辑器">🔄 根据表单重新生成</button>
+          <button class="btn sm primary" id="scApplyPriority" type="button">🚀 保存并生效</button>
           <button class="btn sm" id="scValidate" type="button" ${!nv.online ? 'disabled' : ''}>🧪 校验语法</button>
+          <button class="btn sm" id="scGenFromForm" type="button" title="丢弃手写指令，按基础表单重新生成干净标准模板">🧹 重置为标准模板</button>
         </div>
         <div class="btn-row" style="flex-wrap:wrap">
           <button class="btn sm" id="scCopy" type="button">📋 复制</button>
@@ -1324,7 +1373,7 @@ function paintSingleSiteConfigTab(host, nv, es, onReloadAll, rerenderSelf) {
       </div>
 
       <div class="muted" style="font-size:12px">
-        此处仅展示/编辑 <strong>${esc(s.domain || '当前网站')}</strong> 自己的一段独立 Caddyfile 块（不会影响同机其他网站）。点击「⚡ 以此配置为准并生效」后，本网站将优先使用你手写的复杂配置，表单不会覆盖它。
+        此配置文件是 <strong>${esc(s.domain || '当前网站')}</strong> 的唯一标准（不会影响同机其他网站）。切换回「🎛️ 表单配置」时会自动提取基础项，在表单中修改基础项也只会局部改行、不覆盖你手写的高级配置。
       </div>
 
       ${certDirective ? `
@@ -1334,12 +1383,22 @@ function paintSingleSiteConfigTab(host, nv, es, onReloadAll, rerenderSelf) {
         </div>` : ''}
 
       <textarea id="seBlockEditor" class="code-box" spellcheck="false" style="width:100%;min-height:360px;resize:vertical;line-height:1.55;font-size:12px;white-space:pre;word-break:normal">${esc(es.blockText || '')}</textarea>
+      <div id="scRealIPHint" class="muted" style="display:none;font-size:11.5px;padding:7px 10px;background:var(--ui-surface-2);border:1px dashed var(--ui-border);border-radius:var(--ui-radius-sm)">🌐 引擎设置已开启「反代站点默认透传真实 IP」：生效时会自动在本站末尾追加 <code class="mono">request_header X-Real-IP {client_ip}</code>（此处不显示，无需手写；若自己写了任意 X-Real-IP 指令则以你的为准）。</div>
       <div id="scOut" style="display:none;padding:8px 12px;border-radius:var(--ui-radius-sm);font-size:12px;white-space:pre-wrap"></div>
     </div>
   `;
 
   const editor = host.querySelector('#seBlockEditor');
-  editor.oninput = () => { es.blockText = editor.value; };
+  const realIPHint = host.querySelector('#scRealIPHint');
+  const passRealIP = (nv.settings || {}).pass_real_ip !== false;
+  const refreshRealIPHint = () => {
+    if (!realIPHint) return;
+    const code = (editor.value || '').split('\n').map(l => l.replace(/(^|\s)#.*$/, '')).join('\n');
+    const show = passRealIP && /^\s*reverse_proxy\b/m.test(code) && !/x-real-ip/i.test(code);
+    realIPHint.style.display = show ? 'block' : 'none';
+  };
+  refreshRealIPHint();
+  editor.oninput = () => { es.blockText = editor.value; refreshRealIPHint(); };
   const outBox = host.querySelector('#scOut');
   const showOut = (ok, msg) => {
     outBox.style.display = 'block';
@@ -1365,19 +1424,23 @@ function paintSingleSiteConfigTab(host, nv, es, onReloadAll, rerenderSelf) {
     copyText(prompt);
   };
 
-  // Reset editor FROM current form
+  // Reset editor FROM current form (clean template)
   host.querySelector('#scGenFromForm').onclick = async () => {
     if (!s.domain) {
-      showOut(false, '请先在「🎛️ 表单配置」里填好域名，再从表单生成。');
+      showOut(false, '请先在「🎛️ 表单配置」里填好域名，再生成标准模板。');
+      return;
+    }
+    if (es.caps?.has_advanced && !confirm('确定按基础表单重置为标准模板吗？未保存的自定义指令会被替换。')) {
       return;
     }
     try {
       const r = await api('/api/sites/render-block', {
-        method: 'POST', json: { node_id: nv.node_id, site: s },
+        method: 'POST', json: { node_id: nv.node_id, site: { ...s, extra_directives: '' } },
       });
       es.blockText = r.block || '';
       editor.value = es.blockText;
-      showOut(true, '✓ 已根据当前表单设置重新生成标准单站 Caddyfile！（尚未保存，你可以继续微调或点击「⚡ 以此配置为准并生效」）');
+      es.caps = {};
+      showOut(true, '✓ 已重新生成标准单站 Caddyfile 模板！（尚未保存，你可以继续微调或点击「🚀 保存并生效」）');
     } catch (err) {
       showOut(false, '✕ 生成失败：' + err.message);
     }
@@ -1397,21 +1460,10 @@ function paintSingleSiteConfigTab(host, nv, es, onReloadAll, rerenderSelf) {
     }
   };
 
-  // Save with CustomBlockMode = true (config priority!)
+  // Save canonical block directly (backend automatically extracts structured fields to stay synced)
   host.querySelector('#scApplyPriority').onclick = async (e) => {
     const blk = editor.value.trim();
-    if (!blk) { showOut(false, '独立配置文件内容不能为空'); return; }
-    // If domain is blank on a brand-new site, auto-extract domain from header line
-    if (!s.domain) {
-      try {
-        const pr = await api('/api/sites/parse-block', { method: 'POST', json: { block: blk, base: s } });
-        if (pr.site?.domain) s.domain = pr.site.domain;
-      } catch { /* ignore */ }
-    }
-    if (!s.domain) {
-      showOut(false, '无法从配置头部提取域名，请先确保首行是合法的 `域名 {` 或在表单中填写域名');
-      return;
-    }
+    if (!blk) { showOut(false, '配置文件内容不能为空'); return; }
     const btn = e.currentTarget;
     btn.disabled = true; btn.textContent = '校验并生效中...';
     try {
@@ -1423,16 +1475,14 @@ function paintSingleSiteConfigTab(host, nv, es, onReloadAll, rerenderSelf) {
       const res = await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/sites`, {
         method: 'POST', json: payload,
       });
-      toast(`✓ 已以「${s.domain}」的独立配置文件为准校验生效！`, 'ok');
-      if (res.site) {
-        es.draft = { ...res.site, basic_auth_pass: '' };
-        es.blockText = res.site.custom_block || blk;
-        es.isNew = false;
-      }
+      const dom = res.site?.domain || s.domain || '';
+      if (res.warn) toast('已保存（节点提示：' + res.warn + '）', 'info');
+      else toast(`✓ 网站「${dom}」配置文件已校验并同步生效！`, 'ok');
       editingSiteState = null;
       await onReloadAll();
+      scheduleFollowUpRefresh('sites-save', onReloadAll, [1800, 4500, 9000]);
     } catch (err) {
-      btn.disabled = false; btn.textContent = '⚡ 以此配置为准并生效';
+      btn.disabled = false; btn.textContent = '🚀 保存并生效';
       showOut(false, '✕ ' + err.message);
     }
   };
@@ -1703,17 +1753,24 @@ function paintCertsPane(host, onReload) {
 // Tab 4: Engine Settings Pane (inline, parallel to Sites / Global / Certs)
 // =========================================================================
 function paintSiteSettingsPane(host, nv, onSaved) {
-  const st = nv.settings || { enabled: true, http_port: 80, https_port: 443, acme_email: '', auto_open_firewall: true, auto_fail2ban: true };
+  const st = nv.settings || {
+    enabled: true, http_port: 80, https_port: 443, acme_email: '',
+    auto_open_firewall: true, auto_fail2ban: true,
+    disable_http3: false, pass_real_ip: true, global_directives: '',
+  };
   const targetLabel = fmtNodeTarget(nv);
 
   host.innerHTML = `
-    <div class="card" style="margin:0;max-width:760px">
+    <div class="card" style="margin:0;max-width:780px">
       <div class="card-head">
         <div>
           <div class="card-title">⚙️ Caddy 引擎设置</div>
-          <div class="muted" style="font-size:11.5px;margin-top:2px">以下端口与防护联动设置仅作用于机器 <strong>${esc(targetLabel)}</strong></div>
+          <div class="muted" style="font-size:11.5px;margin-top:2px">以下全局端口、协议与默认代理策略仅作用于机器 <strong>${esc(targetLabel)}</strong>，无需切入全局总配置接管</div>
         </div>
-        <span class="badge accent mono">HTTP :${st.http_port || 80} / HTTPS :${st.https_port || 443}</span>
+        <div class="btn-row" style="flex-wrap:wrap">
+          <span class="badge accent mono">HTTP :${st.http_port || 80} / HTTPS :${st.https_port || 443}</span>
+          <span class="badge ${st.disable_http3 ? 'ok' : ''}">${st.disable_http3 ? '仅 HTTP/1.1 + HTTP/2' : 'HTTP/1.1 + H2 + H3'}</span>
+        </div>
       </div>
 
       <div style="display:flex;flex-direction:column;gap:12px">
@@ -1739,30 +1796,49 @@ function paintSiteSettingsPane(host, nv, onSaved) {
             <input type="checkbox" id="spAutoF2B" ${st.auto_fail2ban !== false ? 'checked' : ''}>
             <span>🛡️ 自动联动防火墙日志防扫</span>
           </label>
+          <label class="check-item" title="关闭 QUIC / UDP 443，只使用 TCP HTTP/1.1 与 HTTP/2；可彻底避免重载 Caddy 时浏览器/代理卡在旧 QUIC 连接池">
+            <input type="checkbox" id="spDisableH3" ${st.disable_http3 ? 'checked' : ''}>
+            <span>🚫 关闭 HTTP/3（仅用 HTTP/1.1 + HTTP/2，重载更稳防卡死）</span>
+          </label>
+          <label class="check-item" title="自动为该机器所有包含 reverse_proxy 的站点注入 request_header X-Real-IP {client_ip}（已手写 X-Real-IP 的站点不重复添加；在全局 servers 里配置 trusted_proxies 后可自动穿透 CDN/代理取真实访客 IP）">
+            <input type="checkbox" id="spPassRealIP" ${st.pass_real_ip !== false ? 'checked' : ''}>
+            <span>🌐 反代站点默认透传真实 IP（<code>X-Real-IP</code>）</span>
+          </label>
         </div>
 
-        <div id="spOut" style="display:none;padding:8px 10px;border-radius:var(--ui-radius-sm);font-size:12px"></div>
+        <details ${st.global_directives ? 'open' : ''}>
+          <summary style="cursor:pointer;font-size:12px;color:var(--ui-text-2)">🔧 附加全局块 <code>{ ... }</code> 指令（高级，自动写入 Caddy 全局块且不影响站点列表管理）</summary>
+          <textarea id="spGlobalDirs" class="input mono" rows="4" spellcheck="false" style="margin-top:6px;font-size:11.5px;white-space:pre" placeholder="例如：&#10;grace_period 5s&#10;servers {&#10;&#9;trusted_proxies static 10.66.0.0/16&#10;}">${esc(st.global_directives || '')}</textarea>
+        </details>
+
+        <div id="spOut" style="display:none;padding:8px 10px;border-radius:var(--ui-radius-sm);font-size:12px;white-space:pre-wrap"></div>
 
         <div class="btn-row" style="justify-content:flex-end">
-          <button class="btn sm primary" id="spSave" type="button">💾 保存并同步到 ${esc(nv.alias || nv.node_id)}</button>
+          <button class="btn sm primary" id="spSave" type="button">💾 校验并同步到 ${esc(nv.alias || nv.node_id)}</button>
         </div>
       </div>
     </div>
   `;
 
   const outEl = host.querySelector('#spOut');
+  const showSpErr = (msg) => {
+    outEl.style.display = 'block';
+    outEl.style.background = 'rgba(239,68,68,0.12)';
+    outEl.style.border = '1px solid rgba(239,68,68,0.4)';
+    outEl.style.color = 'var(--ui-danger)';
+    outEl.textContent = msg;
+  };
   host.querySelector('#spSave').onclick = async (e) => {
+    outEl.style.display = 'none';
     const btn = e.currentTarget;
     const httpPort = Number(host.querySelector('#spHttp').value) || 0;
     const httpsPort = Number(host.querySelector('#spHttps').value) || 0;
     if (httpPort < 1 || httpPort > 65535 || httpsPort < 1 || httpsPort > 65535) {
-      outEl.style.display = 'block';
-      outEl.style.color = 'var(--ui-danger)';
-      outEl.textContent = '端口必须在 1 ~ 65535 之间';
+      showSpErr('端口必须在 1 ~ 65535 之间');
       return;
     }
     const orig = btn.textContent;
-    btn.disabled = true; btn.textContent = '同步中...';
+    btn.disabled = true; btn.textContent = '校验并同步中...';
     try {
       const payload = {
         ...st,
@@ -1772,13 +1848,17 @@ function paintSiteSettingsPane(host, nv, onSaved) {
         acme_email: host.querySelector('#spEmail').value.trim(),
         auto_open_firewall: host.querySelector('#spAutoFW').checked,
         auto_fail2ban: host.querySelector('#spAutoF2B').checked,
+        disable_http3: host.querySelector('#spDisableH3').checked,
+        pass_real_ip: host.querySelector('#spPassRealIP').checked,
+        global_directives: host.querySelector('#spGlobalDirs').value,
       };
       const res = await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/settings`, { method: 'POST', json: payload });
       if (res.warn) toast('已保存（节点提示: ' + res.warn + '）', 'info');
-      else toast('引擎设置已生效并同步', 'ok');
+      else toast('引擎设置已校验并同步生效', 'ok');
       if (onSaved) onSaved();
     } catch (err) {
       btn.disabled = false; btn.textContent = orig;
+      showSpErr('✕ ' + err.message);
       toast(err.message, 'err');
     }
   };

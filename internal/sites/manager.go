@@ -210,6 +210,24 @@ func RenderCaddyfile(cfg protocol.SiteAgentConfig, dataDir, accessLogPath string
 	if email := strings.TrimSpace(cfg.ACMEEmail); email != "" && !strings.ContainsAny(email, "\r\n{} ") {
 		sb.WriteString(fmt.Sprintf("\temail %s\n", email))
 	}
+	globalExtra := strings.TrimSpace(strings.ReplaceAll(cfg.GlobalDirectives, "\r\n", "\n"))
+	if cfg.DisableHTTP3 {
+		hasUnnamed := false
+		if globalExtra != "" {
+			globalExtra, hasUnnamed = applyDisableHTTP3ToGlobal(globalExtra)
+		}
+		if !hasUnnamed {
+			sb.WriteString("\tservers {\n\t\tprotocols h1 h2\n\t}\n")
+		}
+	}
+	if globalExtra != "" {
+		for _, ln := range strings.Split(globalExtra, "\n") {
+			if strings.TrimSpace(ln) == "" {
+				continue
+			}
+			sb.WriteString("\t" + ln + "\n")
+		}
+	}
 	sb.WriteString("}\n\n")
 
 	for _, site := range cfg.Sites {
@@ -218,11 +236,109 @@ func RenderCaddyfile(cfg protocol.SiteAgentConfig, dataDir, accessLogPath string
 		}
 		blk := RenderSingleSiteBlock(site, cfg.AutoFail2ban, dataDir, accessLogPath)
 		if strings.TrimSpace(blk) != "" {
+			if cfg.PassRealIP {
+				blk = InjectRealIPHeaderIfNeeded(blk)
+			}
 			sb.WriteString(blk)
 			sb.WriteString("\n")
 		}
 	}
 	return sb.String()
+}
+
+// CheckGlobalEngineSettings validates user-supplied global directives structurally (balanced braces, so they
+// can never escape the global `{ ... }` block) and rejects explicit conflicts with engine toggles such as
+// `protocols ... h3` while "Disable HTTP/3" is enabled. It needs no Caddy binary, so it also works offline.
+func CheckGlobalEngineSettings(disableHTTP3 bool, globalDirectives string) error {
+	text := strings.ReplaceAll(globalDirectives, "\r\n", "\n")
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	depth := 0
+	for i, ln := range strings.Split(text, "\n") {
+		depth += countBlockBraces(ln)
+		if depth < 0 {
+			return fmt.Errorf("附加全局指令第 %d 行多出了 `}`，大括号不配对", i+1)
+		}
+		if disableHTTP3 {
+			code, _ := splitCodeAndComment(ln)
+			f := strings.Fields(code)
+			if len(f) > 0 && f[0] == "protocols" {
+				for _, p := range f[1:] {
+					if strings.EqualFold(p, "h3") {
+						return fmt.Errorf("附加全局指令第 %d 行 `%s` 开启了 h3，与「关闭 HTTP/3」冲突：请删掉 h3，或取消勾选「关闭 HTTP/3」", i+1, strings.TrimSpace(code))
+					}
+				}
+			}
+		}
+	}
+	if depth != 0 {
+		return fmt.Errorf("附加全局指令的大括号 `{}` 未闭合")
+	}
+	return nil
+}
+
+// applyDisableHTTP3ToGlobal makes every `servers [addr] { ... }` block in the user's global directives
+// HTTP/1.1 + HTTP/2 only: blocks without `protocols` get `protocols h1 h2`, and any `h3` token is stripped
+// defensively. It reports whether an unnamed `servers { ... }` block exists (so the caller doesn't emit a duplicate).
+func applyDisableHTTP3ToGlobal(text string) (string, bool) {
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines)+4)
+	hasUnnamed := false
+	for i := 0; i < len(lines); i++ {
+		ln := lines[i]
+		code, _ := splitCodeAndComment(ln)
+		tr := strings.TrimSpace(code)
+		f := strings.Fields(strings.TrimSuffix(tr, "{"))
+		if len(f) == 0 || f[0] != "servers" || !strings.HasSuffix(tr, "{") {
+			out = append(out, ln)
+			continue
+		}
+		if len(f) == 1 {
+			hasUnnamed = true
+		}
+		depth := countBlockBraces(ln)
+		if depth <= 0 { // single-line `servers { ... }` — leave untouched
+			out = append(out, ln)
+			continue
+		}
+		j := i
+		for depth > 0 && j+1 < len(lines) {
+			j++
+			depth += countBlockBraces(lines[j])
+		}
+		block := append([]string(nil), lines[i:j+1]...)
+		hasProto := false
+		for k := 1; k < len(block); k++ {
+			c, cm := splitCodeAndComment(block[k])
+			bf := strings.Fields(c)
+			if len(bf) == 0 || bf[0] != "protocols" {
+				continue
+			}
+			hasProto = true
+			kept := make([]string, 0, len(bf))
+			for _, p := range bf[1:] {
+				if !strings.EqualFold(p, "h3") {
+					kept = append(kept, p)
+				}
+			}
+			if len(kept) == 0 {
+				kept = []string{"h1", "h2"}
+			}
+			nl := leadingIndent(block[k]) + "protocols " + strings.Join(kept, " ")
+			if cm != "" {
+				nl += " " + cm
+			}
+			block[k] = nl
+		}
+		out = append(out, block[0])
+		if !hasProto {
+			out = append(out, leadingIndent(block[0])+"\tprotocols h1 h2")
+		}
+		out = append(out, block[1:]...)
+		i = j
+	}
+	return strings.Join(out, "\n"), hasUnnamed
 }
 
 func (m *Manager) syncCustomCerts(cfg protocol.SiteAgentConfig) error {

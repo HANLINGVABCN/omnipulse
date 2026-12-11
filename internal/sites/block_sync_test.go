@@ -125,3 +125,187 @@ func TestLongCertIDNoTruncation(t *testing.T) {
 		t.Fatalf("rendered block missing full cert path:\n%s", blk)
 	}
 }
+
+func TestPatchSingleSiteBlockPreservesComplexReverseProxyAndDirectives(t *testing.T) {
+	origBlock := strings.Join([]string{
+		"# Production API",
+		"api.example.com {",
+		"\ttls /var/lib/omnipulse/caddy/certs/cert_oldcert.crt /var/lib/omnipulse/caddy/certs/cert_oldcert.key",
+		"\tencode zstd gzip",
+		"\tredir / /management.html permanent",
+		"\treverse_proxy 10.66.0.3:53412 { # primary backend",
+		"\t\theader_up Host {upstream_hostport}",
+		"\t\theader_up X-Custom-Foo bar",
+		"\t\tflush_interval -1",
+		"\t}",
+		"\theader Strict-Transport-Security \"max-age=31536000\"",
+		"\t# keep this comment",
+		"}",
+		"",
+		"legacy.example.com {",
+		"\tredir https://api.example.com{uri} permanent",
+		"}",
+		"",
+	}, "\n")
+
+	parsed, caps, _, err := InspectSingleSiteBlock(origBlock, protocol.SiteRecord{ID: "site-api"})
+	if err != nil {
+		t.Fatalf("InspectSingleSiteBlock: %v", err)
+	}
+	if caps.RoutingLocked {
+		t.Fatalf("path-scoped redir + single reverse_proxy should NOT lock routing: %+v", caps)
+	}
+	if !caps.HasAdvanced {
+		t.Fatalf("expected HasAdvanced=true for custom subdirectives & redir, got %+v", caps)
+	}
+	if parsed.Domain != "api.example.com" || parsed.Type != "proxy" || parsed.Upstream != "10.66.0.3:53412" || parsed.CertID != "oldcert" || !parsed.EncodeGzip {
+		t.Fatalf("unexpected inspected fields: %+v", parsed)
+	}
+
+	// Patch basic form fields: domain, upstream, insecure TLS, cert_ref, max_body, fail2ban, disable gzip
+	form := parsed
+	form.Domain = "api2.example.com"
+	form.Upstream = "https://10.66.0.9:8443"
+	form.UpstreamInsecure = true
+	form.TLSMode = "cert_ref"
+	form.CertID = "newcert"
+	form.EncodeGzip = false
+	form.MaxBodyMB = 250
+	form.AutoFail2ban = true
+	form.Remark = "Production API v2"
+
+	patched, err := PatchSingleSiteBlockFromForm(origBlock, form, true, "/var/lib/omnipulse", DefaultAccessLogPath)
+	if err != nil {
+		t.Fatalf("PatchSingleSiteBlockFromForm: %v", err)
+	}
+	for _, want := range []string{
+		"# Production API v2",
+		"api2.example.com {",
+		"tls /var/lib/omnipulse/caddy/certs/cert_newcert.crt /var/lib/omnipulse/caddy/certs/cert_newcert.key",
+		"max_size 250MB",
+		"output file /var/log/omnipulse-sites/access.log",
+		"redir / /management.html permanent",
+		"reverse_proxy https://10.66.0.9:8443 { # primary backend",
+		"header_up Host {upstream_hostport}",
+		"header_up X-Custom-Foo bar",
+		"flush_interval -1",
+		"tls_insecure_skip_verify",
+		"tls_server_name {http.request.host}",
+		`header Strict-Transport-Security "max-age=31536000"`,
+		"# keep this comment",
+		"legacy.example.com {",
+		"redir https://api.example.com{uri} permanent",
+	} {
+		if !strings.Contains(patched, want) {
+			t.Fatalf("patched block missing %q:\n%s", want, patched)
+		}
+	}
+	if strings.Contains(patched, "encode zstd gzip") || strings.Contains(patched, "cert_oldcert") || strings.Contains(patched, "10.66.0.3:53412") {
+		t.Fatalf("patched block kept stale form values:\n%s", patched)
+	}
+
+	// Uncheck UpstreamInsecure: should remove transport http block while preserving header_up/flush_interval
+	form.UpstreamInsecure = false
+	patched2, err := PatchSingleSiteBlockFromForm(patched, form, true, "/var/lib/omnipulse", DefaultAccessLogPath)
+	if err != nil {
+		t.Fatalf("second PatchSingleSiteBlockFromForm: %v", err)
+	}
+	if strings.Contains(patched2, "tls_insecure_skip_verify") || strings.Contains(patched2, "transport http") {
+		t.Fatalf("expected empty transport block removed:\n%s", patched2)
+	}
+	for _, keep := range []string{"header_up X-Custom-Foo bar", "flush_interval -1", "redir / /management.html permanent"} {
+		if !strings.Contains(patched2, keep) {
+			t.Fatalf("second patch dropped custom directive %q:\n%s", keep, patched2)
+		}
+	}
+}
+
+func TestInspectAndPatchMultiHandleLocksOnlyRoutingAndPathAuth(t *testing.T) {
+	complexBlock := strings.Join([]string{
+		"portal.example.com {",
+		"\ttls {",
+		"\t\tdns cloudflare {env.CF_API_TOKEN}",
+		"\t}",
+		"\tbasic_auth /admin/* {",
+		"\t\tadmin $2a$10$hash1",
+		"\t\toperator $2a$10$hash2",
+		"\t}",
+		"\thandle /api/* {",
+		"\t\treverse_proxy 127.0.0.1:8080",
+		"\t}",
+		"\thandle {",
+		"\t\troot * /var/www/portal",
+		"\t\tfile_server",
+		"\t}",
+		"}",
+		"",
+	}, "\n")
+
+	parsed, caps, _, err := InspectSingleSiteBlock(complexBlock, protocol.SiteRecord{ID: "site-portal"})
+	if err != nil {
+		t.Fatalf("InspectSingleSiteBlock: %v", err)
+	}
+	if !caps.RoutingLocked || !caps.BasicAuthLocked || !caps.TLSLocked {
+		t.Fatalf("expected routing/basic_auth/tls locks, got %+v", caps)
+	}
+	if parsed.TLSMode != "custom_raw" || parsed.Upstream != "127.0.0.1:8080" {
+		t.Fatalf("unexpected parsed metadata: %+v", parsed)
+	}
+
+	// Safely patch domain, gzip, and max_body without touching custom tls, basic_auth /admin/*, or handle blocks
+	form := parsed
+	form.Domain = "portal2.example.com"
+	form.EncodeGzip = true
+	form.MaxBodyMB = 100
+	patched, err := PatchSingleSiteBlockFromForm(complexBlock, form, false, "/var/lib/omnipulse", DefaultAccessLogPath)
+	if err != nil {
+		t.Fatalf("PatchSingleSiteBlockFromForm: %v", err)
+	}
+	for _, want := range []string{
+		"portal2.example.com {",
+		"dns cloudflare {env.CF_API_TOKEN}",
+		"encode zstd gzip",
+		"max_size 100MB",
+		"basic_auth /admin/* {",
+		"operator $2a$10$hash2",
+		"handle /api/* {",
+		"reverse_proxy 127.0.0.1:8080",
+		"root * /var/www/portal",
+	} {
+		if !strings.Contains(patched, want) {
+			t.Fatalf("patched complex block missing %q:\n%s", want, patched)
+		}
+	}
+}
+
+func TestInjectRealIPHeaderIfNeeded(t *testing.T) {
+	// 1. Proxy block with nested log block -> injects with single top-level indent (not nested indent!)
+	blk := strings.Join([]string{
+		"bot.example.com {",
+		"\tlog {",
+		"\t\toutput file /var/log/omnipulse-sites/access.log {",
+		"\t\t\troll_size 20mb",
+		"\t\t}",
+		"\t}",
+		"\t# request_header X-Real-IP {remote_host}",
+		"\treverse_proxy 10.66.0.3:61948",
+		"}",
+		"",
+	}, "\n")
+	out := InjectRealIPHeaderIfNeeded(blk)
+	if !strings.Contains(out, "\n\trequest_header X-Real-IP {client_ip}\n}") {
+		t.Fatalf("expected single-tab request_header before closing brace, got:\n%s", out)
+	}
+
+	// 2. Already sets X-Real-IP (case-insensitive) -> do NOT duplicate
+	already := "a.example.com {\n\treverse_proxy 127.0.0.1:3000 {\n\t\theader_up x-real-ip {remote_host}\n\t}\n}\n"
+	if got := InjectRealIPHeaderIfNeeded(already); got != already {
+		t.Fatalf("expected block with existing X-Real-IP unchanged, got:\n%s", got)
+	}
+
+	// 3. Static site -> untouched
+	staticBlk := "s.example.com {\n\troot * /var/www/html\n\tfile_server\n}\n"
+	if got := InjectRealIPHeaderIfNeeded(staticBlk); got != staticBlk {
+		t.Fatalf("expected static block unchanged, got:\n%s", got)
+	}
+}

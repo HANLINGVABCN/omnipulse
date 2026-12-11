@@ -55,8 +55,11 @@ CREATE TABLE IF NOT EXISTS site_certs (
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
 	}
-	// Idempotent column migrations for enhanced site options, cert references & per-site custom Caddyfile blocks.
+	// Idempotent column migrations for enhanced site options, cert references, per-site blocks & engine settings.
 	alters := []string{
+		`ALTER TABLE site_node_settings ADD COLUMN disable_http3 INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE site_node_settings ADD COLUMN pass_real_ip INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE site_node_settings ADD COLUMN global_directives TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE sites ADD COLUMN tls_mode TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE sites ADD COLUMN cert_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE sites ADD COLUMN custom_cert_pem TEXT NOT NULL DEFAULT ''`,
@@ -164,11 +167,11 @@ func (s *Store) ListSitesUsingCert(certID string) ([]protocol.SiteRecord, error)
 
 func (s *Store) GetSiteNodeSettings(nodeID string) (protocol.SiteNodeSettings, error) {
 	st := protocol.DefaultSiteNodeSettings(nodeID)
-	var en, autoFW, autoF2B, customMode int
+	var en, autoFW, autoF2B, disableH3, passRealIP, customMode int
 	err := s.db.QueryRow(`
-		SELECT enabled, http_port, https_port, acme_email, auto_open_firewall, auto_fail2ban, custom_caddyfile_mode, custom_caddyfile, updated_at
+		SELECT enabled, http_port, https_port, acme_email, auto_open_firewall, auto_fail2ban, disable_http3, pass_real_ip, global_directives, custom_caddyfile_mode, custom_caddyfile, updated_at
 		FROM site_node_settings WHERE node_id = ?`, nodeID).
-		Scan(&en, &st.HTTPPort, &st.HTTPSPort, &st.ACMEEmail, &autoFW, &autoF2B, &customMode, &st.CustomCaddyfile, &st.UpdatedAt)
+		Scan(&en, &st.HTTPPort, &st.HTTPSPort, &st.ACMEEmail, &autoFW, &autoF2B, &disableH3, &passRealIP, &st.GlobalDirectives, &customMode, &st.CustomCaddyfile, &st.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return st, nil
 	}
@@ -178,13 +181,15 @@ func (s *Store) GetSiteNodeSettings(nodeID string) (protocol.SiteNodeSettings, e
 	st.Enabled = en != 0
 	st.AutoOpenFirewall = autoFW != 0
 	st.AutoFail2ban = autoF2B != 0
+	st.DisableHTTP3 = disableH3 != 0
+	st.PassRealIP = passRealIP != 0
 	st.CustomCaddyfileMode = customMode != 0
 	return st.Normalized(), nil
 }
 
 func (s *Store) ListAllSiteNodeSettings() ([]protocol.SiteNodeSettings, error) {
 	rows, err := s.db.Query(`
-		SELECT node_id, enabled, http_port, https_port, acme_email, auto_open_firewall, auto_fail2ban, custom_caddyfile_mode, custom_caddyfile, updated_at
+		SELECT node_id, enabled, http_port, https_port, acme_email, auto_open_firewall, auto_fail2ban, disable_http3, pass_real_ip, global_directives, custom_caddyfile_mode, custom_caddyfile, updated_at
 		FROM site_node_settings`)
 	if err != nil {
 		return nil, err
@@ -193,13 +198,15 @@ func (s *Store) ListAllSiteNodeSettings() ([]protocol.SiteNodeSettings, error) {
 	var out []protocol.SiteNodeSettings
 	for rows.Next() {
 		var st protocol.SiteNodeSettings
-		var en, autoFW, autoF2B, customMode int
-		if err := rows.Scan(&st.NodeID, &en, &st.HTTPPort, &st.HTTPSPort, &st.ACMEEmail, &autoFW, &autoF2B, &customMode, &st.CustomCaddyfile, &st.UpdatedAt); err != nil {
+		var en, autoFW, autoF2B, disableH3, passRealIP, customMode int
+		if err := rows.Scan(&st.NodeID, &en, &st.HTTPPort, &st.HTTPSPort, &st.ACMEEmail, &autoFW, &autoF2B, &disableH3, &passRealIP, &st.GlobalDirectives, &customMode, &st.CustomCaddyfile, &st.UpdatedAt); err != nil {
 			continue
 		}
 		st.Enabled = en != 0
 		st.AutoOpenFirewall = autoFW != 0
 		st.AutoFail2ban = autoF2B != 0
+		st.DisableHTTP3 = disableH3 != 0
+		st.PassRealIP = passRealIP != 0
 		st.CustomCaddyfileMode = customMode != 0
 		out = append(out, st.Normalized())
 	}
@@ -216,8 +223,8 @@ func (s *Store) UpsertSiteNodeSettings(st protocol.SiteNodeSettings) error {
 		return 0
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO site_node_settings (node_id, enabled, http_port, https_port, acme_email, auto_open_firewall, auto_fail2ban, custom_caddyfile_mode, custom_caddyfile, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO site_node_settings (node_id, enabled, http_port, https_port, acme_email, auto_open_firewall, auto_fail2ban, disable_http3, pass_real_ip, global_directives, custom_caddyfile_mode, custom_caddyfile, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id) DO UPDATE SET
 			enabled=excluded.enabled,
 			http_port=excluded.http_port,
@@ -225,11 +232,15 @@ func (s *Store) UpsertSiteNodeSettings(st protocol.SiteNodeSettings) error {
 			acme_email=excluded.acme_email,
 			auto_open_firewall=excluded.auto_open_firewall,
 			auto_fail2ban=excluded.auto_fail2ban,
+			disable_http3=excluded.disable_http3,
+			pass_real_ip=excluded.pass_real_ip,
+			global_directives=excluded.global_directives,
 			custom_caddyfile_mode=excluded.custom_caddyfile_mode,
 			custom_caddyfile=excluded.custom_caddyfile,
 			updated_at=excluded.updated_at`,
 		st.NodeID, b2i(st.Enabled), st.HTTPPort, st.HTTPSPort, st.ACMEEmail,
-		b2i(st.AutoOpenFirewall), b2i(st.AutoFail2ban), b2i(st.CustomCaddyfileMode), st.CustomCaddyfile, st.UpdatedAt)
+		b2i(st.AutoOpenFirewall), b2i(st.AutoFail2ban), b2i(st.DisableHTTP3), b2i(st.PassRealIP), st.GlobalDirectives,
+		b2i(st.CustomCaddyfileMode), st.CustomCaddyfile, st.UpdatedAt)
 	return err
 }
 
