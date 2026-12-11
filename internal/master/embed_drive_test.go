@@ -2,11 +2,13 @@ package master
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -410,5 +412,242 @@ func TestCrossDriveTransferFileAndFolderRecursive(t *testing.T) {
 	c, raw = apiDo(t, ts, tok, http.MethodGet, dstBase+"/api/text?path=/incoming/alpha%20(1).txt", nil)
 	if c != http.StatusOK || !strings.Contains(string(raw), "alpha-body") {
 		t.Fatalf("second transfer auto-renamed file missing (%d): %s", c, raw)
+	}
+
+	// Verify list endpoint returns all transfer jobs with per-file manifests & clear_finished works
+	c, raw = apiDo(t, ts, tok, http.MethodGet, "/api/drive/transfer", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), `"jobs"`) || !strings.Contains(string(raw), `"bytes_total"`) || !strings.Contains(string(raw), `"files"`) {
+		t.Fatalf("expected transfer job list with telemetry (%d): %s", c, raw)
+	}
+	c, raw = apiDo(t, ts, tok, http.MethodPost, "/api/drive/transfer/action", map[string]any{"action": "clear_finished"})
+	if c != http.StatusOK {
+		t.Fatalf("clear_finished failed (%d): %s", c, raw)
+	}
+
+	// Verify cross-drive MOVE mode copies file and removes source
+	c, raw = apiDo(t, ts, tok, http.MethodPost, srcBase+"/api/create-text", map[string]any{
+		"path": "/", "name": "move_me", "ext": "txt", "content": "moving-across",
+	})
+	if c != http.StatusOK {
+		t.Fatalf("seed move_me failed (%d): %s", c, raw)
+	}
+	c, raw = apiDo(t, ts, tok, http.MethodPost, "/api/drive/transfer", map[string]any{
+		"items": []map[string]any{
+			{"mount_id": srcRes.Mount.ID, "path": "/move_me.txt", "name": "move_me.txt", "is_dir": false},
+		},
+		"dest_mount_id": dstRes.Mount.ID,
+		"dest_dir":      "/incoming",
+		"mode":          "move",
+	})
+	if c != http.StatusOK {
+		t.Fatalf("move transfer start failed (%d): %s", c, raw)
+	}
+	var mvStart struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal(raw, &mvStart)
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		_, jr := apiDo(t, ts, tok, http.MethodGet, "/api/drive/transfer?id="+mvStart.JobID, nil)
+		if strings.Contains(string(jr), `"status":"done"`) {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	c, raw = apiDo(t, ts, tok, http.MethodGet, dstBase+"/api/text?path=/incoming/move_me.txt", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), "moving-across") {
+		t.Fatalf("moved file missing at destination (%d): %s", c, raw)
+	}
+	c, _ = apiDo(t, ts, tok, http.MethodGet, srcBase+"/api/text?path=/move_me.txt", nil)
+	if c == http.StatusOK {
+		t.Fatalf("expected source file to be deleted after cross-drive move")
+	}
+}
+
+func TestCloudArchivePreviewAndCustomRemoteDest(t *testing.T) {
+	_, ts, tok := newTestMaster(t)
+	drive.AllowPrivateEndpointsForTest = true
+	defer func() { drive.AllowPrivateEndpointsForTest = false }()
+
+	upDir := t.TempDir()
+	mockDav := httptest.NewServer(&webdav.Handler{
+		FileSystem: webdav.Dir(upDir),
+		LockSystem: webdav.NewMemLS(),
+	})
+	defer mockDav.Close()
+
+	c, raw := apiDo(t, ts, tok, http.MethodPost, "/api/drive/mounts", map[string]any{
+		"kind": "webdav", "mount_name": "预览盘", "config": map[string]any{"url": mockDav.URL},
+	})
+	if c != http.StatusOK {
+		t.Fatalf("create mount failed (%d): %s", c, raw)
+	}
+	var res struct {
+		Mount storage.DriveMountRecord `json:"mount"`
+	}
+	_ = json.Unmarshal(raw, &res)
+	base := "/embed/drive/mount/" + res.Mount.ID
+
+	_, _ = apiDo(t, ts, tok, http.MethodPost, base+"/api/mkdir", map[string]any{"path": "/", "name": "box"})
+	_, _ = apiDo(t, ts, tok, http.MethodPost, base+"/api/create-text", map[string]any{
+		"path": "/box", "name": "readme", "ext": "txt", "content": "inside-archive-hello",
+	})
+	c, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/archive", map[string]any{
+		"sources": []string{"/box"}, "dest": "/", "name": "bundle.zip",
+	})
+	if c != http.StatusOK {
+		t.Fatalf("archive failed (%d): %s", c, raw)
+	}
+
+	// 1. Archive online listing
+	c, raw = apiDo(t, ts, tok, http.MethodGet, base+"/api/archive-list?path=/bundle.zip", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), "box/readme.txt") {
+		t.Fatalf("archive-list failed (%d): %s", c, raw)
+	}
+
+	// 2. Archive single-entry inline preview
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+base+"/api/archive-entry?path=/bundle.zip&entry=box/readme.txt&preview=1", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	eResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("archive-entry failed: %v", err)
+	}
+	eBody, _ := io.ReadAll(eResp.Body)
+	_ = eResp.Body.Close()
+	if eResp.StatusCode != http.StatusOK || string(eBody) != "inside-archive-hello" || !strings.HasPrefix(eResp.Header.Get("Content-Disposition"), "inline;") {
+		t.Fatalf("archive-entry mismatch: status=%d cd=%q body=%q", eResp.StatusCode, eResp.Header.Get("Content-Disposition"), string(eBody))
+	}
+
+	// 3. Remote download with explicit custom dest directory
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("custom-dest-payload"))
+	}))
+	defer remoteSrv.Close()
+	c, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/remote-download", map[string]any{
+		"url":  remoteSrv.URL + "/picked.txt",
+		"dest": "/box",
+	})
+	if c != http.StatusOK {
+		t.Fatalf("remote-download custom dest failed (%d): %s", c, raw)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_, tr := apiDo(t, ts, tok, http.MethodGet, base+"/api/tasks", nil)
+		if strings.Contains(string(tr), `"status":"done"`) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	c, raw = apiDo(t, ts, tok, http.MethodGet, base+"/api/text?path=/box/picked.txt", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), "custom-dest-payload") {
+		t.Fatalf("expected remote file in /box/picked.txt (%d): %s", c, raw)
+	}
+}
+
+func TestParseSingleByteRangeAndMediaMIME(t *testing.T) {
+	s, e, partial, ok := parseSingleByteRange("bytes=10-19", 100)
+	if !ok || !partial || s != 10 || e != 19 {
+		t.Fatalf("range 10-19 got (%d,%d,%v,%v)", s, e, partial, ok)
+	}
+	s, e, partial, ok = parseSingleByteRange("bytes=50-", 100)
+	if !ok || !partial || s != 50 || e != 99 {
+		t.Fatalf("range 50- got (%d,%d,%v,%v)", s, e, partial, ok)
+	}
+	s, e, partial, ok = parseSingleByteRange("bytes=-25", 100)
+	if !ok || !partial || s != 75 || e != 99 {
+		t.Fatalf("range -25 got (%d,%d,%v,%v)", s, e, partial, ok)
+	}
+	_, _, _, ok = parseSingleByteRange("bytes=200-300", 100)
+	if ok {
+		t.Fatalf("expected invalid range 200-300")
+	}
+	if ct := guessDriveMediaMIME("movie.mp4", nil); ct != "video/mp4" {
+		t.Fatalf("expected video/mp4, got %q", ct)
+	}
+	if ct := guessDriveMediaMIME("photo.webp", nil); ct != "image/webp" {
+		t.Fatalf("expected image/webp, got %q", ct)
+	}
+}
+
+func TestCrossDriveTransferPauseResumeCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	job := &driveTransferJob{
+		ID:           "dt_test_ctrl",
+		Mode:         "copy",
+		Status:       "running",
+		BytesTotal:   4096,
+		CreatedAt:    time.Now(),
+		lastResumeAt: time.Now(),
+		lastSpeedT:   time.Now(),
+		cancelFn:     cancel,
+		Files: []*driveTransferFileItem{
+			{ID: "f1", Name: "big.bin", Size: 4096, Status: "running"},
+		},
+	}
+	job.pauseCond = sync.NewCond(&job.mu)
+
+	if !job.pause() {
+		t.Fatalf("expected pause() to succeed")
+	}
+	if snap := job.snapshot(); snap["status"] != "paused" {
+		t.Fatalf("expected status=paused, got %v", snap["status"])
+	}
+
+	// Verify waitIfPaused blocks while paused and wakes immediately on resume()
+	unblocked := make(chan error, 1)
+	go func() {
+		unblocked <- job.waitIfPaused(ctx)
+	}()
+	select {
+	case err := <-unblocked:
+		t.Fatalf("waitIfPaused should block while paused, got %v", err)
+	case <-time.After(40 * time.Millisecond):
+	}
+	if !job.resume() {
+		t.Fatalf("expected resume() to succeed")
+	}
+	select {
+	case err := <-unblocked:
+		if err != nil {
+			t.Fatalf("expected nil after resume, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("waitIfPaused did not wake after resume")
+	}
+
+	// Verify progress metering through transferProgressReader
+	src := strings.NewReader(strings.Repeat("A", 2048))
+	pr := &transferProgressReader{ctx: ctx, r: src, job: job, fi: job.Files[0]}
+	got, err := io.ReadAll(pr)
+	if err != nil || len(got) != 2048 {
+		t.Fatalf("transferProgressReader read failed: len=%d err=%v", len(got), err)
+	}
+	if snap := job.snapshot(); snap["bytes_done"].(int64) != 2048 {
+		t.Fatalf("expected bytes_done=2048, got %v", snap["bytes_done"])
+	}
+
+	// Verify pause -> cancel wakes blocked goroutine with context.Canceled
+	if !job.pause() {
+		t.Fatalf("expected second pause() to succeed")
+	}
+	canceledCh := make(chan error, 1)
+	go func() {
+		canceledCh <- job.waitIfPaused(ctx)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if !job.cancel() {
+		t.Fatalf("expected cancel() to succeed")
+	}
+	select {
+	case err := <-canceledCh:
+		if err == nil {
+			t.Fatalf("expected context.Canceled after cancel()")
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("waitIfPaused did not wake after cancel()")
+	}
+	if snap := job.snapshot(); snap["status"] != "canceled" {
+		t.Fatalf("expected status=canceled, got %v", snap["status"])
 	}
 }

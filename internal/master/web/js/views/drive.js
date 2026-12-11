@@ -1,28 +1,71 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=79';
 import { broadcastThemeToEmbeds } from '../themes.js?v=79';
-import { initDriveShelf, setDriveShelfVisible } from '../drive-shelf.js?v=89';
+import {
+  clearActiveDriveContext,
+  getActiveTransferCount,
+  initDriveShelf,
+  openTransferCenterModal,
+  registerDriveDockHooks,
+  setDriveShelfVisible,
+  updateDriveDockMounts,
+} from '../drive-shelf.js?v=97';
 
 let driveContainer = null;
 let driveMounts = [];
 let selectedMountKey = ''; // '' => Root directory (/); otherwise mount_name | id | node_id
 let selectedRootMountId = '';
 let mountedIframeKey = '';
+let pendingNavigatePath = '';
 let activeCloudPath = '';
 let activeCtxMenu = null;
 let searchQuery = '';
+let kindFilter = 'all'; // 'all' | 'node' | 'cloud'
 let viewMode = (() => {
   try { return localStorage.getItem('omnipulse_drive_view') === 'list' ? 'list' : 'grid'; } catch { return 'grid'; }
 })();
+
+window.addEventListener('omnipulse-transfers-updated', (e) => {
+  const cnt = Number(e?.detail?.totalPending || 0);
+  document.querySelectorAll('.opfm-xfr-badge').forEach((el) => {
+    el.textContent = String(cnt);
+    el.classList.toggle('show', cnt > 0);
+  });
+});
 
 export function selectDriveNode(key) {
   selectedMountKey = key || '';
   activeCloudPath = '';
 }
 
+function openMountAtPath(mountKey, targetPath = '/') {
+  const m = findMountByKey(mountKey);
+  if (!m) {
+    navigateTo('drive');
+    return;
+  }
+  const cleanTarget = targetPath || '/';
+  const expectedKey = m.kind === 'node' ? `node:${m.node_id}:${m.mount_name}` : `cloud:${m.id}:${m.mount_name}`;
+  if (mountedIframeKey === expectedKey) {
+    const fr = driveContainer?.querySelector('iframe[data-embed-frame="drive"]');
+    if (fr && fr.contentWindow) {
+      try {
+        fr.contentWindow.postMessage({ type: 'omnipulse-drive-navigate', path: cleanTarget }, window.location.origin);
+        return;
+      } catch {}
+    }
+  }
+  pendingNavigatePath = cleanTarget !== '/' ? cleanTarget : '';
+  navigateTo(`drive/${encodeURIComponent(m.mount_name)}`);
+}
+
 export async function initDriveView(container) {
   driveContainer = container;
   mountedIframeKey = '';
   initDriveShelf();
+  registerDriveDockHooks({
+    openMountAtPath,
+    openSettings: (mountId) => openDriveSettingsFromEmbed(mountId),
+  });
   setDriveShelfVisible(true);
   await refreshDriveView();
 }
@@ -30,6 +73,7 @@ export async function initDriveView(container) {
 export async function refreshDriveView(forceFetch = false) {
   if (!driveContainer) return;
   if (!forceFetch && driveMounts.length > 0) {
+    updateDriveDockMounts(driveMounts);
     if (selectedMountKey && findMountByKey(selectedMountKey)) {
       renderDriveView();
       return;
@@ -39,6 +83,7 @@ export async function refreshDriveView(forceFetch = false) {
       renderDriveView();
       api('/api/drive/mounts').then(res => {
         const next = Array.isArray(res?.mounts) ? res.mounts : [];
+        updateDriveDockMounts(next);
         if (JSON.stringify(next) !== prevSig) {
           driveMounts = next;
           if (!selectedMountKey && driveContainer) renderDriveView();
@@ -49,6 +94,7 @@ export async function refreshDriveView(forceFetch = false) {
   }
   const res = await api('/api/drive/mounts');
   driveMounts = Array.isArray(res?.mounts) ? res.mounts : [];
+  updateDriveDockMounts(driveMounts);
   renderDriveView();
 }
 
@@ -170,6 +216,7 @@ function renderDriveView() {
 
   if (!cur) {
     mountedIframeKey = '';
+    clearActiveDriveContext();
     syncRoutePath('drive', false);
     renderDriveRootDirectory();
     return;
@@ -182,9 +229,12 @@ function renderDriveView() {
 // ==================== 1. Outermost Root Directory (🏠 根目录 inside 📂 云盘文件管理器) ====================
 
 function filteredMounts() {
+  let list = driveMounts;
+  if (kindFilter === 'node') list = list.filter((m) => m.kind === 'node');
+  else if (kindFilter === 'cloud') list = list.filter((m) => m.kind !== 'node');
   const q = searchQuery.trim().toLowerCase();
-  if (!q) return driveMounts;
-  return driveMounts.filter(m => {
+  if (!q) return list;
+  return list.filter(m => {
     const hay = `${m.mount_name} ${m.kind_label || ''} ${m.public_ip || ''} ${m.origin_name || ''}`.toLowerCase();
     return hay.includes(q);
   });
@@ -282,23 +332,48 @@ function renderDriveRootDirectory() {
   const list = filteredMounts();
   let totalUsed = 0;
   let totalCap = 0;
+  let nodeCount = 0;
+  let cloudCount = 0;
+  let onlineCount = 0;
   for (const m of driveMounts) {
+    if (m.kind === 'node') nodeCount++;
+    else cloudCount++;
+    if (driveStatusInfo(m).online) onlineCount++;
     if (m.disk_total > 0) {
       totalUsed += m.disk_used;
       totalCap += m.disk_total;
     }
   }
+  const totalAvail = totalCap > totalUsed ? (totalCap - totalUsed) : 0;
+  const activeXfr = getActiveTransferCount();
 
   driveContainer.innerHTML = `
     <div class="opfm-container">
       ${renderUnifiedHeaderHTML(totalUsed, totalCap)}
 
+      <div class="opfm-kpi-strip">
+        <div class="opfm-kpi-item"><span class="opfm-kpi-k">在线驱动器</span><span class="opfm-kpi-v">${onlineCount} / ${driveMounts.length}</span></div>
+        <div class="opfm-kpi-item"><span class="opfm-kpi-k">服务器磁盘</span><span class="opfm-kpi-v">${nodeCount}</span></div>
+        <div class="opfm-kpi-item"><span class="opfm-kpi-k">外部云盘</span><span class="opfm-kpi-v">${cloudCount}</span></div>
+        <div class="opfm-kpi-item"><span class="opfm-kpi-k">聚合可用空间</span><span class="opfm-kpi-v">${totalCap > 0 ? fmtBytes(totalAvail) : '--'}</span></div>
+      </div>
+
       <div class="opfm-toolbar">
-        <div class="opfm-breadcrumb">
-          <span class="opfm-crumb active">🏠 根目录</span>
+        <div class="opfm-root-left">
+          <div class="opfm-breadcrumb">
+            <span class="opfm-crumb active">🏠 全部存储</span>
+          </div>
+          <div class="opfm-kind-pills">
+            <button type="button" class="opfm-kind-pill ${kindFilter === 'all' ? 'active' : ''}" data-kfilter="all">全部 (${driveMounts.length})</button>
+            <button type="button" class="opfm-kind-pill ${kindFilter === 'node' ? 'active' : ''}" data-kfilter="node">🖥️ 服务器 (${nodeCount})</button>
+            <button type="button" class="opfm-kind-pill ${kindFilter === 'cloud' ? 'active' : ''}" data-kfilter="cloud">☁️ 云盘 (${cloudCount})</button>
+          </div>
         </div>
         <div class="opfm-actions">
-          <button type="button" class="opfm-btn" id="btnMountExternal">➕ 挂载网盘</button>
+          <button type="button" class="opfm-btn primary" id="btnMountExternal">➕ 挂载网盘</button>
+          <button type="button" class="opfm-btn opfm-xfr-btn" id="btnRootTransfers" title="跨盘传输中心（与中转篮独立运行）">
+            ⇅ 跨盘传输<span class="opfm-xfr-badge ${activeXfr > 0 ? 'show' : ''}">${activeXfr}</span>
+          </button>
           <div class="opfm-view-toggle">
             <button type="button" class="opfm-view-btn ${viewMode === 'list' ? 'active' : ''}" data-vmode="list" title="列表视图">☰</button>
             <button type="button" class="opfm-view-btn ${viewMode === 'grid' ? 'active' : ''}" data-vmode="grid" title="网格视图">⊞</button>
@@ -320,7 +395,7 @@ function renderDriveRootDirectory() {
             <div style="font-size:12.5px">
               ${driveMounts.length === 0
                 ? '接入服务器节点后会自动显示对应磁盘，也可点击右上角挂载 Google Drive / OneDrive / WebDAV / S3。'
-                : '清空搜索关键词即可查看全部驱动器。'}
+                : '切换筛选分类或清空搜索关键词即可查看全部驱动器。'}
             </div>
             ${driveMounts.length === 0 ? `
               <div class="btn-row" style="margin-top:6px">
@@ -342,8 +417,16 @@ function renderDriveRootDirectory() {
 
   driveContainer.querySelector('#opfmSettingsBtn').onclick = () => openPerDriveWebDAVSettingsModal(driveMounts[0] || null, true);
   driveContainer.querySelector('#btnMountExternal').onclick = () => openExternalMountModal(null);
+  driveContainer.querySelector('#btnRootTransfers').onclick = () => openTransferCenterModal();
   const emptyMount = driveContainer.querySelector('#btnEmptyMount');
   if (emptyMount) emptyMount.onclick = () => openExternalMountModal(null);
+
+  driveContainer.querySelectorAll('[data-kfilter]').forEach(btn => {
+    btn.onclick = () => {
+      kindFilter = btn.dataset.kfilter;
+      renderDriveRootDirectory();
+    };
+  });
 
   driveContainer.querySelectorAll('[data-vmode]').forEach(btn => {
     btn.onclick = () => {
@@ -1012,31 +1095,88 @@ function openExternalMountModal(existing) {
 
 // ==================== 3. Seamless Opened Drive View (Unified webdav-filemanager for Nodes & Cloud) ====================
 
+function renderQuickDriveRailHTML(currentMount) {
+  const activeXfr = getActiveTransferCount();
+  return `
+    <div class="drive-quick-rail" id="driveQuickRail">
+      <a class="dqr-pill home" data-nav href="/drive" title="返回全部存储根目录">🏠 全部</a>
+      <div class="dqr-scroll">
+        ${driveMounts.map((item) => {
+          const active = currentMount && item.id === currentMount.id;
+          const st = driveStatusInfo(item);
+          const km = kindMeta(item.kind);
+          return `
+            <button type="button"
+              class="dqr-pill ${active ? 'active' : ''}"
+              data-switch-mount="${esc(item.mount_name)}"
+              data-mount-id="${esc(item.id)}"
+              data-mount-name="${esc(item.mount_name)}"
+              title="点击切换到「${esc(item.mount_name)}」（也支持从中转篮直接拖文件到此盘！）">
+              <span class="drive-dot ${st.led === 'online' ? 'on' : (st.led === 'offline' ? 'err' : 'off')}"></span>
+              <span class="dqr-name">${esc(item.mount_name)}</span>
+              <span class="dqr-kind">${esc(km.short)}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+      <button type="button" class="dqr-pill xfr" id="dqrTransferBtn" title="打开跨盘传输中心">
+        ⇅ 传输<span class="opfm-xfr-badge ${activeXfr > 0 ? 'show' : ''}">${activeXfr}</span>
+      </button>
+    </div>
+  `;
+}
+
+function bindQuickDriveRailEvents() {
+  if (!driveContainer) return;
+  driveContainer.querySelectorAll('[data-switch-mount]').forEach((btn) => {
+    btn.onclick = () => {
+      const target = btn.dataset.switchMount;
+      if (target) navigateTo(`drive/${encodeURIComponent(target)}`);
+    };
+  });
+  const xfrBtn = driveContainer.querySelector('#dqrTransferBtn');
+  if (xfrBtn) xfrBtn.onclick = () => openTransferCenterModal();
+}
+
 function mountFullDriveIframe(m, iframeKey, iframeSrc) {
   if (mountedIframeKey === iframeKey && driveContainer.querySelector('iframe[data-embed-frame="drive"]')) {
+    if (pendingNavigatePath) {
+      const targetPath = pendingNavigatePath;
+      pendingNavigatePath = '';
+      const fr = driveContainer.querySelector('iframe[data-embed-frame="drive"]');
+      if (fr && fr.contentWindow) {
+        try {
+          fr.contentWindow.postMessage({ type: 'omnipulse-drive-navigate', path: targetPath }, window.location.origin);
+        } catch {}
+      }
+    }
     return;
   }
   mountedIframeKey = iframeKey;
-  // Keep the identical 📂 云盘文件管理器 shell visible underneath while iframe boots -> zero blank flash!
+  // Keep the quick drive switcher rail at the top + seamless skeleton while iframe boots
   driveContainer.innerHTML = `
-    <div style="position:relative;flex:1;min-height:0;width:100%;display:flex;flex-direction:column">
-      <div id="driveIframeSkeleton" class="opfm-container" style="position:absolute;inset:0;z-index:2;pointer-events:none">
-        ${renderUnifiedHeaderHTML(m.disk_used || 0, m.disk_total || 0, m.mount_name)}
-        <div class="opfm-toolbar">
-          <div class="opfm-breadcrumb">
-            <span class="opfm-crumb">🏠 根目录</span>
-            <span class="opfm-crumb-sep">›</span>
-            <span class="opfm-crumb active">${esc(m.mount_name)}</span>
+    <div class="drive-opened-shell">
+      ${renderQuickDriveRailHTML(m)}
+      <div class="drive-iframe-host">
+        <div id="driveIframeSkeleton" class="opfm-container" style="position:absolute;inset:0;z-index:2;pointer-events:none">
+          ${renderUnifiedHeaderHTML(m.disk_used || 0, m.disk_total || 0, m.mount_name)}
+          <div class="opfm-toolbar">
+            <div class="opfm-breadcrumb">
+              <span class="opfm-crumb">🏠 根目录</span>
+              <span class="opfm-crumb-sep">›</span>
+              <span class="opfm-crumb active">${esc(m.mount_name)}</span>
+            </div>
           </div>
-        </div>
-        <div class="opfm-browser">
-          <div class="opfm-empty"><div class="muted">正在载入「${esc(m.mount_name)}」文件列表...</div></div>
+          <div class="opfm-browser">
+            <div class="opfm-empty"><div class="muted">正在载入「${esc(m.mount_name)}」文件列表...</div></div>
+          </div>
         </div>
       </div>
     </div>
   `;
-  const wrap = driveContainer.firstElementChild;
-  const skel = wrap.querySelector('#driveIframeSkeleton');
+  bindQuickDriveRailEvents();
+  const host = driveContainer.querySelector('.drive-iframe-host');
+  const skel = host.querySelector('#driveIframeSkeleton');
   const fr = document.createElement('iframe');
   fr.className = 'embed-frame';
   fr.setAttribute('data-embed-frame', 'drive');
@@ -1044,6 +1184,13 @@ function mountFullDriveIframe(m, iframeKey, iframeSrc) {
   const reveal = () => {
     fr.style.opacity = '1';
     if (skel && skel.parentNode) skel.remove();
+    if (pendingNavigatePath && fr.contentWindow) {
+      const targetPath = pendingNavigatePath;
+      pendingNavigatePath = '';
+      try {
+        fr.contentWindow.postMessage({ type: 'omnipulse-drive-navigate', path: targetPath }, window.location.origin);
+      } catch {}
+    }
   };
   const onVis = (e) => {
     if (e.origin === window.location.origin && e.source === fr.contentWindow && e.data?.type === 'omnipulse-drive-visible') {
@@ -1060,7 +1207,7 @@ function mountFullDriveIframe(m, iframeKey, iframeSrc) {
       reveal();
     }, 8000);
   };
-  wrap.appendChild(fr);
+  host.appendChild(fr);
 }
 
 function renderDriveOpened(m) {

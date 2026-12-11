@@ -428,10 +428,11 @@ def cleanup_expired_temp_files():
         save_state(state)
 
 
-def build_content_disposition(filename):
+def build_content_disposition(filename, inline=False):
     enc_name = urllib.parse.quote(filename)
     fallback = ''.join(ch if 32 <= ord(ch) < 127 and ch not in '\\";' else '_' for ch in filename)
-    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{enc_name}'
+    mode = 'inline' if inline else 'attachment'
+    return f'{mode}; filename="{fallback}"; filename*=UTF-8\'\'{enc_name}'
 
 
 def clean_forwarded_value(value):
@@ -731,7 +732,16 @@ def remote_download_worker(task_id):
             url = task['url']
             temp_path = task.get('tempPath') or ''
 
-        download_dir = ensure_download_storage()
+        dest_dir_rel = str(task.get('destDir') or '').strip()
+        if dest_dir_rel:
+            custom_dir = safe_join(ROOT_DIR, dest_dir_rel)
+            if custom_dir:
+                os.makedirs(custom_dir, exist_ok=True)
+                download_dir = custom_dir
+            else:
+                download_dir = ensure_download_storage()
+        else:
+            download_dir = ensure_download_storage()
         if not download_dir:
             raise OSError('下载目录不可用')
 
@@ -1109,6 +1119,132 @@ def extract_archive(archive, dest):
     if supported_archive_name(lower):
         return extract_tar_archive(archive, dest)
     raise ValueError('仅支持解压 zip、tar、tar.gz、tgz、tar.bz2、tbz2、tar.xz、txz')
+
+
+def decode_zip_member_name(info):
+    name = info.filename
+    if info.flag_bits & 0x800:
+        return name
+    try:
+        raw = name.encode('cp437')
+    except Exception:
+        return name
+    for enc in ('utf-8', 'gbk', 'gb18030'):
+        try:
+            return raw.decode(enc)
+        except Exception:
+            continue
+    return name
+
+
+def list_archive_entries(archive, max_entries=2000):
+    lower = archive.lower()
+    items = []
+    total_files = 0
+    total_size = 0
+    truncated = False
+    if lower.endswith('.zip'):
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                decoded = decode_zip_member_name(info)
+                rel = archive_member_path(decoded)
+                if not rel:
+                    continue
+                is_dir = info.is_dir() or decoded.endswith('/')
+                if not is_dir:
+                    total_files += 1
+                    total_size += int(info.file_size or 0)
+                if len(items) >= max_entries:
+                    truncated = True
+                    continue
+                try:
+                    ts = time.mktime(info.date_time + (0, 0, -1))
+                    mod_str = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts))
+                except Exception:
+                    ts = 0
+                    mod_str = ''
+                items.append({
+                    'name': rel.rsplit('/', 1)[-1],
+                    'path': rel,
+                    'isDir': is_dir,
+                    'size': int(info.file_size or 0),
+                    'compressedSize': int(info.compress_size or 0),
+                    'modified': ts,
+                    'modifiedStr': mod_str,
+                })
+        return items, total_files, total_size, truncated
+    if supported_archive_name(lower):
+        with tarfile.open(archive, 'r:*') as tf:
+            for member in tf.getmembers():
+                if member.issym() or member.islnk():
+                    continue
+                rel = archive_member_path(member.name)
+                if not rel:
+                    continue
+                is_dir = member.isdir()
+                if not is_dir and not member.isfile():
+                    continue
+                if not is_dir:
+                    total_files += 1
+                    total_size += int(member.size or 0)
+                if len(items) >= max_entries:
+                    truncated = True
+                    continue
+                ts = float(member.mtime or 0)
+                mod_str = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(ts)) if ts else ''
+                items.append({
+                    'name': rel.rsplit('/', 1)[-1],
+                    'path': rel,
+                    'isDir': is_dir,
+                    'size': int(member.size or 0),
+                    'compressedSize': int(member.size or 0),
+                    'modified': ts,
+                    'modifiedStr': mod_str,
+                })
+        return items, total_files, total_size, truncated
+    raise ValueError('仅支持预览 zip、tar、tar.gz、tgz、tar.bz2、tbz2、tar.xz、txz')
+
+
+def read_archive_entry_bytes(archive, entry_rel, max_bytes=32 * 1024 * 1024):
+    target_rel = archive_member_path(entry_rel)
+    if not target_rel:
+        raise ValueError('条目路径非法')
+    lower = archive.lower()
+    if lower.endswith('.zip'):
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                decoded = decode_zip_member_name(info)
+                rel = archive_member_path(decoded)
+                if rel != target_rel or info.is_dir():
+                    continue
+                if int(info.file_size or 0) > max_bytes:
+                    raise OverflowError('压缩包内单文件超过 32MB 在线预览限制，请先解压后再查看')
+                with zf.open(info) as src:
+                    data = src.read(max_bytes + 1)
+                    if len(data) > max_bytes:
+                        raise OverflowError('压缩包内单文件超过 32MB 在线预览限制，请先解压后再查看')
+                    return data, target_rel.rsplit('/', 1)[-1]
+        raise FileNotFoundError('压缩包内未找到该文件')
+    if supported_archive_name(lower):
+        with tarfile.open(archive, 'r:*') as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                rel = archive_member_path(member.name)
+                if rel != target_rel:
+                    continue
+                if int(member.size or 0) > max_bytes:
+                    raise OverflowError('压缩包内单文件超过 32MB 在线预览限制，请先解压后再查看')
+                src = tf.extractfile(member)
+                if src is None:
+                    raise FileNotFoundError('压缩包内未找到该文件')
+                with src:
+                    data = src.read(max_bytes + 1)
+                    if len(data) > max_bytes:
+                        raise OverflowError('压缩包内单文件超过 32MB 在线预览限制，请先解压后再查看')
+                    return data, target_rel.rsplit('/', 1)[-1]
+        raise FileNotFoundError('压缩包内未找到该文件')
+    raise ValueError('不支持的压缩格式')
 
 
 # ============================================================
@@ -1665,6 +1801,8 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             '/api/tasks-trash': self._api_tasks_trash,
             '/api/pinned': self._api_pinned,
             '/api/file-trash-list': self._api_file_trash_list,
+            '/api/archive-list': self._api_archive_list,
+            '/api/archive-entry': self._api_archive_entry,
         }
         handler = routes.get(path)
         if handler:
@@ -1976,7 +2114,57 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         full = safe_join(ROOT_DIR, req_path)
         if not full or not os.path.isfile(full):
             return self.send_err(404, '文件不存在')
-        self._stream_file(full)
+        inline = qs.get('preview', [''])[0] in ('1', 'true') or qs.get('inline', [''])[0] in ('1', 'true')
+        self._stream_file(full, inline=inline)
+
+    def _api_archive_list(self, qs):
+        req_path = qs.get('path', [''])[0]
+        full = safe_join(ROOT_DIR, req_path)
+        if not full or not os.path.isfile(full):
+            return self.send_err(404, '压缩包不存在')
+        if not supported_archive_name(full):
+            return self.send_err(400, '仅支持预览 zip、tar、tar.gz、tgz、tar.bz2、tbz2、tar.xz、txz')
+        try:
+            items, total_files, total_size, truncated = list_archive_entries(full)
+            self.send_json({
+                'success': True,
+                'archive': root_relative_path(full),
+                'name': os.path.basename(full),
+                'totalFiles': total_files,
+                'totalSize': total_size,
+                'truncated': truncated,
+                'items': items,
+            })
+        except (OSError, zipfile.BadZipFile, tarfile.TarError, ValueError) as e:
+            self.send_err(400, f'无法读取压缩包: {self._sanitize_error(e)}')
+
+    def _api_archive_entry(self, qs):
+        req_path = qs.get('path', [''])[0]
+        entry = qs.get('entry', [''])[0]
+        inline = qs.get('preview', [''])[0] in ('1', 'true') or qs.get('inline', [''])[0] in ('1', 'true')
+        full = safe_join(ROOT_DIR, req_path)
+        if not full or not os.path.isfile(full):
+            return self.send_err(404, '压缩包不存在')
+        try:
+            data, filename = read_archive_entry_bytes(full, entry)
+        except FileNotFoundError as e:
+            return self.send_err(404, str(e))
+        except OverflowError as e:
+            return self.send_err(413, str(e))
+        except (OSError, zipfile.BadZipFile, tarfile.TarError, ValueError) as e:
+            return self.send_err(400, f'无法读取条目: {self._sanitize_error(e)}')
+        self.send_response(200)
+        self.send_header('Content-Type', guess_mime(filename))
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Content-Disposition', build_content_disposition(filename, inline=inline))
+        self.send_header('Cache-Control', 'private, no-transform')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        if self.command != 'HEAD':
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     def _resolve_range(self, file_size):
         """Parse the Range header for a single byte range.
@@ -2007,7 +2195,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                     start, end, status = 0, file_size - 1, 200
         return start, end, status
 
-    def _stream_file(self, full, head_only=False):
+    def _stream_file(self, full, head_only=False, inline=False):
         file_size = os.path.getsize(full)
         filename = os.path.basename(full)
         resolved = self._resolve_range(file_size)
@@ -2026,7 +2214,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(length))
         if status == 206:
             self.send_header('Content-Range', f'bytes {start}-{end}/{file_size}')
-        self.send_header('Content-Disposition', build_content_disposition(filename))
+        self.send_header('Content-Disposition', build_content_disposition(filename, inline=inline))
         self.send_header('Content-Transfer-Encoding', 'binary')
         self.send_header('Last-Modified', rfc1123_date(st.st_mtime))
         self.send_header('ETag', f'"{int(st.st_mtime)}-{file_size}"')
@@ -2833,15 +3021,25 @@ class FileManagerHandler(BaseHTTPRequestHandler):
     def _api_remote_download_start(self):
         data = self.read_json()
         url = str(data.get('url', '')).strip()
+        dest_raw = str(data.get('dest', '') or '').strip()
         ok, err = validate_remote_url(url)
         if not ok:
             return self.send_err(400, err)
+        dest_rel = ''
+        path_display = '/' + DOWNLOAD_DIR_NAME
+        if dest_raw:
+            dp = safe_join(ROOT_DIR, dest_raw)
+            if not dp:
+                return self.send_err(400, '保存目录路径非法')
+            dest_rel = root_relative_path(dp)
+            path_display = dest_rel
         task_id = secrets.token_urlsafe(16)
         now = time.time()
         task = {
             'id': task_id,
             'kind': 'remote',
             'url': url,
+            'destDir': dest_rel,
             'name': remote_url_filename(url),
             'status': 'queued',
             'size': 0,
@@ -2849,7 +3047,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             'createdAt': now,
             'startedAt': 0,
             'finishedAt': 0,
-            'path': '/' + DOWNLOAD_DIR_NAME,
+            'path': path_display,
             'error': '',
             'lastBps': 0,
             'maxBps': 0,

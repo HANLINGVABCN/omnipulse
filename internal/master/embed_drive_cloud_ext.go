@@ -583,6 +583,7 @@ type cloudRemoteTask struct {
 	ID         string
 	MountID    string
 	URL        string
+	DestDir    string // relative dir (e.g. "Downloads" or "Movies")
 	Name       string
 	Status     string // queued | downloading | paused | done | error | canceled
 	Size       int64
@@ -738,7 +739,12 @@ func (s *Server) startCloudRemoteWorker(task *cloudRemoteTask) {
 		if resp.ContentLength > 0 {
 			task.Size = resp.ContentLength
 		}
-		task.Path = "/" + cloudRemoteDownloadDir + "/" + fn
+		destDir := task.DestDir
+		if destDir == "" {
+			task.Path = "/" + fn
+		} else {
+			task.Path = "/" + destDir + "/" + fn
+		}
 		task.mu.Unlock()
 
 		tmp, err := os.CreateTemp("", "op-cloud-rdl-*")
@@ -813,7 +819,13 @@ func (s *Server) startCloudRemoteWorker(task *cloudRemoteTask) {
 			setFail("连接云盘失败: " + err.Error())
 			return
 		}
-		fullRel := cloudRemoteDownloadDir + "/" + fn
+		task.mu.Lock()
+		destDir = task.DestDir
+		task.mu.Unlock()
+		fullRel := fn
+		if destDir != "" {
+			fullRel = destDir + "/" + fn
+		}
 		ensureCloudParentDirs(ctx, prov, fullRel)
 		if err := prov.Upload(ctx, fullRel, tmp, total); err != nil {
 			if ctx.Err() != nil {
@@ -850,7 +862,8 @@ func (s *Server) handleCloudFMTasksTrash(w http.ResponseWriter, r *http.Request,
 
 func (s *Server) handleCloudFMRemoteDownloadStart(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
 	var req struct {
-		URL string `json:"url"`
+		URL  string `json:"url"`
+		Dest string `json:"dest"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的请求"})
@@ -861,16 +874,30 @@ func (s *Server) handleCloudFMRemoteDownloadStart(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "下载地址无效或被安全策略拦截: " + err.Error()})
 		return
 	}
+	destDir := cloudRemoteDownloadDir
+	if strings.TrimSpace(req.Dest) != "" {
+		cleaned, ok := cleanCloudFMPath(req.Dest)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "保存目录路径非法"})
+			return
+		}
+		destDir = cleaned
+	}
+	pathDisplay := "/"
+	if destDir != "" {
+		pathDisplay = "/" + destDir
+	}
 	tid := "crd_" + randomCloudTaskID()[4:]
 	now := float64(time.Now().Unix())
 	task := &cloudRemoteTask{
 		ID:        tid,
 		MountID:   mount.ID,
 		URL:       rawURL,
+		DestDir:   destDir,
 		Name:      deriveRemoteFilename(rawURL, ""),
 		Status:    "queued",
 		CreatedAt: now,
-		Path:      "/" + cloudRemoteDownloadDir,
+		Path:      pathDisplay,
 		Samples:   []float64{},
 	}
 	s.cloudTaskMu.Lock()
@@ -1409,4 +1436,306 @@ func (s *Server) handleCloudFMExtract(w http.ResponseWriter, r *http.Request, mo
 		"dest":    destPath,
 		"count":   count,
 	})
+}
+
+func (s *Server) downloadCloudArchiveTemp(ctx context.Context, prov drive.CloudProvider, arcRel string) (*os.File, int64, error) {
+	rc, _, sz, err := prov.Download(ctx, arcRel)
+	if err != nil {
+		return nil, 0, fmt.Errorf("读取压缩包失败: %w", err)
+	}
+	defer func() { _ = rc.Close() }()
+	if sz > cloudArchiveMaxBytes {
+		return nil, 0, fmt.Errorf("压缩包超过在线预览上限 (%s)", formatCloudSize(cloudArchiveMaxBytes))
+	}
+	tmp, err := os.CreateTemp("", "op-cloud-arc-*")
+	if err != nil {
+		return nil, 0, err
+	}
+	n, err := io.Copy(tmp, io.LimitReader(rc, cloudArchiveMaxBytes+1))
+	if err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return nil, 0, fmt.Errorf("下载压缩包失败: %w", err)
+	}
+	if n > cloudArchiveMaxBytes {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return nil, 0, fmt.Errorf("压缩包超过在线预览上限 (%s)", formatCloudSize(cloudArchiveMaxBytes))
+	}
+	return tmp, n, nil
+}
+
+func (s *Server) handleCloudFMArchiveList(w http.ResponseWriter, r *http.Request, prov drive.CloudProvider) {
+	arcRel, ok := cleanCloudFMPath(r.URL.Query().Get("path"))
+	if !ok || arcRel == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少压缩包路径"})
+		return
+	}
+	low := strings.ToLower(arcRel)
+	isZip := strings.HasSuffix(low, ".zip")
+	isTar := strings.HasSuffix(low, ".tar")
+	isTarGz := strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".tgz")
+	if !isZip && !isTar && !isTarGz {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "云盘在线查看压缩包支持 zip、tar、tar.gz、tgz"})
+		return
+	}
+	tmp, n, err := s.downloadCloudArchiveTemp(r.Context(), prov, arcRel)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	const maxListEntries = 2000
+	type arcItem struct {
+		Name           string  `json:"name"`
+		Path           string  `json:"path"`
+		IsDir          bool    `json:"isDir"`
+		Size           int64   `json:"size"`
+		CompressedSize int64   `json:"compressedSize"`
+		Modified       float64 `json:"modified"`
+		ModifiedStr    string  `json:"modifiedStr"`
+	}
+	items := make([]arcItem, 0)
+	var totalFiles int
+	var totalSize int64
+	truncated := false
+
+	if isZip {
+		zr, err := zip.NewReader(tmp, n)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 ZIP 文件: " + err.Error()})
+			return
+		}
+		for _, f := range zr.File {
+			cleanEntry, valid := cleanCloudFMPath(f.Name)
+			if !valid || cleanEntry == "" {
+				continue
+			}
+			isDir := f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/")
+			if !isDir {
+				totalFiles++
+				totalSize += int64(f.UncompressedSize64)
+			}
+			if len(items) >= maxListEntries {
+				truncated = true
+				continue
+			}
+			mt := f.Modified
+			modStr := ""
+			var modTs float64
+			if !mt.IsZero() {
+				modTs = float64(mt.Unix())
+				modStr = mt.Local().Format("2006-01-02 15:04:05")
+			}
+			items = append(items, arcItem{
+				Name:           path.Base(cleanEntry),
+				Path:           cleanEntry,
+				IsDir:          isDir,
+				Size:           int64(f.UncompressedSize64),
+				CompressedSize: int64(f.CompressedSize64),
+				Modified:       modTs,
+				ModifiedStr:    modStr,
+			})
+		}
+	} else {
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		var trReader io.Reader = tmp
+		if isTarGz {
+			gzr, err := gzip.NewReader(tmp)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 gzip 压缩包: " + err.Error()})
+				return
+			}
+			defer func() { _ = gzr.Close() }()
+			trReader = gzr
+		}
+		tr := tar.NewReader(trReader)
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 TAR 文件: " + err.Error()})
+				return
+			}
+			cleanEntry, valid := cleanCloudFMPath(hdr.Name)
+			if !valid || cleanEntry == "" {
+				continue
+			}
+			isDir := hdr.Typeflag == tar.TypeDir
+			if !isDir && hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+				continue
+			}
+			if !isDir {
+				totalFiles++
+				totalSize += hdr.Size
+			}
+			if len(items) >= maxListEntries {
+				truncated = true
+				continue
+			}
+			modStr := ""
+			var modTs float64
+			if !hdr.ModTime.IsZero() {
+				modTs = float64(hdr.ModTime.Unix())
+				modStr = hdr.ModTime.Local().Format("2006-01-02 15:04:05")
+			}
+			items = append(items, arcItem{
+				Name:           path.Base(cleanEntry),
+				Path:           cleanEntry,
+				IsDir:          isDir,
+				Size:           hdr.Size,
+				CompressedSize: hdr.Size,
+				Modified:       modTs,
+				ModifiedStr:    modStr,
+			})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":    true,
+		"archive":    "/" + arcRel,
+		"name":       path.Base(arcRel),
+		"totalFiles": totalFiles,
+		"totalSize":  totalSize,
+		"truncated":  truncated,
+		"items":      items,
+	})
+}
+
+func (s *Server) handleCloudFMArchiveEntry(w http.ResponseWriter, r *http.Request, prov drive.CloudProvider) {
+	arcRel, ok := cleanCloudFMPath(r.URL.Query().Get("path"))
+	entryRel, eOK := cleanCloudFMPath(r.URL.Query().Get("entry"))
+	if !ok || arcRel == "" || !eOK || entryRel == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数无效"})
+		return
+	}
+	low := strings.ToLower(arcRel)
+	isZip := strings.HasSuffix(low, ".zip")
+	isTar := strings.HasSuffix(low, ".tar")
+	isTarGz := strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".tgz")
+	if !isZip && !isTar && !isTarGz {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "不支持的压缩格式"})
+		return
+	}
+	tmp, n, err := s.downloadCloudArchiveTemp(r.Context(), prov, arcRel)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	const maxEntryPreviewBytes = 32 << 20
+	var data []byte
+	found := false
+
+	if isZip {
+		zr, err := zip.NewReader(tmp, n)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 ZIP 文件"})
+			return
+		}
+		for _, f := range zr.File {
+			cleanEntry, valid := cleanCloudFMPath(f.Name)
+			if !valid || cleanEntry != entryRel || f.FileInfo().IsDir() {
+				continue
+			}
+			frc, oErr := f.Open()
+			if oErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "读取条目失败: " + oErr.Error()})
+				return
+			}
+			raw, rErr := io.ReadAll(io.LimitReader(frc, maxEntryPreviewBytes+1))
+			_ = frc.Close()
+			if rErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "读取条目失败: " + rErr.Error()})
+				return
+			}
+			if len(raw) > maxEntryPreviewBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "压缩包内单文件超过 32MB 在线预览限制，请先解压后再查看"})
+				return
+			}
+			data = raw
+			found = true
+			break
+		}
+	} else {
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		var trReader io.Reader = tmp
+		if isTarGz {
+			gzr, err := gzip.NewReader(tmp)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 gzip 压缩包"})
+				return
+			}
+			defer func() { _ = gzr.Close() }()
+			trReader = gzr
+		}
+		tr := tar.NewReader(trReader)
+		for {
+			hdr, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的 TAR 文件"})
+				return
+			}
+			cleanEntry, valid := cleanCloudFMPath(hdr.Name)
+			if !valid || cleanEntry != entryRel || hdr.Typeflag == tar.TypeDir {
+				continue
+			}
+			raw, rErr := io.ReadAll(io.LimitReader(tr, maxEntryPreviewBytes+1))
+			if rErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "读取条目失败: " + rErr.Error()})
+				return
+			}
+			if len(raw) > maxEntryPreviewBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "压缩包内单文件超过 32MB 在线预览限制，请先解压后再查看"})
+				return
+			}
+			data = raw
+			found = true
+			break
+		}
+	}
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "压缩包内未找到该文件"})
+		return
+	}
+	base := path.Base(entryRel)
+	ct := guessDriveMediaMIME(base, data)
+	disp := "attachment"
+	if r.URL.Query().Get("preview") == "1" || r.URL.Query().Get("inline") == "1" {
+		disp = "inline"
+	}
+	safeFN := strings.NewReplacer(`"`, "", "\r", "", "\n", "", "\\", "").Replace(base)
+	if safeFN == "" {
+		safeFN = "file.bin"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disp, safeFN, url.PathEscape(safeFN)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
 }

@@ -1647,6 +1647,724 @@ body {
     .header-title h1 { font-size: 1.1rem; }
     .crumb { font-size: 0.75rem; padding: 3px 6px; }
 }
+
+/* ============================================================
+   V2 Modern Netdisk UI, Previewer, Archive Browser & Context Menu
+   ============================================================ */
+.toolbar {
+    padding: 9px 14px;
+    gap: 8px;
+}
+.nav-cluster {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+}
+.nav-mini-btn {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 7px;
+    flex-shrink: 0;
+    font-size: 0.85rem;
+}
+.toolbar-actions {
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.btn-accent-solid {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff !important;
+    font-weight: 600;
+}
+.btn-accent-solid:hover {
+    filter: brightness(1.08);
+    background: var(--accent);
+    border-color: var(--accent);
+}
+.sort-select {
+    height: 32px;
+    padding: 0 8px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-sm);
+    background: rgba(255,255,255,0.04);
+    color: var(--text-primary);
+    font-size: 0.78rem;
+    font-family: var(--font);
+    outline: none;
+    cursor: pointer;
+}
+.sort-select option {
+    background: #141a2b;
+    color: #e2e8f0;
+}
+[data-resolved-mode="light"] .sort-select option {
+    background: #ffffff;
+    color: #0f172a;
+}
+
+/* Sub-bar: Category Filter Pills & Contextual Batch Action Bar */
+.browser-subbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--glass-border);
+    background: rgba(255,255,255,0.015);
+    flex-wrap: wrap;
+    min-height: 42px;
+    flex-shrink: 0;
+}
+.cat-pills {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+.cat-pill {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.76rem;
+    padding: 4px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    font-family: var(--font);
+    transition: all 0.14s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.cat-pill:hover {
+    background: var(--glass-hover);
+    color: var(--text-primary);
+}
+.cat-pill.active {
+    background: var(--accent-dim);
+    border-color: var(--accent-glow);
+    color: var(--accent);
+    font-weight: 600;
+}
+.subbar-meta {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+.batch-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--accent-glow);
+    background: var(--accent-dim);
+    flex-wrap: wrap;
+    min-height: 42px;
+    flex-shrink: 0;
+}
+.batch-bar.show { display: flex; }
+.batch-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.batch-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+.batch-bar .btn {
+    padding: 4px 10px;
+    font-size: 0.76rem;
+}
+
+/* Enhanced List & Grid View with Checkbox, Category Icon Tiles, Thumbnails & Hover Actions */
+.list-header {
+    grid-template-columns: 32px 1fr 96px 150px 124px;
+    align-items: center;
+    padding: 8px 14px;
+}
+.file-item {
+    grid-template-columns: 32px 1fr 96px 150px 124px;
+    padding: 8px 14px;
+    position: relative;
+}
+.file-check-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.file-check {
+    width: 17px;
+    height: 17px;
+    border-radius: 5px;
+    border: 1.5px solid var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: #fff;
+    opacity: 0.35;
+    transition: all 0.12s ease;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.file-item:hover .file-check,
+.file-item.selected .file-check,
+.has-selection .file-check,
+.list-header .file-check {
+    opacity: 1;
+}
+.file-item.selected .file-check,
+.list-header .file-check.checked {
+    background: var(--accent);
+    border-color: var(--accent);
+}
+.file-icon-badge {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.15rem;
+    flex-shrink: 0;
+    background: rgba(148, 163, 184, 0.12);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    overflow: hidden;
+}
+.file-icon-badge.cat-dir     { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.28); }
+.file-icon-badge.cat-image   { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.28); }
+.file-icon-badge.cat-video   { background: rgba(139, 92, 246, 0.16); border-color: rgba(139, 92, 246, 0.3); }
+.file-icon-badge.cat-audio   { background: rgba(236, 72, 153, 0.14); border-color: rgba(236, 72, 153, 0.28); }
+.file-icon-badge.cat-archive { background: rgba(249, 115, 22, 0.15); border-color: rgba(249, 115, 22, 0.3); }
+.file-icon-badge.cat-code    { background: rgba(59, 130, 246, 0.15); border-color: rgba(59, 130, 246, 0.3); }
+.file-icon-badge.cat-pdf     { background: rgba(239, 68, 68, 0.15);  border-color: rgba(239, 68, 68, 0.3); }
+
+.file-thumb-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.file-row-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+}
+.file-item:hover .file-row-actions,
+.file-item.selected .file-row-actions {
+    opacity: 1;
+}
+.row-act-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.85rem;
+    transition: all 0.12s ease;
+}
+.row-act-btn:hover {
+    background: rgba(255,255,255,0.09);
+    border-color: var(--glass-border);
+    color: var(--text-primary);
+}
+
+/* Grid view refinements with real image thumbnails */
+.file-list.grid-view {
+    grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+    gap: 10px;
+    padding: 14px;
+}
+.file-list.grid-view .file-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 12px 10px 10px;
+    gap: 7px;
+    border: 1px solid var(--glass-border);
+    background: rgba(255,255,255,0.02);
+}
+.file-list.grid-view .file-item:hover {
+    background: var(--glass-hover);
+    border-color: var(--accent-glow);
+}
+.file-list.grid-view .file-item.selected {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+}
+.file-list.grid-view .file-check-wrap {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    z-index: 2;
+}
+.file-list.grid-view .file-item-name {
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    align-items: center;
+}
+.file-list.grid-view .file-icon-badge {
+    width: 72px;
+    height: 60px;
+    border-radius: 10px;
+    font-size: 2rem;
+}
+.file-list.grid-view .file-name {
+    font-size: 0.8rem;
+    text-align: center;
+    width: 100%;
+}
+.file-list.grid-view .file-size {
+    display: block;
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    text-align: center;
+}
+.file-list.grid-view .file-row-actions {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    background: rgba(15, 20, 35, 0.82);
+    border-radius: 7px;
+    padding: 1px;
+}
+.file-list.grid-view .file-row-actions .row-act-btn:not([data-row-more]) {
+    display: none;
+}
+
+/* Bottom Status Bar */
+.browser-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 16px;
+    border-top: 1px solid var(--glass-border);
+    background: rgba(255,255,255,0.015);
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+
+/* Compact, Context-Aware, Scroll-Safe Context Menu */
+.ctx-menu {
+    min-width: 214px;
+    max-width: 260px;
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    padding: 6px;
+    background: rgba(15, 20, 35, 0.96);
+    border: 1px solid rgba(255,255,255,0.1);
+}
+[data-resolved-mode="light"] .ctx-menu {
+    background: rgba(255, 255, 255, 0.98);
+    border-color: rgba(15, 23, 42, 0.14);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+}
+.ctx-sel-header {
+    padding: 4px 10px 6px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--accent);
+    border-bottom: 1px solid var(--glass-border);
+    margin-bottom: 4px;
+    display: none;
+}
+.ctx-quick-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 3px;
+    padding: 3px 2px 6px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+}
+.ctx-quick-btn {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 5px 4px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-primary);
+    cursor: pointer;
+    font-family: var(--font);
+    font-size: 0.66rem;
+    transition: background 0.12s, color 0.12s;
+}
+.ctx-quick-btn span:first-child { font-size: 0.95rem; line-height: 1.1; }
+.ctx-quick-btn:hover { background: var(--accent-dim); color: var(--accent); }
+.ctx-quick-btn.danger { color: var(--danger); }
+.ctx-quick-btn.danger:hover { background: var(--danger-dim); color: var(--danger); }
+.ctx-quick-btn.disabled { opacity: 0.3; pointer-events: none; }
+.ctx-item {
+    padding: 6px 11px;
+    font-size: 0.81rem;
+    gap: 8px;
+}
+.ctx-item.primary-item {
+    font-weight: 600;
+    color: var(--accent);
+}
+
+/* Unified Upload / Folder / URL Modal */
+.upload-mode-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    margin-bottom: 12px;
+}
+.upload-mode-tab {
+    justify-content: center;
+    padding: 8px 10px;
+    font-weight: 600;
+}
+.upload-mode-tab.active {
+    background: var(--accent-dim);
+    border-color: var(--accent-glow);
+    color: var(--accent);
+}
+.upload-mode-pane { display: none; }
+.upload-mode-pane.active { display: block; }
+.remote-url-textarea {
+    width: 100%;
+    min-height: 110px;
+    resize: vertical;
+    padding: 10px 12px;
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: var(--radius-sm);
+    background: rgba(0,0,0,0.24);
+    color: var(--text-primary);
+    font: 0.82rem/1.5 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    outline: none;
+}
+.remote-url-textarea:focus { border-color: var(--accent); }
+.remote-dest-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 10px 0 6px;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+/* Lightbox Online File Previewer & Interactive Archive Browser */
+.preview-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 7500;
+    background: rgba(6, 9, 18, 0.92);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    display: none;
+    flex-direction: column;
+}
+.preview-overlay.show { display: flex; animation: modalFade 0.16s ease; }
+.preview-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    background: rgba(15, 20, 35, 0.86);
+    border-bottom: 1px solid rgba(255,255,255,0.09);
+    flex-shrink: 0;
+}
+.preview-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.preview-title {
+    font-size: 0.94rem;
+    font-weight: 700;
+    color: #f8fafc;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.preview-meta {
+    font-size: 0.75rem;
+    color: #94a3b8;
+    white-space: nowrap;
+}
+.preview-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+}
+.preview-toolbar .btn {
+    padding: 5px 11px;
+    font-size: 0.78rem;
+    color: #e2e8f0;
+    border-color: rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.06);
+}
+.preview-toolbar .btn:hover { background: rgba(255,255,255,0.14); }
+.preview-stage {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 18px;
+}
+.preview-nav-btn {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 4;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: 1px solid rgba(255,255,255,0.18);
+    background: rgba(15, 23, 42, 0.72);
+    color: #fff;
+    font-size: 1.25rem;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.15s;
+}
+.preview-nav-btn:hover { background: var(--accent); border-color: var(--accent); }
+.preview-nav-prev { left: 16px; }
+.preview-nav-next { right: 16px; }
+.preview-img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    transition: transform 0.15s ease;
+    border-radius: 6px;
+    box-shadow: 0 18px 50px rgba(0,0,0,0.55);
+    user-select: none;
+}
+.preview-video {
+    max-width: min(1200px, 96%);
+    max-height: calc(100vh - 120px);
+    width: auto;
+    height: auto;
+    border-radius: 10px;
+    background: #000;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+    outline: none;
+}
+.preview-pdf {
+    width: min(1160px, 100%);
+    height: 100%;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 10px;
+    background: #fff;
+}
+.preview-audio-card,
+.preview-fallback-card {
+    width: min(480px, 100%);
+    padding: 28px 24px;
+    border-radius: 16px;
+    background: rgba(20, 27, 45, 0.94);
+    border: 1px solid rgba(255,255,255,0.12);
+    box-shadow: 0 22px 54px rgba(0,0,0,0.5);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 12px;
+    color: #f1f5f9;
+}
+.preview-big-icon {
+    width: 72px;
+    height: 72px;
+    border-radius: 18px;
+    background: rgba(129, 140, 248, 0.16);
+    border: 1px solid rgba(129, 140, 248, 0.34);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 2.3rem;
+}
+.preview-audio-card audio {
+    width: 100%;
+    margin-top: 6px;
+}
+.preview-fallback-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px 14px;
+    font-size: 0.78rem;
+    color: #94a3b8;
+}
+.preview-fallback-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 6px;
+}
+.preview-text-box {
+    width: min(1040px, 100%);
+    height: 100%;
+    overflow: auto;
+    padding: 18px 20px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.92);
+    border: 1px solid rgba(255,255,255,0.1);
+    color: #e2e8f0;
+    font: 0.86rem/1.6 ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* Interactive Archive Viewer Modal */
+.archive-modal-card {
+    width: min(860px, 100%);
+    max-width: 860px;
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.archive-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: rgba(0,0,0,0.2);
+    border: 1px solid rgba(255,255,255,0.08);
+}
+.archive-crumb {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex-wrap: wrap;
+    min-width: 0;
+    font-size: 0.8rem;
+}
+.archive-list {
+    flex: 1;
+    min-height: 240px;
+    max-height: 54vh;
+    overflow-y: auto;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: var(--radius-sm);
+    background: rgba(0,0,0,0.16);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.archive-row {
+    display: grid;
+    grid-template-columns: 1fr 84px auto;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    font-size: 0.82rem;
+    transition: background 0.12s;
+}
+.archive-row:hover { background: rgba(129, 140, 248, 0.12); }
+.archive-row-name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.archive-row-size {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+.archive-row-acts {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.archive-row-acts .btn {
+    padding: 3px 8px;
+    font-size: 0.72rem;
+}
+
+/* Light theme readability inside embedded filemanager */
+[data-resolved-mode="light"] .modal {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.14);
+    color: #0f172a;
+}
+[data-resolved-mode="light"] .modal-title { color: #0f172a; }
+[data-resolved-mode="light"] .modal-input,
+[data-resolved-mode="light"] .remote-url-textarea {
+    background: #f8fafc;
+    border-color: rgba(15, 23, 42, 0.16);
+    color: #0f172a;
+}
+[data-resolved-mode="light"] .editor-textarea {
+    background: #f8fafc;
+    color: #0f172a;
+}
+[data-resolved-mode="light"] .download-list-panel,
+[data-resolved-mode="light"] .download-stats-panel,
+[data-resolved-mode="light"] .archive-list,
+[data-resolved-mode="light"] .archive-bar {
+    background: rgba(15, 23, 42, 0.03);
+    border-color: rgba(15, 23, 42, 0.1);
+}
+[data-resolved-mode="light"] .download-task,
+[data-resolved-mode="light"] .link-item {
+    background: rgba(255, 255, 255, 0.85);
+    border-color: rgba(15, 23, 42, 0.1);
+}
+
+@media (max-width: 768px) {
+    .list-header { display: none !important; }
+    .file-item { grid-template-columns: 28px 1fr auto auto; gap: 6px; padding: 9px 10px; }
+    .file-row-actions { opacity: 1; }
+    .file-row-actions .row-act-btn:not([data-row-more]) { display: none; }
+    .browser-subbar { padding: 6px 10px; }
+    .subbar-meta { display: none; }
+    .sort-select { display: none; }
+    .preview-nav-btn { width: 36px; height: 36px; font-size: 1rem; }
+}
     </style>
 </head>
 <body>
@@ -1708,32 +2426,80 @@ body {
 
     <!-- Toolbar -->
     <div class="toolbar glass">
-        <div class="breadcrumb" id="breadcrumb"></div>
+        <div class="nav-cluster">
+            <button class="btn nav-mini-btn" id="btnGoUp" onclick="goBack()" title="返回上一级 (Backspace)">⬆</button>
+            <button class="btn nav-mini-btn" id="btnRefreshDir" onclick="loadFiles(curPath)" title="刷新当前目录">↻</button>
+            <div class="breadcrumb" id="breadcrumb"></div>
+        </div>
         <div class="toolbar-actions">
-            <button class="btn desktop-only" onclick="openFileTrashPage()" title="文件回收站"><span class="btn-icon">🗑️</span>文件回收站</button>
+            <button class="btn btn-accent-solid" id="btnPrimaryUpload" onclick="openUploadModal('files')" title="上传文件、文件夹或离线下载链接">📤 上传</button>
             <button class="btn desktop-only" onclick="openCreateModal()">➕ 新建</button>
-            <button class="btn transfer-btn" onclick="openDownloadPage()" title="传输中心">传输<span class="task-badge" id="transferBadge">0</span></button>
+            <button class="btn transfer-btn" onclick="openDownloadPage()" title="传输中心">⇅ 传输<span class="task-badge" id="transferBadge">0</span></button>
             <button class="btn desktop-only" onclick="openLinksPage()">🔗 链接</button>
+            <button class="btn desktop-only" onclick="openFileTrashPage()" title="文件回收站"><span class="btn-icon">🗑️</span>回收站</button>
+            <select class="sort-select" id="sortSelect" onchange="onSortSelectChange(this.value)" title="排序方式">
+                <option value="name:asc">名称 ↑</option>
+                <option value="name:desc">名称 ↓</option>
+                <option value="modified:desc">最新修改</option>
+                <option value="modified:asc">最早修改</option>
+                <option value="size:desc">大小 ↓</option>
+                <option value="size:asc">大小 ↑</option>
+            </select>
             <div class="view-toggle">
                 <button class="view-btn" data-mode="list" onclick="setViewMode('list')" title="列表视图">☰</button>
                 <button class="view-btn" data-mode="grid" onclick="setViewMode('grid')" title="网格视图">⊞</button>
             </div>
             <div class="search-wrap">
                 <span class="search-icon">🔍</span>
-                <input type="text" class="search-input" id="searchInput" placeholder="搜索文件...">
+                <input type="text" class="search-input" id="searchInput" placeholder="搜索当前目录...">
             </div>
         </div>
     </div>
 
     <!-- File browser -->
     <div class="file-browser glass" id="browserPage">
+        <!-- Category quick filter subbar -->
+        <div class="browser-subbar" id="browserSubbar">
+            <div class="cat-pills" id="catPills">
+                <button type="button" class="cat-pill active" data-cat="all" onclick="setCategoryFilter('all')">全部</button>
+                <button type="button" class="cat-pill" data-cat="dir" onclick="setCategoryFilter('dir')">📁 文件夹</button>
+                <button type="button" class="cat-pill" data-cat="image" onclick="setCategoryFilter('image')">🖼️ 图片</button>
+                <button type="button" class="cat-pill" data-cat="video" onclick="setCategoryFilter('video')">🎬 视频</button>
+                <button type="button" class="cat-pill" data-cat="audio" onclick="setCategoryFilter('audio')">🎵 音频</button>
+                <button type="button" class="cat-pill" data-cat="archive" onclick="setCategoryFilter('archive')">📦 压缩包</button>
+                <button type="button" class="cat-pill" data-cat="doc" onclick="setCategoryFilter('doc')">📄 文档</button>
+            </div>
+            <div class="subbar-meta" id="subbarMeta">双击文件在线打开 · 右键更多操作</div>
+        </div>
+        <!-- Contextual multi-select batch bar -->
+        <div class="batch-bar" id="batchActionBar">
+            <div class="batch-bar-left">
+                <span id="batchSelLabel">已选 0 项</span>
+                <button type="button" class="btn" onclick="toggleSelectAllVisible()">全选</button>
+            </div>
+            <div class="batch-bar-actions">
+                <button type="button" class="btn" id="batchDownloadBtn" onclick="ctxDownload()">📥 下载</button>
+                <button type="button" class="btn" id="batchShelfBtn" onclick="ctxToShelf()">🧺 放入中转篮</button>
+                <button type="button" class="btn" onclick="ctxCopy()">📋 复制</button>
+                <button type="button" class="btn" onclick="ctxCut()">✂️ 剪切</button>
+                <button type="button" class="btn" onclick="openCompressModal()">📦 压缩</button>
+                <button type="button" class="btn btn-danger" onclick="ctxDelete()">🗑️ 删除</button>
+                <button type="button" class="btn" onclick="clearSelection()">✕ 取消</button>
+            </div>
+        </div>
         <div class="list-header" id="listHeader">
+            <span class="file-check-wrap" onclick="toggleSelectAllVisible()" title="全选 / 取消全选"><span class="file-check" id="headerCheckAll"></span></span>
             <span onclick="toggleSort('name')">名称 <span class="sort-arrow" id="sortName">↑</span></span>
-            <span onclick="toggleSort('size')">大小 <span class="sort-arrow" id="sortSize"></span></span>
+            <span onclick="toggleSort('size')" style="justify-content:flex-end;">大小 <span class="sort-arrow" id="sortSize"></span></span>
             <span onclick="toggleSort('modified')">修改时间 <span class="sort-arrow" id="sortModified"></span></span>
+            <span style="justify-content:flex-end;cursor:default;">操作</span>
         </div>
         <div class="loading-wrap" id="loading" style="display:none;"><div class="spinner"></div></div>
         <div class="file-list" id="fileList"></div>
+        <div class="browser-footer" id="browserFooter">
+            <span id="footerStats">共 0 项</span>
+            <span id="footerHint">双击打开预览 · 右键下载与管理</span>
+        </div>
     </div>
 
     <!-- Transfer center page -->
@@ -1741,42 +2507,35 @@ body {
         <div class="page-head">
             <div>
                 <div class="page-title">传输中心</div>
-                <div class="page-subtitle" id="downloadPath">远程下载、上传、下载都可以在后台进行</div>
+                <div class="page-subtitle" id="downloadPath">上传文件 / 文件夹、远程链接离线下载、本地下载均在后台独立执行</div>
             </div>
             <div class="page-actions">
-                <button class="btn" onclick="showBrowserPage()">返回</button>
+                <button class="btn" onclick="showBrowserPage()">返回文件列表</button>
                 <button class="btn unit-toggle" id="downloadUnitToggle" onclick="toggleDownloadUnit()">MB/s</button>
                 <button class="btn btn-danger" id="clearFinishedBtn" onclick="clearFinishedDownloads()">清除完成</button>
             </div>
         </div>
         <div class="transfer-options">
-            <button class="btn btn-primary transfer-option active" id="transferTabRemote" onclick="setTransferTab('remote')">🌐 远程下载</button>
-            <button class="btn transfer-option" id="transferTabUpload" onclick="setTransferTab('upload')">📤 上传</button>
-            <button class="btn transfer-option" id="transferTabDownload" onclick="setTransferTab('download')">📥 下载</button>
+            <button class="btn btn-primary transfer-option active" id="transferTabUpload" onclick="setTransferTab('upload')">📤 上传 / 远程下载</button>
+            <button class="btn transfer-option" id="transferTabDownload" onclick="setTransferTab('download')">📥 本地下载</button>
+            <button class="btn transfer-option" id="transferTabCross" onclick="openCrossDriveCenterFromEmbed()">⇄ 跨盘传输队列</button>
         </div>
 
-        <!-- Remote-download action box (remote tab only) -->
-        <div class="upload-transfer-actions" id="remoteActionBox" style="display:none;">
-            <div class="upload-action-row">
+        <!-- Unified Upload + Remote Download action box -->
+        <div class="upload-transfer-actions" id="uploadActionBox" style="display:none;">
+            <div class="upload-action-row" style="flex-wrap:wrap;gap:10px;">
                 <div style="min-width:0;">
-                    <div class="upload-action-title">远程下载</div>
-                    <div class="upload-action-sub">远程下载会由服务器后台执行，完成后自动保存到根目录下的 download 文件夹。</div>
+                    <div class="upload-action-title">📤 上传文件 / 文件夹 / 下载链接</div>
+                    <div class="upload-action-sub">选择本地文件/文件夹上传到当前目录，或输入 http/https 直链由服务器后台离线下载。</div>
                 </div>
-                <div class="remote-inline-form" id="remoteDownloadForm">
-                    <input type="url" class="modal-input" id="remoteDownloadUrl" placeholder="输入 http/https 链接">
-                    <button class="btn" onclick="startRemoteDownload()">开始远程下载</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    <button class="btn btn-primary" onclick="openUploadModal('files')">📤 上传文件 / 文件夹</button>
+                    <button class="btn" onclick="openUploadModal('url')">🌐 批量添加链接</button>
                 </div>
             </div>
-        </div>
-
-        <!-- Upload action box (upload tab only) -->
-        <div class="upload-transfer-actions" id="uploadActionBox" style="display:none;">
-            <div class="upload-action-row">
-                <div>
-                    <div class="upload-action-title">添加上传任务</div>
-                    <div class="upload-action-sub">选择文件或整个文件夹，任务会进入下方上传队列后台执行。</div>
-                </div>
-                <button class="btn" onclick="openUploadModal()">📤 上传文件 / 文件夹</button>
+            <div class="remote-inline-form" id="remoteDownloadForm" style="margin-top:8px;">
+                <input type="url" class="modal-input" id="remoteDownloadUrl" placeholder="输入 http/https 下载链接，回车即可开始离线下载到当前目录或 /download">
+                <button class="btn" onclick="startRemoteDownload()">🌐 离线下载</button>
             </div>
         </div>
 
@@ -1784,8 +2543,8 @@ body {
         <div class="upload-transfer-actions" id="downloadActionBox" style="display:none;">
             <div class="upload-action-row">
                 <div>
-                    <div class="upload-action-title">下载文件</div>
-                    <div class="upload-action-sub">从网盘选择文件下载到本地，任务在后台执行。</div>
+                    <div class="upload-action-title">📥 下载文件到本地</div>
+                    <div class="upload-action-sub">从网盘选择文件下载到本地，支持暂停、继续、速率曲线监控。</div>
                 </div>
                 <button class="btn" onclick="openDownloadFilePicker()">📥 选择文件下载</button>
             </div>
@@ -1848,8 +2607,9 @@ body {
             </div>
             <div class="page-actions">
                 <button class="btn" onclick="showBrowserPage()">返回</button>
+                <button class="btn" id="editorDownloadBtn" onclick="downloadCurrentEditorFile()">📥 下载</button>
                 <button class="btn" onclick="reloadTextEditor()">重新载入</button>
-                <button class="btn btn-primary" onclick="saveTextEditor()">保存</button>
+                <button class="btn btn-primary" onclick="saveTextEditor()">💾 保存</button>
             </div>
         </div>
         <div class="editor-shell">
@@ -1900,59 +2660,120 @@ body {
     </section>
 </div>
 
-<!-- Context menu -->
+<!-- Context menu (compact, context-aware, scroll-safe) -->
 <div class="ctx-menu" id="ctxMenu">
-    <button class="ctx-item" id="ctxOpen" onclick="ctxOpen()"><span class="ctx-icon">📂</span>打开</button>
-    <button class="ctx-item" id="ctxPin" onclick="ctxTogglePin()" style="display:none;"><span class="ctx-icon">📌</span>置顶</button>
-    <button class="ctx-item" id="ctxDownload" onclick="ctxDownload()"><span class="ctx-icon">📥</span>下载</button>
+    <div class="ctx-sel-header" id="ctxSelHeader">已选 0 项</div>
+    <div class="ctx-quick-strip" id="ctxQuickStrip">
+        <button class="ctx-quick-btn" id="ctxCopy" onclick="ctxCopy()" title="复制 (Ctrl+C)"><span>📋</span><span>复制</span></button>
+        <button class="ctx-quick-btn" id="ctxCut" onclick="ctxCut()" title="剪切 (Ctrl+X)"><span>✂️</span><span>剪切</span></button>
+        <button class="ctx-quick-btn" id="ctxPaste" onclick="ctxPaste()" title="粘贴 (Ctrl+V)"><span>📌</span><span>粘贴</span></button>
+        <button class="ctx-quick-btn" id="ctxRename" onclick="ctxRename()" title="重命名 (F2)"><span>✏️</span><span>重命名</span></button>
+        <button class="ctx-quick-btn danger" id="ctxDelete" onclick="ctxDelete()" title="删除 (Del)"><span>🗑️</span><span>删除</span></button>
+    </div>
+    <button class="ctx-item primary-item" id="ctxOpen" onclick="ctxOpen()"><span class="ctx-icon">👁️</span>在线打开</button>
+    <button class="ctx-item" id="ctxDownload" onclick="ctxDownload()"><span class="ctx-icon">📥</span>下载到本地</button>
     <button class="ctx-item" id="ctxEdit" onclick="ctxEdit()"><span class="ctx-icon">📝</span>编辑文本</button>
+    <button class="ctx-item" id="ctxExtract" onclick="openExtractModal()"><span class="ctx-icon">🗂️</span>解压到...</button>
+    <button class="ctx-item" id="ctxUpload" onclick="ctxUpload()"><span class="ctx-icon">📤</span>上传文件 / 文件夹 / 链接</button>
+    <button class="ctx-item" id="ctxCreate" onclick="openCreateModal(); hideCtx();"><span class="ctx-icon">➕</span>新建文件夹 / 文件</button>
+    <div class="ctx-divider" data-ctx-div="1"></div>
+    <button class="ctx-item" id="ctxPin" onclick="ctxTogglePin()" style="display:none;"><span class="ctx-icon">📌</span>置顶</button>
     <button class="ctx-item" id="ctxShare" onclick="ctxShare()"><span class="ctx-icon">🔗</span>生成下载链接</button>
-    <button class="ctx-item" id="ctxCompress" onclick="openCompressModal()"><span class="ctx-icon">📦</span>压缩</button>
-    <button class="ctx-item" id="ctxExtract" onclick="openExtractModal()"><span class="ctx-icon">🗂️</span>解压</button>
-    <div class="ctx-divider"></div>
-    <button class="ctx-item" id="ctxCopy" onclick="ctxCopy()"><span class="ctx-icon">📋</span>复制</button>
-    <button class="ctx-item" id="ctxCut" onclick="ctxCut()"><span class="ctx-icon">✂️</span>剪切</button>
-    <button class="ctx-item" id="ctxPaste" onclick="ctxPaste()"><span class="ctx-icon">📌</span>粘贴</button>
     <button class="ctx-item" id="ctxToShelf" onclick="ctxToShelf()" style="display:none;"><span class="ctx-icon">🧺</span>放入中转篮</button>
-    <div class="ctx-divider"></div>
-    <button class="ctx-item" id="ctxRename" onclick="ctxRename()"><span class="ctx-icon">✏️</span>重命名</button>
-    <button class="ctx-item" onclick="openCreateModal(); hideCtx();"><span class="ctx-icon">➕</span>新建</button>
-    <div class="ctx-divider"></div>
-    <button class="ctx-item danger" id="ctxDelete" onclick="ctxDelete()"><span class="ctx-icon">🗑️</span>删除</button>
-    <div class="ctx-divider"></div>
-    <button class="ctx-item" id="ctxProps" onclick="ctxProps()"><span class="ctx-icon">ℹ️</span>属性</button>
+    <button class="ctx-item" id="ctxCompress" onclick="openCompressModal()"><span class="ctx-icon">📦</span>压缩为 ZIP</button>
+    <div class="ctx-divider" data-ctx-div="2"></div>
+    <button class="ctx-item" id="ctxSelectAll" onclick="toggleSelectAllVisible(); hideCtx();"><span class="ctx-icon">☑️</span>全选当前目录</button>
+    <button class="ctx-item" id="ctxRefresh" onclick="loadFiles(curPath); hideCtx();"><span class="ctx-icon">↻</span>刷新列表</button>
+    <button class="ctx-item" id="ctxProps" onclick="ctxProps()"><span class="ctx-icon">ℹ️</span>查看属性</button>
 </div>
 
-<!-- Upload modal -->
+<!-- Unified Upload / Folder / Remote URL modal -->
 <div class="modal-overlay" id="uploadModal">
-    <div class="modal">
-        <div class="modal-title">📤 上传文件</div>
+    <div class="modal" style="max-width:500px;">
+        <div class="modal-title">📤 上传文件 / 文件夹 / 下载链接</div>
         <div class="upload-target">
             <span class="upload-target-label">目标目录</span>
             <span class="upload-target-path" id="uploadTargetPath">/</span>
+            <button type="button" class="btn" style="padding:3px 9px;font-size:0.74rem;" onclick="openDirectoryPicker('uploadTargetHiddenInput')">更改</button>
+            <input type="hidden" id="uploadTargetHiddenInput" value="/">
         </div>
-        <div class="upload-zone" id="uploadZone" onclick="chooseUploadFiles()">
-            <div class="upload-zone-icon">☁️</div>
-            <div class="upload-zone-text">拖拽文件到这里</div>
-            <div class="upload-zone-sub">也可以使用下方按钮选择文件或文件夹</div>
+        <div class="upload-mode-tabs">
+            <button type="button" class="btn upload-mode-tab active" data-up-tab="files" onclick="setUploadModalTab('files')">📤 上传文件 / 文件夹</button>
+            <button type="button" class="btn upload-mode-tab" data-up-tab="url" onclick="setUploadModalTab('url')">🌐 下载链接（离线下载）</button>
         </div>
-        <div class="upload-pickers">
-            <button class="btn" onclick="chooseUploadFiles()">📄 选择文件</button>
-            <button class="btn" onclick="chooseUploadFolder()">📁 选择文件夹</button>
+        <div class="upload-mode-pane active" id="uploadPaneFiles">
+            <div class="upload-zone" id="uploadZone" onclick="chooseUploadFiles()">
+                <div class="upload-zone-icon">☁️</div>
+                <div class="upload-zone-text">拖拽文件或文件夹到这里</div>
+                <div class="upload-zone-sub">支持断点续传、批量并发队列、Ctrl+V 粘贴截图</div>
+            </div>
+            <div class="upload-pickers">
+                <button class="btn btn-primary" onclick="chooseUploadFiles()">📄 选择文件</button>
+                <button class="btn" onclick="chooseUploadFolder()">📁 选择文件夹</button>
+            </div>
+            <input type="file" id="fileInput" class="file-input-hidden" multiple>
+            <input type="file" id="folderInput" class="file-input-hidden" webkitdirectory directory multiple>
+            <div class="upload-queue-head">
+                <span>当前批次</span>
+                <span id="uploadBatchCount">0 个任务</span>
+            </div>
+            <div class="upload-list" id="uploadList">
+                <div class="upload-empty">还没有选择文件</div>
+            </div>
         </div>
-        <input type="file" id="fileInput" class="file-input-hidden" multiple>
-        <input type="file" id="folderInput" class="file-input-hidden" webkitdirectory directory multiple>
-        <div class="upload-queue-head">
-            <span>当前批次</span>
-            <span id="uploadBatchCount">0 个任务</span>
-        </div>
-        <div class="upload-list" id="uploadList">
-            <div class="upload-empty">还没有选择文件</div>
+        <div class="upload-mode-pane" id="uploadPaneUrl">
+            <textarea class="remote-url-textarea" id="modalRemoteUrls" placeholder="输入 http:// 或 https:// 直链下载地址&#10;支持多行粘贴，每行一条链接批量离线下载"></textarea>
+            <div class="remote-dest-row">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                    <input type="checkbox" id="modalRemoteUseTargetDir" checked>
+                    <span>直接保存到上方目标目录（取消勾选则保存到默认下载目录）</span>
+                </label>
+            </div>
+            <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+                <button type="button" class="btn btn-accent-solid" id="btnStartModalRemote" onclick="startModalRemoteDownloads()">🚀 开始离线下载</button>
+            </div>
         </div>
         <div class="modal-actions">
-            <button class="btn" onclick="continueUploadInBackground()">后台继续</button>
+            <button class="btn" onclick="continueUploadInBackground()">查看传输队列</button>
             <button class="btn" onclick="hideModal('uploadModal')">关闭</button>
         </div>
+    </div>
+</div>
+
+<!-- Online File Preview Lightbox (Image / Video / Audio / PDF / Unsupported Fallback) -->
+<div class="preview-overlay" id="previewOverlay">
+    <div class="preview-topbar">
+        <div class="preview-title-wrap">
+            <span id="previewTypeIcon" style="font-size:1.25rem;">📄</span>
+            <div style="min-width:0;">
+                <div class="preview-title" id="previewFileName">预览</div>
+                <div class="preview-meta" id="previewFileMeta"></div>
+            </div>
+        </div>
+        <div class="preview-toolbar" id="previewToolbar"></div>
+    </div>
+    <div class="preview-stage" id="previewStage"></div>
+</div>
+
+<!-- Interactive Archive Browser Modal -->
+<div class="modal-overlay" id="archiveViewerModal">
+    <div class="modal archive-modal-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div>
+                <div class="modal-title" id="archiveViewerTitle" style="margin-bottom:2px;">📦 压缩包预览</div>
+                <div class="page-subtitle" id="archiveViewerSummary">正在读取目录结构...</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary" id="archiveViewerExtractBtn" onclick="extractFromArchiveViewer()">🗂️ 全部解压到...</button>
+                <button type="button" class="btn" id="archiveViewerDlBtn" onclick="downloadArchiveFromViewer()">📥 下载压缩包</button>
+                <button type="button" class="btn" onclick="hideModal('archiveViewerModal')">关闭</button>
+            </div>
+        </div>
+        <div class="archive-bar">
+            <div class="archive-crumb" id="archiveViewerBreadcrumb"></div>
+            <input type="text" class="modal-input" id="archiveViewerSearch" placeholder="过滤压缩包内文件..." style="width:200px;padding:5px 10px;font-size:0.78rem;">
+        </div>
+        <div class="archive-list" id="archiveViewerList"></div>
     </div>
 </div>
 
@@ -2275,11 +3096,11 @@ body {
 
 <!-- Mobile bottom bar -->
 <div class="mobile-bar app-hidden" id="mobileBar">
-    <button class="mob-btn" onclick="openFileTrashPage()"><span class="mob-btn-icon">🗑️</span>文件回收站</button>
+    <button class="mob-btn" onclick="openUploadModal('files')"><span class="mob-btn-icon">📤</span>上传</button>
     <button class="mob-btn" onclick="openCreateModal()"><span class="mob-btn-icon">➕</span>新建</button>
     <button class="mob-btn transfer-btn" onclick="openDownloadPage()"><span class="mob-btn-icon">⇅</span>传输<span class="task-badge" id="mobileTransferBadge">0</span></button>
     <button class="mob-btn" onclick="openLinksPage()"><span class="mob-btn-icon">🔗</span>链接</button>
-    <button class="mob-btn" onclick="goBack()"><span class="mob-btn-icon">⬅️</span>返回</button>
+    <button class="mob-btn" onclick="openFileTrashPage()"><span class="mob-btn-icon">🗑️</span>回收站</button>
 </div>
 
 <script>
@@ -5100,16 +5921,23 @@ function setupKeyboard() {
                 case 'F2': if (selected.size === 1) ctxRename(); break;
                 case 'Backspace': goBack(); break;
                 case 'Escape':
+                    if (document.getElementById('previewOverlay')?.classList.contains('show')) { closeMediaPreview(); break; }
+                    if (document.getElementById('archiveViewerModal')?.classList.contains('show')) { hideModal('archiveViewerModal'); break; }
                     if (currentView !== 'browser') showBrowserPage();
-                    else { selected.clear(); renderFiles(); hideCtx(); }
+                    else { selected.clear(); syncSelectedFileItems(); hideCtx(); }
+                    break;
+                case 'ArrowLeft':
+                    if (document.getElementById('previewOverlay')?.classList.contains('show')) { e.preventDefault(); stepMediaPreview(-1); }
+                    break;
+                case 'ArrowRight':
+                    if (document.getElementById('previewOverlay')?.classList.contains('show')) { e.preventDefault(); stepMediaPreview(1); }
                     break;
                 case 'Enter':
+                    if (document.getElementById('previewOverlay')?.classList.contains('show')) break;
                     if (selected.size === 1) {
                         const p = [...selected][0];
                         const f = files.find(fi => fi.path === p);
-                        if (f && f.isDir) loadFiles(f.path);
-                        else if (isTextFile(f)) openTextEditor(f.path);
-                        else if (f) downloadFile(f.path);
+                        if (f) openFileItem(f);
                     }
                     break;
             }
@@ -7550,6 +8378,1185 @@ document.addEventListener('DOMContentLoaded', () => {
     // Pull persisted task records (remote/upload/download) so they show up
     // even before opening the transfer center.
     loadAllTasks();
+});
+
+/* ============================================================
+   V2 Authoritative Overrides:
+   - Online Previewer (Image / Video / Audio / PDF / Archive / Text / Safe Fallback)
+   - Never Download on Double-Click / Open / Enter
+   - Compact Scroll-Safe Context-Aware Context Menu + Right-Click Upload
+   - Unified Upload File / Folder / Download Link Modal & Merged Transfer Tab
+   - Modernized File List, Category Filters, Batch Bar, Thumbnails & Bridge Sync
+   ============================================================ */
+var currentCategory = 'all';
+var uploadTargetDir = '/';
+var uploadModalMode = 'files';
+var previewState = {
+    open: false,
+    file: null,
+    kind: '',
+    gallery: [],
+    galleryIdx: -1,
+    zoom: 1,
+    rotate: 0,
+    fromArchive: null, // { archivePath, entryPath }
+};
+var archiveViewerState = {
+    archiveFile: null,
+    items: [],
+    subDir: '',
+    search: '',
+    totalFiles: 0,
+    totalSize: 0,
+    truncated: false,
+};
+
+function fileExt(name) {
+    const base = String(name || '');
+    const dot = base.lastIndexOf('.');
+    return dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+}
+function isImageFile(f) {
+    if (!f || f.isDir) return false;
+    return ['png','jpg','jpeg','gif','webp','svg','bmp','ico','avif'].includes(fileExt(f.name));
+}
+function isVideoFile(f) {
+    if (!f || f.isDir) return false;
+    return ['mp4','webm','mkv','mov','m4v','ogv','avi','ts'].includes(fileExt(f.name));
+}
+function isAudioFile(f) {
+    if (!f || f.isDir) return false;
+    return ['mp3','wav','flac','ogg','m4a','aac','opus','wma'].includes(fileExt(f.name));
+}
+function isPdfFile(f) {
+    if (!f || f.isDir) return false;
+    return fileExt(f.name) === 'pdf';
+}
+function fileCategory(f) {
+    if (!f) return 'other';
+    if (f.isDir) return 'dir';
+    if (isImageFile(f)) return 'image';
+    if (isVideoFile(f)) return 'video';
+    if (isAudioFile(f)) return 'audio';
+    if (isExtractableArchive(f) || ['rar','7z','bz2','xz','gz'].includes(fileExt(f.name))) return 'archive';
+    if (isPdfFile(f)) return 'pdf';
+    if (isTextFile(f) || ['doc','docx','xls','xlsx','ppt','pptx'].includes(fileExt(f.name))) return 'code';
+    return 'other';
+}
+function driveApiUrl(u) {
+    const base = (window.__OP_DRIVE_BASE || '').replace(/\/+$/, '');
+    if (base && typeof u === 'string' && u.startsWith('/') && !u.startsWith(base + '/')) {
+        return base + u;
+    }
+    return u;
+}
+function previewUrlForPath(path) {
+    return driveApiUrl('/api/download?path=' + encodeURIComponent(path) + '&preview=1');
+}
+function archiveEntryUrl(archivePath, entryPath, inline = true) {
+    return driveApiUrl('/api/archive-entry?path=' + encodeURIComponent(archivePath)
+        + '&entry=' + encodeURIComponent(entryPath)
+        + (inline ? '&preview=1' : ''));
+}
+
+// Strict policy: double-click / open / Enter ALWAYS opens/previews inline, NEVER triggers download!
+function openFileItem(f) {
+    if (!f) return;
+    if (f.isDir) {
+        loadFiles(f.path);
+        return;
+    }
+    if (isImageFile(f)) {
+        openMediaPreview(f, 'image');
+        return;
+    }
+    if (isVideoFile(f)) {
+        openMediaPreview(f, 'video');
+        return;
+    }
+    if (isAudioFile(f)) {
+        openMediaPreview(f, 'audio');
+        return;
+    }
+    if (isPdfFile(f)) {
+        openMediaPreview(f, 'pdf');
+        return;
+    }
+    if (isExtractableArchive(f)) {
+        openArchiveViewer(f);
+        return;
+    }
+    if (isTextFile(f)) {
+        openTextEditor(f.path);
+        return;
+    }
+    openMediaPreview(f, 'unsupported');
+}
+
+function onFileDbl(idx) {
+    const f = getVisibleFiles()[idx];
+    if (f) openFileItem(f);
+}
+
+function ctxOpen() {
+    hideCtx();
+    if (selected.size !== 1) return;
+    const p = [...selected][0];
+    const f = files.find(fi => fi.path === p);
+    if (f) openFileItem(f);
+}
+
+function downloadCurrentEditorFile() {
+    if (currentEditorPath) downloadFile(currentEditorPath);
+}
+
+/* ---- Online Media / PDF / Unsupported Lightbox Previewer ---- */
+function openMediaPreview(f, kind, opts = {}) {
+    const overlay = document.getElementById('previewOverlay');
+    if (!overlay) return;
+    const fromArchive = opts.fromArchive || null;
+    let gallery = [];
+    let galleryIdx = -1;
+    if (!fromArchive && (kind === 'image' || kind === 'video' || kind === 'audio')) {
+        const matcher = kind === 'image' ? isImageFile : (kind === 'video' ? isVideoFile : isAudioFile);
+        gallery = getVisibleFiles().filter(matcher);
+        galleryIdx = gallery.findIndex(x => x.path === f.path);
+    }
+    previewState = {
+        open: true,
+        file: f,
+        kind,
+        gallery,
+        galleryIdx,
+        zoom: 1,
+        rotate: 0,
+        fromArchive,
+    };
+    renderMediaPreview();
+    overlay.classList.add('show');
+}
+
+function closeMediaPreview() {
+    const overlay = document.getElementById('previewOverlay');
+    if (!overlay) return;
+    const stage = document.getElementById('previewStage');
+    if (stage) {
+        stage.querySelectorAll('video, audio').forEach(m => {
+            try { m.pause(); m.removeAttribute('src'); m.load(); } catch {}
+        });
+        stage.innerHTML = '';
+    }
+    overlay.classList.remove('show');
+    previewState.open = false;
+}
+
+function stepMediaPreview(delta) {
+    if (!previewState.open || !previewState.gallery.length || previewState.galleryIdx < 0) return;
+    const nextIdx = (previewState.galleryIdx + delta + previewState.gallery.length) % previewState.gallery.length;
+    previewState.galleryIdx = nextIdx;
+    previewState.file = previewState.gallery[nextIdx];
+    previewState.zoom = 1;
+    previewState.rotate = 0;
+    renderMediaPreview();
+}
+
+function setPreviewImageTransform(zoom, rotate) {
+    previewState.zoom = Math.max(0.25, Math.min(5, zoom));
+    previewState.rotate = ((rotate % 360) + 360) % 360;
+    const img = document.getElementById('previewImgEl');
+    if (img) img.style.transform = `scale(${previewState.zoom}) rotate(${previewState.rotate}deg)`;
+    const zl = document.getElementById('previewZoomLabel');
+    if (zl) zl.textContent = Math.round(previewState.zoom * 100) + '%';
+}
+
+function renderMediaPreview() {
+    const { file: f, kind, gallery, galleryIdx, fromArchive } = previewState;
+    if (!f) return;
+    const iconEl = document.getElementById('previewTypeIcon');
+    const nameEl = document.getElementById('previewFileName');
+    const metaEl = document.getElementById('previewFileMeta');
+    const barEl = document.getElementById('previewToolbar');
+    const stage = document.getElementById('previewStage');
+
+    const srcUrl = fromArchive
+        ? archiveEntryUrl(fromArchive.archivePath, fromArchive.entryPath, true)
+        : previewUrlForPath(f.path);
+    const dlUrl = fromArchive
+        ? archiveEntryUrl(fromArchive.archivePath, fromArchive.entryPath, false)
+        : downloadUrlForPath(f.path);
+
+    if (iconEl) iconEl.textContent = fileIcon(f);
+    if (nameEl) nameEl.textContent = f.name || '预览';
+    const counter = gallery.length > 1 && galleryIdx >= 0 ? ` · ${galleryIdx + 1} / ${gallery.length}` : '';
+    const extraPrefix = fromArchive ? `压缩包内 · ` : '';
+    if (metaEl) metaEl.textContent = `${extraPrefix}${fmtSize(f.size || 0)}${f.modifiedStr ? ' · ' + f.modifiedStr : ''}${counter}`;
+
+    const btns = [];
+    if (kind === 'image') {
+        btns.push(`<button class="btn" onclick="setPreviewImageTransform(previewState.zoom - 0.25, previewState.rotate)" title="缩小">−</button>`);
+        btns.push(`<button class="btn" id="previewZoomLabel" onclick="setPreviewImageTransform(1, 0)" title="重置缩放">100%</button>`);
+        btns.push(`<button class="btn" onclick="setPreviewImageTransform(previewState.zoom + 0.25, previewState.rotate)" title="放大">＋</button>`);
+        btns.push(`<button class="btn" onclick="setPreviewImageTransform(previewState.zoom, previewState.rotate + 90)" title="顺时针旋转">↻ 旋转</button>`);
+    } else if (kind === 'video' || kind === 'audio') {
+        btns.push(`<select class="sort-select" style="height:29px;background:rgba(255,255,255,0.08);color:#fff;" onchange="setPreviewPlaybackRate(this.value)" title="播放倍速">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+        </select>`);
+    } else if (kind === 'pdf') {
+        btns.push(`<button class="btn" onclick="window.open('${escAttr(srcUrl)}','_blank')">↗ 新标签页</button>`);
+    }
+    if (fromArchive) {
+        btns.push(`<button class="btn" onclick="traditionalDownloadUrl('${escAttr(dlUrl)}','${escAttr(f.name)}')">📥 下载此文件</button>`);
+    } else {
+        btns.push(`<button class="btn" onclick="downloadFile('${escAttr(f.path)}')">📥 下载</button>`);
+        btns.push(`<button class="btn" onclick="openShareFromPreview()">🔗 分享</button>`);
+    }
+    btns.push(`<button class="btn btn-danger" onclick="closeMediaPreview()">✕ 关闭</button>`);
+    barEl.innerHTML = btns.join('');
+
+    const navHtml = gallery.length > 1
+        ? `<button class="preview-nav-btn preview-nav-prev" onclick="stepMediaPreview(-1)" title="上一个 (←)">‹</button>
+           <button class="preview-nav-btn preview-nav-next" onclick="stepMediaPreview(1)" title="下一个 (→)">›</button>`
+        : '';
+
+    if (kind === 'image') {
+        stage.innerHTML = `${navHtml}<img id="previewImgEl" class="preview-img" src="${escAttr(srcUrl)}" alt="${escAttr(f.name)}" draggable="false">`;
+        const img = document.getElementById('previewImgEl');
+        if (img) {
+            img.onload = () => {
+                if (img.naturalWidth && metaEl) {
+                    metaEl.textContent = `${extraPrefix}${img.naturalWidth}×${img.naturalHeight} · ${fmtSize(f.size || 0)}${counter}`;
+                }
+            };
+            img.onerror = () => {
+                stage.innerHTML = `<div class="preview-fallback-card"><div class="preview-big-icon">🖼️</div><div style="font-weight:700;">图片加载失败</div><div class="preview-fallback-meta">可能是格式不受浏览器支持或网络中断</div><div class="preview-fallback-actions"><button class="btn btn-primary" onclick="${fromArchive ? `traditionalDownloadUrl('${escAttr(dlUrl)}','${escAttr(f.name)}')` : `downloadFile('${escAttr(f.path)}')`}">📥 下载原图</button></div></div>`;
+            };
+            stage.onwheel = (ev) => {
+                if (!previewState.open || previewState.kind !== 'image') return;
+                ev.preventDefault();
+                setPreviewImageTransform(previewState.zoom + (ev.deltaY < 0 ? 0.18 : -0.18), previewState.rotate);
+            };
+        }
+    } else if (kind === 'video') {
+        stage.onwheel = null;
+        stage.innerHTML = `${navHtml}<video id="previewMediaEl" class="preview-video" controls autoplay playsinline preload="metadata" src="${escAttr(srcUrl)}"></video>`;
+    } else if (kind === 'audio') {
+        stage.onwheel = null;
+        stage.innerHTML = `${navHtml}<div class="preview-audio-card">
+            <div class="preview-big-icon">🎵</div>
+            <div style="font-size:1rem;font-weight:700;word-break:break-all;">${esc(f.name)}</div>
+            <div class="preview-fallback-meta"><span>${fmtSize(f.size || 0)}</span><span>${esc(extLabel(f.name))}</span></div>
+            <audio id="previewMediaEl" controls autoplay src="${escAttr(srcUrl)}"></audio>
+        </div>`;
+    } else if (kind === 'pdf') {
+        stage.onwheel = null;
+        stage.innerHTML = `<iframe class="preview-pdf" src="${escAttr(srcUrl)}" title="${escAttr(f.name)}"></iframe>`;
+    } else if (kind === 'text-inline') {
+        stage.onwheel = null;
+        stage.innerHTML = `<div class="loading-wrap"><div class="spinner"></div></div>`;
+        fetch(srcUrl, { credentials: 'same-origin' })
+            .then(r => { if (!r.ok) throw new Error('读取失败 HTTP ' + r.status); return r.text(); })
+            .then(txt => {
+                if (!previewState.open) return;
+                stage.innerHTML = `<pre class="preview-text-box">${esc(txt)}</pre>`;
+            })
+            .catch(err => {
+                if (!previewState.open) return;
+                stage.innerHTML = `<div class="preview-fallback-card"><div class="preview-big-icon">📄</div><div>无法作为文本预览：${esc(err.message)}</div></div>`;
+            });
+    } else {
+        stage.onwheel = null;
+        const canTryText = (f.size || 0) <= 2 * 1024 * 1024;
+        stage.innerHTML = `<div class="preview-fallback-card">
+            <div class="preview-big-icon">${fileIcon(f)}</div>
+            <div style="font-size:1.02rem;font-weight:700;word-break:break-all;">${esc(f.name)}</div>
+            <div class="preview-fallback-meta">
+                <span>类型：${esc(extLabel(f.name))}</span>
+                <span>大小：${fmtSize(f.size || 0)}</span>
+                ${f.modifiedStr ? `<span>修改：${esc(f.modifiedStr)}</span>` : ''}
+            </div>
+            <div style="font-size:0.82rem;color:#94a3b8;line-height:1.5;">
+                此文件格式暂不支持浏览器直接在线渲染。<br>为防止误触，双击不会自动下载，您可以按需选择下方操作。
+            </div>
+            <div class="preview-fallback-actions">
+                ${fromArchive
+                    ? `<button class="btn btn-accent-solid" onclick="traditionalDownloadUrl('${escAttr(dlUrl)}','${escAttr(f.name)}')">📥 下载此文件</button>`
+                    : `<button class="btn btn-accent-solid" onclick="downloadFile('${escAttr(f.path)}')">📥 下载到本地</button>
+                       <button class="btn" onclick="openShareFromPreview()">🔗 生成下载链接</button>
+                       <button class="btn" onclick="openPropsFromPreview()">ℹ️ 查看属性</button>`}
+                ${canTryText ? `<button class="btn" onclick="tryTextPreviewInLightbox()">📝 以文本方式查看</button>` : ''}
+            </div>
+        </div>`;
+    }
+}
+
+function setPreviewPlaybackRate(rate) {
+    const el = document.getElementById('previewMediaEl');
+    if (el) el.playbackRate = Number(rate) || 1;
+}
+
+function tryTextPreviewInLightbox() {
+    if (!previewState.file) return;
+    if (!previewState.fromArchive) {
+        const p = previewState.file.path;
+        closeMediaPreview();
+        openTextEditor(p);
+        return;
+    }
+    previewState.kind = 'text-inline';
+    renderMediaPreview();
+}
+
+function openShareFromPreview() {
+    if (!previewState.file || previewState.fromArchive) return;
+    const p = previewState.file.path;
+    closeMediaPreview();
+    selected.clear();
+    selected.add(p);
+    syncSelectedFileItems();
+    ctxShare();
+}
+
+function openPropsFromPreview() {
+    if (!previewState.file || previewState.fromArchive) return;
+    const p = previewState.file.path;
+    closeMediaPreview();
+    selected.clear();
+    selected.add(p);
+    syncSelectedFileItems();
+    ctxProps();
+}
+
+/* ---- Interactive Archive Browser ---- */
+async function openArchiveViewer(f) {
+    archiveViewerState = {
+        archiveFile: f,
+        items: [],
+        subDir: '',
+        search: '',
+        totalFiles: 0,
+        totalSize: 0,
+        truncated: false,
+    };
+    const titleEl = document.getElementById('archiveViewerTitle');
+    const sumEl = document.getElementById('archiveViewerSummary');
+    const listEl = document.getElementById('archiveViewerList');
+    const searchEl = document.getElementById('archiveViewerSearch');
+    if (titleEl) titleEl.textContent = `📦 ${f.name}`;
+    if (sumEl) sumEl.textContent = '正在读取压缩包目录结构...';
+    if (searchEl) {
+        searchEl.value = '';
+        searchEl.oninput = () => {
+            archiveViewerState.search = searchEl.value.trim().toLowerCase();
+            renderArchiveViewer();
+        };
+    }
+    if (listEl) listEl.innerHTML = '<div class="loading-wrap"><div class="spinner"></div></div>';
+    showModal('archiveViewerModal');
+    try {
+        const data = await apiFetch('/api/archive-list?path=' + encodeURIComponent(f.path));
+        archiveViewerState.items = Array.isArray(data.items) ? data.items : [];
+        archiveViewerState.totalFiles = Number(data.totalFiles) || 0;
+        archiveViewerState.totalSize = Number(data.totalSize) || 0;
+        archiveViewerState.truncated = !!data.truncated;
+        renderArchiveViewer();
+    } catch (e) {
+        if (sumEl) sumEl.textContent = '读取失败';
+        if (listEl) listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">📦</div><div class="empty-text">${esc(e.message)}</div></div>`;
+    }
+}
+
+function renderArchiveViewer() {
+    const st = archiveViewerState;
+    const sumEl = document.getElementById('archiveViewerSummary');
+    const bcEl = document.getElementById('archiveViewerBreadcrumb');
+    const listEl = document.getElementById('archiveViewerList');
+    if (!listEl) return;
+
+    if (sumEl) {
+        sumEl.textContent = `共 ${st.totalFiles} 个文件 · 解压约 ${fmtSize(st.totalSize)}${st.truncated ? '（仅展示前 2000 项）' : ''}`;
+    }
+
+    // Build virtual breadcrumb
+    const parts = st.subDir ? st.subDir.split('/').filter(Boolean) : [];
+    let bcHtml = `<button class="crumb${parts.length === 0 ? ' active' : ''}" onclick="setArchiveSubDir('')">📦 ${esc(st.archiveFile?.name || '根目录')}</button>`;
+    let acc = '';
+    parts.forEach((p, idx) => {
+        acc = acc ? `${acc}/${p}` : p;
+        const last = idx === parts.length - 1;
+        bcHtml += `<span class="crumb-sep">›</span><button class="crumb${last ? ' active' : ''}" onclick="setArchiveSubDir('${escAttr(acc)}')">${esc(p)}</button>`;
+    });
+    if (bcEl) bcEl.innerHTML = bcHtml;
+
+    let rows = [];
+    if (st.search) {
+        // Flat search across all archive entries
+        rows = st.items
+            .filter(it => !it.isDir && (it.name.toLowerCase().includes(st.search) || it.path.toLowerCase().includes(st.search)))
+            .map(it => ({ ...it, displayName: it.path }));
+    } else {
+        // Compute direct children of st.subDir (synthesizing implicit intermediate directories)
+        const prefix = st.subDir ? st.subDir + '/' : '';
+        const dirMap = new Map();
+        const fileRows = [];
+        for (const it of st.items) {
+            if (prefix && !it.path.startsWith(prefix)) continue;
+            const rem = prefix ? it.path.slice(prefix.length) : it.path;
+            if (!rem) continue;
+            const slash = rem.indexOf('/');
+            if (slash >= 0) {
+                const folderName = rem.slice(0, slash);
+                const folderPath = prefix + folderName;
+                if (!dirMap.has(folderPath)) {
+                    dirMap.set(folderPath, { name: folderName, displayName: folderName, path: folderPath, isDir: true, size: 0 });
+                }
+            } else if (it.isDir) {
+                if (!dirMap.has(it.path)) {
+                    dirMap.set(it.path, { ...it, displayName: it.name });
+                }
+            } else {
+                fileRows.push({ ...it, displayName: it.name });
+            }
+        }
+        const dirs = [...dirMap.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+        fileRows.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+        rows = [...dirs, ...fileRows];
+    }
+
+    const html = [];
+    if (!st.search && st.subDir) {
+        const up = st.subDir.includes('/') ? st.subDir.slice(0, st.subDir.lastIndexOf('/')) : '';
+        html.push(`<div class="archive-row" onclick="setArchiveSubDir('${escAttr(up)}')">
+            <div class="archive-row-name"><span>⬆️</span><span>返回上一级</span></div>
+            <span class="archive-row-size"></span><span class="archive-row-acts"></span>
+        </div>`);
+    }
+    if (!rows.length) {
+        html.push(`<div class="empty-state" style="padding:36px 12px;"><div class="empty-icon">📂</div><div class="empty-text">${st.search ? '压缩包内未找到匹配项' : '该目录为空'}</div></div>`);
+    } else {
+        rows.forEach((it, idx) => {
+            const icon = it.isDir ? '📁' : fileIcon(it);
+            const acts = it.isDir
+                ? `<button class="btn" onclick="event.stopPropagation();setArchiveSubDir('${escAttr(it.path)}')">打开</button>`
+                : `<button class="btn" onclick="event.stopPropagation();previewArchiveEntry(${idx})">👁️ 预览</button>
+                   <button class="btn" onclick="event.stopPropagation();downloadArchiveEntry('${escAttr(it.path)}','${escAttr(it.name)}')">📥</button>`;
+            html.push(`<div class="archive-row" data-arc-idx="${idx}" ondblclick="openArchiveRow(${idx})" onclick="${it.isDir ? `setArchiveSubDir('${escAttr(it.path)}')` : ''}">
+                <div class="archive-row-name" title="${escAttr(it.path)}"><span>${icon}</span><span style="overflow:hidden;text-overflow:ellipsis;">${esc(it.displayName)}</span></div>
+                <span class="archive-row-size">${it.isDir ? '文件夹' : fmtSize(it.size || 0)}</span>
+                <div class="archive-row-acts">${acts}</div>
+            </div>`);
+        });
+    }
+    st._renderedRows = rows;
+    listEl.innerHTML = html.join('');
+}
+
+function setArchiveSubDir(sub) {
+    archiveViewerState.subDir = sub || '';
+    renderArchiveViewer();
+}
+
+function openArchiveRow(idx) {
+    const it = (archiveViewerState._renderedRows || [])[idx];
+    if (!it) return;
+    if (it.isDir) return setArchiveSubDir(it.path);
+    previewArchiveEntry(idx);
+}
+
+function previewArchiveEntry(idx) {
+    const it = (archiveViewerState._renderedRows || [])[idx];
+    const arc = archiveViewerState.archiveFile;
+    if (!it || !arc || it.isDir) return;
+    let kind = 'unsupported';
+    if (isImageFile(it)) kind = 'image';
+    else if (isVideoFile(it)) kind = 'video';
+    else if (isAudioFile(it)) kind = 'audio';
+    else if (isPdfFile(it)) kind = 'pdf';
+    else if (isTextFile(it)) kind = 'text-inline';
+    openMediaPreview(it, kind, { fromArchive: { archivePath: arc.path, entryPath: it.path } });
+}
+
+function downloadArchiveEntry(entryPath, name) {
+    const arc = archiveViewerState.archiveFile;
+    if (!arc) return;
+    traditionalDownloadUrl(archiveEntryUrl(arc.path, entryPath, false), name);
+}
+
+function extractFromArchiveViewer() {
+    const arc = archiveViewerState.archiveFile;
+    if (!arc) return;
+    hideModal('archiveViewerModal');
+    selected.clear();
+    selected.add(arc.path);
+    syncSelectedFileItems();
+    openExtractModal();
+}
+
+function downloadArchiveFromViewer() {
+    const arc = archiveViewerState.archiveFile;
+    if (!arc) return;
+    downloadFile(arc.path);
+}
+
+/* ---- Category Filter, Sort, Enhanced Render & Batch Action Bar ---- */
+function setCategoryFilter(cat) {
+    currentCategory = cat || 'all';
+    document.querySelectorAll('#catPills .cat-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.cat === currentCategory);
+    });
+    renderFiles();
+}
+
+function onSortSelectChange(val) {
+    const [field, order] = String(val || 'name:asc').split(':');
+    sortBy = ['name','size','modified'].includes(field) ? field : 'name';
+    sortOrder = order === 'desc' ? 'desc' : 'asc';
+    renderSortArrows();
+    renderFiles();
+}
+
+const _origToggleSort = toggleSort;
+toggleSort = function(field) {
+    _origToggleSort(field);
+    const sel = document.getElementById('sortSelect');
+    if (sel) sel.value = `${sortBy}:${sortOrder}`;
+};
+
+function getVisibleFiles() {
+    let arr = [...files];
+    if (currentCategory && currentCategory !== 'all') {
+        arr = arr.filter(f => {
+            const c = fileCategory(f);
+            if (currentCategory === 'doc') return c === 'code' || c === 'pdf';
+            return c === currentCategory;
+        });
+    }
+    if (searchQ) {
+        const q = searchQ.toLowerCase();
+        arr = arr.filter(f => f.name.toLowerCase().includes(q));
+    }
+    arr.sort((a, b) => {
+        const ap = curPath === '/' && a.isDir && pinnedFolders.includes(a.path);
+        const bp = curPath === '/' && b.isDir && pinnedFolders.includes(b.path);
+        if (ap !== bp) return ap ? -1 : 1;
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+        let c = 0;
+        if (sortBy === 'name') c = a.name.localeCompare(b.name, 'zh');
+        else if (sortBy === 'size') c = (a.size || 0) - (b.size || 0);
+        else if (sortBy === 'modified') c = (a.modified || 0) - (b.modified || 0);
+        return sortOrder === 'asc' ? c : -c;
+    });
+    return arr;
+}
+
+function onCheckboxClick(e, idx) {
+    e.preventDefault();
+    e.stopPropagation();
+    const f = getVisibleFiles()[idx];
+    if (!f) return;
+    if (selected.has(f.path)) selected.delete(f.path);
+    else selected.add(f.path);
+    syncSelectedFileItems();
+}
+
+function toggleSelectAllVisible() {
+    const vis = getVisibleFiles();
+    if (!vis.length) return;
+    const allSelected = vis.every(f => selected.has(f.path));
+    if (allSelected) {
+        selected.clear();
+    } else {
+        vis.forEach(f => selected.add(f.path));
+    }
+    syncSelectedFileItems();
+}
+
+function clearSelection() {
+    selected.clear();
+    syncSelectedFileItems();
+}
+
+function openRowMoreCtx(e, idx) {
+    e.preventDefault();
+    e.stopPropagation();
+    const f = getVisibleFiles()[idx];
+    if (!f) return;
+    if (!selected.has(f.path)) {
+        selected.clear();
+        selected.add(f.path);
+        syncSelectedFileItems();
+    }
+    const r = e.currentTarget.getBoundingClientRect();
+    showCtx(r.right, r.bottom + 4);
+}
+
+function rowQuickShelf(e, idx) {
+    e.preventDefault();
+    e.stopPropagation();
+    const f = getVisibleFiles()[idx];
+    if (!f) return;
+    if (!selected.has(f.path)) {
+        selected.clear();
+        selected.add(f.path);
+        syncSelectedFileItems();
+    }
+    ctxToShelf();
+}
+
+function updateSelectionUI() {
+    const vis = getVisibleFiles();
+    const count = selected.size;
+    const fileListEl = document.getElementById('fileList');
+    if (fileListEl) fileListEl.classList.toggle('has-selection', count > 0);
+
+    const headerChk = document.getElementById('headerCheckAll');
+    if (headerChk) {
+        const allSel = vis.length > 0 && vis.every(f => selected.has(f.path));
+        headerChk.classList.toggle('checked', allSel);
+        headerChk.textContent = allSel ? '✓' : '';
+    }
+
+    const subbar = document.getElementById('browserSubbar');
+    const batchBar = document.getElementById('batchActionBar');
+    if (subbar && batchBar) {
+        batchBar.classList.toggle('show', count > 0);
+        subbar.style.display = count > 0 ? 'none' : '';
+    }
+    if (count > 0) {
+        const selItems = [...selected].map(p => files.find(x => x.path === p)).filter(Boolean);
+        const totalSize = selItems.reduce((acc, x) => acc + (x.isDir ? 0 : (Number(x.size) || 0)), 0);
+        const hasFile = selItems.some(x => !x.isDir);
+        const lbl = document.getElementById('batchSelLabel');
+        if (lbl) lbl.textContent = `已选 ${count} 项${totalSize > 0 ? ` (${fmtSize(totalSize)})` : ''}`;
+        const dlBtn = document.getElementById('batchDownloadBtn');
+        if (dlBtn) dlBtn.style.display = hasFile ? '' : 'none';
+        const shBtn = document.getElementById('batchShelfBtn');
+        if (shBtn) shBtn.style.display = (window.parent && window.parent !== window) ? '' : 'none';
+    }
+}
+
+syncSelectedFileItems = function() {
+    document.querySelectorAll('#fileList .file-item').forEach(item => {
+        const on = selected.has(item.dataset.path);
+        item.classList.toggle('selected', on);
+        const chk = item.querySelector('.file-check');
+        if (chk) chk.textContent = on ? '✓' : '';
+    });
+    updateSelectionUI();
+};
+
+function renderFiles() {
+    const el = document.getElementById('fileList');
+    const items = getVisibleFiles();
+    const inEmbed = !!(window.parent && window.parent !== window);
+
+    const lh = document.getElementById('listHeader');
+    if (lh) lh.style.display = viewMode === 'list' ? '' : 'none';
+
+    const upBtn = document.getElementById('btnGoUp');
+    if (upBtn) upBtn.disabled = curPath === '/';
+
+    // Update footer stats
+    const totalDirs = files.filter(x => x.isDir).length;
+    const totalFiles = files.length - totalDirs;
+    const totalBytes = files.reduce((s, x) => s + (x.isDir ? 0 : (Number(x.size) || 0)), 0);
+    const footerStats = document.getElementById('footerStats');
+    if (footerStats) {
+        const filterNote = (currentCategory !== 'all' || searchQ) ? ` · 筛选显示 ${items.length} 项` : '';
+        footerStats.textContent = `${totalDirs} 个文件夹，${totalFiles} 个文件 · 共 ${fmtSize(totalBytes)}${filterNote}`;
+    }
+
+    if (items.length === 0) {
+        el.className = 'file-list';
+        el.innerHTML = `<div class="empty-state">
+            <div class="empty-icon">${searchQ || currentCategory !== 'all' ? '🔍' : '📂'}</div>
+            <div class="empty-text">${searchQ || currentCategory !== 'all' ? '当前筛选条件下没有匹配文件' : '此文件夹为空，可拖拽文件上传或右键上传/新建'}</div>
+            ${!searchQ && currentCategory === 'all' ? `<button class="btn btn-primary" style="margin-top:6px;" onclick="openUploadModal('files')">📤 上传文件 / 文件夹 / 链接</button>` : ''}
+        </div>`;
+        updateSelectionUI();
+        return;
+    }
+
+    el.className = 'file-list' + (viewMode === 'grid' ? ' grid-view' : '') + (selected.size > 0 ? ' has-selection' : '');
+
+    let html = '';
+    items.forEach((f, i) => {
+        const isSel = selected.has(f.path);
+        const sel = isSel ? ' selected' : '';
+        const cut = clipboard && clipboard.action === 'cut' && clipboard.paths.includes(f.path) ? ' cut' : '';
+        const pinned = curPath === '/' && f.isDir && pinnedFolders.includes(f.path) ? ' pinned' : '';
+        const cat = fileCategory(f);
+        const icon = fileIcon(f);
+        const size = f.isDir ? '文件夹' : fmtSize(f.size);
+        const escapedPath = escAttr(f.path);
+        const pinBadge = pinned ? '<span class="pin-badge" title="已置顶">📌</span>' : '';
+
+        let iconInner = icon;
+        if (viewMode === 'grid' && isImageFile(f) && (f.size || 0) <= 20 * 1024 * 1024) {
+            iconInner = `<img class="file-thumb-img" loading="lazy" src="${escAttr(previewUrlForPath(f.path))}" alt="" onerror="this.replaceWith(document.createTextNode('${icon}'))">`;
+        }
+
+        const quickActions = `
+            <div class="file-row-actions">
+                <button type="button" class="row-act-btn" onclick="event.stopPropagation();openFileItem(getVisibleFiles()[${i}])" title="${f.isDir ? '打开' : '在线打开/预览'}">${f.isDir ? '📂' : '👁️'}</button>
+                ${!f.isDir ? `<button type="button" class="row-act-btn" onclick="event.stopPropagation();downloadFile('${escapedPath}')" title="下载到本地">📥</button>` : ''}
+                ${inEmbed ? `<button type="button" class="row-act-btn" onclick="rowQuickShelf(event,${i})" title="放入中转篮">🧺</button>` : ''}
+                <button type="button" class="row-act-btn" data-row-more="1" onclick="openRowMoreCtx(event,${i})" title="更多操作">⋯</button>
+            </div>`;
+
+        html += `<div class="file-item${sel}${cut}${pinned}" data-path="${escapedPath}" data-idx="${i}"
+            onclick="onFileClick(event,${i})" ondblclick="onFileDbl(${i})"
+            oncontextmenu="onFileCtx(event,${i})"
+            style="animation-delay:${Math.min(i * 10, 180)}ms">
+            <span class="file-check-wrap" onclick="onCheckboxClick(event,${i})"><span class="file-check">${isSel ? '✓' : ''}</span></span>
+            <div class="file-item-name">
+                <span class="file-icon-badge cat-${cat}">${iconInner}</span>
+                <span class="file-name" title="${escAttr(f.name)}">${esc(f.name)}</span>
+                ${pinBadge}
+            </div>
+            <span class="file-size">${size}</span>
+            <span class="file-date">${f.modifiedStr || ''}</span>
+            ${quickActions}
+        </div>`;
+    });
+    el.innerHTML = html;
+    updateSelectionUI();
+    notifyParentDriveState();
+}
+
+/* ---- Compact, Context-Aware, Never-Clipped Context Menu ---- */
+function setCtxShow(id, visible) {
+    const el = document.getElementById(id);
+    if (el) el.style.display = visible ? '' : 'none';
+}
+
+function showCtx(x, y) {
+    const menu = document.getElementById('ctxMenu');
+    if (!menu) return;
+    const n = selected.size;
+    const hasSel = n > 0;
+    const single = n === 1;
+    const f = single ? files.find(fi => fi.path === [...selected][0]) : null;
+    const isDir = !!(single && f && f.isDir);
+    const isFile = !!(single && f && !f.isDir);
+    const inEmbed = !!(window.parent && window.parent !== window);
+    const hasClip = !!(clipboard && clipboard.paths && clipboard.paths.length > 0);
+    const anyFileSelected = [...selected].some(p => {
+        const it = files.find(fi => fi.path === p);
+        return it && !it.isDir;
+    });
+
+    // Header badge for multi-select
+    const hdr = document.getElementById('ctxSelHeader');
+    if (hdr) {
+        hdr.style.display = n > 1 ? 'block' : 'none';
+        hdr.textContent = `已选 ${n} 个项目`;
+    }
+
+    // Top quick-action strip (Copy / Cut / Paste / Rename / Delete)
+    const strip = document.getElementById('ctxQuickStrip');
+    if (strip) strip.style.display = (hasSel || hasClip) ? 'flex' : 'none';
+    setDisabled('ctxCopy', !hasSel);
+    setDisabled('ctxCut', !hasSel);
+    setDisabled('ctxPaste', false);
+    setDisabled('ctxRename', !single);
+    setDisabled('ctxDelete', !hasSel);
+
+    // Context-aware items (hide irrelevant items so menu stays short & crisp!)
+    const openBtn = document.getElementById('ctxOpen');
+    setCtxShow('ctxOpen', single);
+    if (openBtn && single) {
+        openBtn.innerHTML = isDir
+            ? '<span class="ctx-icon">📂</span>打开文件夹'
+            : '<span class="ctx-icon">👁️</span>在线打开 / 预览';
+    }
+    setCtxShow('ctxDownload', anyFileSelected);
+    const dlBtn = document.getElementById('ctxDownload');
+    if (dlBtn && anyFileSelected) {
+        dlBtn.innerHTML = n > 1
+            ? `<span class="ctx-icon">📥</span>批量下载 (${[...selected].filter(p => { const it = files.find(fi => fi.path === p); return it && !it.isDir; }).length})`
+            : '<span class="ctx-icon">📥</span>下载到本地';
+    }
+    setCtxShow('ctxEdit', isFile && isTextFile(f));
+    setCtxShow('ctxExtract', isFile && isExtractableArchive(f));
+
+    // Right-click Upload (available on blank area AND on a single folder!)
+    const showUpload = !hasSel || isDir;
+    setCtxShow('ctxUpload', showUpload);
+    const upBtn = document.getElementById('ctxUpload');
+    if (upBtn && showUpload) {
+        upBtn.innerHTML = isDir
+            ? `<span class="ctx-icon">📤</span>上传到此文件夹 / 链接`
+            : '<span class="ctx-icon">📤</span>上传文件 / 文件夹 / 链接';
+    }
+    setCtxShow('ctxCreate', !hasSel);
+
+    // Pin (root single dir only)
+    const canPin = isDir && curPath === '/';
+    setCtxShow('ctxPin', canPin);
+    if (canPin) {
+        const isPinned = pinnedFolders.includes(f.path);
+        document.getElementById('ctxPin').innerHTML = `<span class="ctx-icon">${isPinned ? '📍' : '📌'}</span>${isPinned ? '取消置顶' : '置顶到顶部'}`;
+    }
+
+    setCtxShow('ctxShare', isFile);
+    setCtxShow('ctxToShelf', inEmbed && hasSel);
+    setCtxShow('ctxCompress', hasSel);
+    setCtxShow('ctxSelectAll', !hasSel && files.length > 0);
+    setCtxShow('ctxRefresh', !hasSel);
+    setCtxShow('ctxProps', single);
+
+    // Cleanly hide redundant dividers when no visible items exist above/below
+    const children = [...menu.children].filter(el => el.style.display !== 'none' && !el.classList.contains('ctx-sel-header') && !el.classList.contains('ctx-quick-strip'));
+    children.forEach((el, idx) => {
+        if (!el.classList.contains('ctx-divider')) return;
+        const prev = children[idx - 1];
+        const next = children[idx + 1];
+        if (!prev || !next || prev.classList.contains('ctx-divider')) {
+            el.style.display = 'none';
+        }
+    });
+
+    const isMobile = window.innerWidth <= 768;
+    if (isMobile) {
+        document.getElementById('ctxBackdrop').classList.add('show');
+        menu.style.left = ''; menu.style.right = '';
+        menu.style.bottom = ''; menu.style.top = '';
+        menu.style.visibility = '';
+        menu.classList.add('show');
+        return;
+    }
+
+    // Measure REAL menu box while hidden so clamping is 100% exact at any zoom level!
+    menu.style.visibility = 'hidden';
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    menu.classList.add('show');
+    const rect = menu.getBoundingClientRect();
+    const pad = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let left = x;
+    let top = y;
+    if (left + rect.width > vw - pad) left = Math.max(pad, vw - rect.width - pad);
+    if (top + rect.height > vh - pad) {
+        // Prefer flipping upward from cursor; otherwise clamp strictly inside viewport
+        const flipped = y - rect.height;
+        top = flipped >= pad ? flipped : Math.max(pad, vh - rect.height - pad);
+    }
+    if (left < pad) left = pad;
+    if (top < pad) top = pad;
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(top) + 'px';
+    menu.style.visibility = 'visible';
+}
+
+function ctxUpload() {
+    let dest = curPath || '/';
+    if (selected.size === 1) {
+        const p = [...selected][0];
+        const f = files.find(fi => fi.path === p);
+        if (f && f.isDir) dest = f.path;
+    }
+    hideCtx();
+    openUploadModal('files', dest);
+}
+
+/* ---- Merged Upload File / Folder / Download Link Modal ---- */
+function syncUploadTargetDisplay(dir) {
+    uploadTargetDir = dir || curPath || '/';
+    const el = document.getElementById('uploadTargetPath');
+    if (el) el.textContent = uploadTargetDir;
+    const hid = document.getElementById('uploadTargetHiddenInput');
+    if (hid) hid.value = uploadTargetDir;
+}
+
+function setUploadModalTab(tab) {
+    uploadModalMode = tab === 'url' ? 'url' : 'files';
+    document.querySelectorAll('.upload-mode-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.upTab === uploadModalMode);
+    });
+    const pFiles = document.getElementById('uploadPaneFiles');
+    const pUrl = document.getElementById('uploadPaneUrl');
+    if (pFiles) pFiles.classList.toggle('active', uploadModalMode === 'files');
+    if (pUrl) pUrl.classList.toggle('active', uploadModalMode === 'url');
+    if (uploadModalMode === 'url') {
+        setTimeout(() => document.getElementById('modalRemoteUrls')?.focus(), 50);
+    }
+}
+
+function openUploadModal(tab = 'files', destOverride = '') {
+    syncUploadTargetDisplay(destOverride || curPath || '/');
+    const list = document.getElementById('uploadList');
+    if (list) list.innerHTML = '<div class="upload-empty">还没有选择文件</div>';
+    updateUploadBatchCount(0);
+    const ta = document.getElementById('modalRemoteUrls');
+    if (ta) ta.value = '';
+    setUploadModalTab(tab === 'url' ? 'url' : 'files');
+    showModal('uploadModal');
+}
+
+const _origSelectDirPicker = selectDirectoryPickerPath;
+selectDirectoryPickerPath = function() {
+    _origSelectDirPicker();
+    if (directoryPickerTarget === 'uploadTargetHiddenInput') {
+        syncUploadTargetDisplay(directoryPickerPath || '/');
+    }
+};
+
+// Patch addUploadTask to honor uploadTargetDir when modal changed target directory
+const _origAddUploadTask = addUploadTask;
+addUploadTask = function(file, uid, relativePathOverride = '', uploadBatchId = '') {
+    const prevCur = curPath;
+    if (document.getElementById('uploadModal')?.classList.contains('show') && uploadTargetDir) {
+        curPath = uploadTargetDir;
+    }
+    try {
+        return _origAddUploadTask(file, uid, relativePathOverride, uploadBatchId);
+    } finally {
+        curPath = prevCur;
+    }
+};
+
+async function startModalRemoteDownloads() {
+    const ta = document.getElementById('modalRemoteUrls');
+    const lines = String(ta?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (!lines.length) return toast('请输入至少一条 http/https 下载链接', 'warning');
+    const useTarget = !!document.getElementById('modalRemoteUseTargetDir')?.checked;
+    const dest = useTarget ? (uploadTargetDir || curPath || '/') : '';
+    const btn = document.getElementById('btnStartModalRemote');
+    if (btn) { btn.disabled = true; btn.textContent = '提交中...'; }
+    let okCount = 0;
+    let lastErr = '';
+    for (const url of lines) {
+        try {
+            const payload = dest ? { url, dest } : { url };
+            const data = await apiFetch('/api/remote-download', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            mergeRemoteTask(data.task);
+            selectedDownloadId = data.task.id;
+            okCount++;
+        } catch (e) {
+            lastErr = e.message;
+        }
+    }
+    if (btn) { btn.disabled = false; btn.textContent = '🚀 开始离线下载'; }
+    if (okCount > 0) {
+        if (ta) ta.value = '';
+        hideModal('uploadModal');
+        currentTransferTab = 'upload';
+        setTransferTab('upload');
+        startRemotePolling();
+        toast(`已添加 ${okCount} 个离线下载任务${dest ? `（保存到 ${dest}）` : ''}`, 'success');
+    }
+    if (lastErr) toast(lastErr, 'error');
+}
+
+/* ---- Merged Transfer Tab (Upload + Remote Download unified) ---- */
+currentTransferTab = 'upload';
+
+function transferTabText(tab = currentTransferTab) {
+    const map = { upload: '上传 / 远程下载', remote: '上传 / 远程下载', download: '本地下载', cross: '跨盘传输' };
+    return map[tab] || '传输';
+}
+
+function transferTabIcon(tab = currentTransferTab) {
+    const map = { upload: '📤', remote: '📤', download: '📥', cross: '⇄' };
+    return map[tab] || '⇅';
+}
+
+function visibleTransferTasks() {
+    return downloadTasks.filter(t => {
+        const k = taskKind(t);
+        const matchTab = currentTransferTab === 'upload'
+            ? (k === 'upload' || k === 'remote')
+            : (k === currentTransferTab);
+        return matchTab && taskMatchesFilter(t);
+    });
+}
+
+function setTransferTab(tab) {
+    if (tab === 'remote') tab = 'upload';
+    if (tab === 'cross') {
+        openCrossDriveCenterFromEmbed();
+        return;
+    }
+    currentTransferTab = tab === 'download' ? 'download' : 'upload';
+    [
+        ['transferTabUpload', 'upload'],
+        ['transferTabDownload', 'download'],
+    ].forEach(([id, value]) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const active = currentTransferTab === value;
+        el.classList.toggle('active', active);
+        el.classList.toggle('btn-primary', active);
+    });
+    const uploadBox = document.getElementById('uploadActionBox');
+    const downloadBox = document.getElementById('downloadActionBox');
+    if (uploadBox) uploadBox.style.display = currentTransferTab === 'upload' ? 'block' : 'none';
+    if (downloadBox) downloadBox.style.display = currentTransferTab === 'download' ? 'block' : 'none';
+    const title = document.querySelector('.download-list-title');
+    if (title) title.textContent = `${transferTabText()}任务`;
+    if (!visibleTransferTasks().some(t => t.id === selectedDownloadId)) {
+        selectedDownloadId = visibleTransferTasks()[0]?.id || '';
+    }
+    renderDownloadQueue();
+    renderDownloadDetails(selectedDownloadTask());
+}
+
+function openCrossDriveCenterFromEmbed() {
+    if (window.parent && window.parent !== window) {
+        try {
+            window.parent.postMessage({ type: 'omnipulse-open-transfer-center' }, window.location.origin);
+            return;
+        } catch {}
+    }
+    toast('跨盘传输中心仅在 OmniPulse 多机网盘控制台可用', 'info');
+}
+
+async function startRemoteDownload() {
+    const input = document.getElementById('remoteDownloadUrl');
+    const url = (input?.value || '').trim();
+    if (!url) return toast('请输入远程下载链接', 'warning');
+    try {
+        const payload = curPath && curPath !== '/' ? { url, dest: curPath } : { url };
+        const data = await apiFetch('/api/remote-download', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (input) input.value = '';
+        mergeRemoteTask(data.task);
+        currentTransferTab = 'upload';
+        selectedDownloadId = data.task.id;
+        setTransferTab('upload');
+        renderDownloadQueue();
+        renderDownloadDetails(selectedDownloadTask());
+        startRemotePolling();
+        toast(`远程下载已开始（保存至 ${data.task.path || '/download'}）`, 'success');
+    } catch (e) {
+        toast(e.message, 'error');
+    }
+}
+
+async function clearFinishedDownloads() {
+    const items = downloadTasks.filter(t => {
+        const k = taskKind(t);
+        const inTab = currentTransferTab === 'upload' ? (k === 'upload' || k === 'remote') : (k === currentTransferTab);
+        return inTab && !t.trashed && ['done', 'canceled'].includes(t.status);
+    });
+    await mutateTaskRecords(items, 'trash');
+}
+
+function renderTrashList() {
+    trashedTasks = downloadTasks.filter(t => {
+        const k = taskKind(t);
+        const inTab = currentTransferTab === 'upload' ? (k === 'upload' || k === 'remote') : (k === currentTransferTab);
+        return inTab && t.trashed;
+    });
+    trashedTasks.sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+    const list = document.getElementById('downloadQueueList');
+    const count = document.getElementById('downloadQueueCount');
+    if (!list || !count) return;
+    count.textContent = `${trashedTasks.length} 个记录`;
+    updateTransferBadge();
+    if (!trashedTasks.length) {
+        list.innerHTML = `<div class="empty-state"><div class="empty-icon">♻️</div><div class="empty-text">回收站为空</div></div>`;
+        renderDownloadTotals();
+        return;
+    }
+    list.innerHTML = trashedTasks.map(task => {
+        const kind = task.kind === 'upload' ? '上传' : (task.kind === 'remote' ? '远程下载' : '下载');
+        const pct = task.size ? Math.min(100, (task.loaded || 0) / task.size * 100) : 0;
+        return `<div class="download-task" data-trash-id="${escAttr(task.id)}">
+            <div class="download-task-top">
+                <span class="download-task-drag">♻️</span>
+                <div class="download-task-name" title="${escAttr(task.path || task.url || '')}">${esc(task.name || '未命名任务')}</div>
+                <div class="download-task-actions">
+                    ${(task.kind === 'remote' && task.url) ? `<button class="btn" data-trash-copy-url="${escAttr(task.url)}" title="复制下载链接">🔗</button>` : ''}
+                    <button class="btn" data-trash-restore="${escAttr(task.id)}" title="恢复">↩</button>
+                    <button class="btn btn-danger" data-trash-purge="${escAttr(task.id)}" title="彻底删除">🗑</button>
+                </div>
+            </div>
+            <div class="download-task-meta">
+                <span class="download-task-kind">${kind}</span>
+                <span>${task.size ? pct.toFixed(1) + '%' : '--'}</span>
+            </div>
+            <div class="download-task-meta">
+                <span>${fmtSize(task.loaded || 0)} / ${task.size ? fmtSize(task.size) : '未知'}</span>
+            </div>
+        </div>`;
+    }).join('');
+    list.querySelectorAll('[data-trash-restore]').forEach(btn => btn.onclick = () => restoreTrashedTask(btn.getAttribute('data-trash-restore')));
+    list.querySelectorAll('[data-trash-purge]').forEach(btn => btn.onclick = () => purgeTrashedTask(btn.getAttribute('data-trash-purge')));
+    list.querySelectorAll('[data-trash-copy-url]').forEach(btn => btn.onclick = async () => {
+        const url = btn.getAttribute('data-trash-copy-url');
+        if (url) await copyText(url);
+    });
+    renderDownloadTotals();
+}
+
+/* ---- Parent OmniPulse Floating Dock State Sync ---- */
+function notifyParentDriveState() {
+    if (!window.parent || window.parent === window) return;
+    try {
+        const activeLocal = downloadTasks.filter(t => !t.trashed && (t.status === 'downloading' || t.status === 'queued'));
+        const localBps = activeLocal.reduce((sum, t) => sum + (t.status === 'downloading' ? (Number(t.lastBps) || 0) : 0), 0);
+        window.parent.postMessage({
+            type: 'omnipulse-drive-state',
+            mountId: window.__OP_DRIVE_MOUNT_ID || '',
+            mountName: window.__OP_DRIVE_MOUNT_NAME || '',
+            curPath: curPath || '/',
+            selectedCount: selected.size,
+            activeLocalCount: activeLocal.length,
+            localBps,
+        }, window.location.origin);
+    } catch {}
+}
+
+const _origUpdateTransferBadge = updateTransferBadge;
+updateTransferBadge = function() {
+    _origUpdateTransferBadge();
+    notifyParentDriveState();
+};
+
+// Expose rich commands to embed-drive-bridge.js
+Object.assign(window.__OP_FM, {
+    loadFiles: (p) => loadFiles(p || '/'),
+    openUploadModal: (tab) => openUploadModal(tab || 'files'),
+    openCreateModal: () => openCreateModal(),
+    openDownloadPage: (tab) => { openDownloadPage(); if (tab) setTransferTab(tab); },
+    openLinksPage: () => openLinksPage(),
+    openFileTrashPage: () => openFileTrashPage(),
+    showBrowserPage: () => showBrowserPage(),
+    getLocalTransfers: () => downloadTasks.filter(t => !t.trashed).map(t => ({
+        id: t.id, kind: t.kind || 'download', name: t.name, status: t.status,
+        loaded: t.loaded || 0, size: t.size || 0, lastBps: t.lastBps || 0,
+    })),
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+    const pv = document.getElementById('previewOverlay');
+    if (pv) {
+        pv.addEventListener('click', (e) => {
+            if (e.target === pv || e.target.id === 'previewStage') closeMediaPreview();
+        });
+    }
+    const sel = document.getElementById('sortSelect');
+    if (sel) sel.value = `${sortBy}:${sortOrder}`;
+    // Hide cross-drive tab if running standalone outside OmniPulse
+    const crossTab = document.getElementById('transferTabCross');
+    if (crossTab && !(window.parent && window.parent !== window)) {
+        crossTab.style.display = 'none';
+    }
 });
 </script>
 </body>

@@ -57,6 +57,7 @@
     }
     return u;
   }
+  window.__OP_REWRITE_URL = rewriteUrl;
 
   const PRELOAD = (window.__OP_PRELOAD && typeof window.__OP_PRELOAD === 'object') ? window.__OP_PRELOAD : null;
 
@@ -241,6 +242,26 @@
           window.__OP_FM.reload();
         }
       } catch {}
+    } else if (e.data.type === 'omnipulse-drive-navigate') {
+      try {
+        if (window.__OP_FM && typeof window.__OP_FM.loadFiles === 'function') {
+          if (typeof window.__OP_FM.showBrowserPage === 'function') window.__OP_FM.showBrowserPage();
+          window.__OP_FM.loadFiles(e.data.path || '/');
+        }
+      } catch {}
+    } else if (e.data.type === 'omnipulse-drive-action') {
+      try {
+        const fm = window.__OP_FM;
+        if (!fm) return;
+        const act = e.data.action || '';
+        if (act === 'upload' && fm.openUploadModal) fm.openUploadModal('files');
+        else if (act === 'upload-url' && fm.openUploadModal) fm.openUploadModal('url');
+        else if (act === 'create' && fm.openCreateModal) fm.openCreateModal();
+        else if (act === 'transfers' && fm.openDownloadPage) fm.openDownloadPage(e.data.tab || 'upload');
+        else if (act === 'links' && fm.openLinksPage) fm.openLinksPage();
+        else if (act === 'trash' && fm.openFileTrashPage) fm.openFileTrashPage();
+        else if (act === 'reload' && fm.reload) fm.reload();
+      } catch {}
     } else if (e.data.type === 'omnipulse-shelf-drop-hover') {
       handleShelfDropHover(e.data);
     } else if (e.data.type === 'omnipulse-shelf-hover-suppress') {
@@ -418,7 +439,7 @@
 
   document.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || !MOUNT_ID) return;
-    if (e.target.closest('button, input, textarea, select, a, .ctx-menu, .modal')) return;
+    if (e.target.closest('button, input, textarea, select, a, .ctx-menu, .modal, .file-check-wrap, .preview-overlay')) return;
     const itemEl = e.target.closest('#fileList .file-item');
     if (!itemEl || !itemEl.dataset.path) return;
 
@@ -506,7 +527,7 @@
   // - Hold >= 280ms then move finger (>10px), OR deliberate horizontal swipe (>22px) -> drag into floating shelf
   document.addEventListener('touchstart', (e) => {
     if (!MOUNT_ID || e.touches.length !== 1) return;
-    if (e.target.closest('button, input, textarea, select, a, .ctx-menu, .modal')) return;
+    if (e.target.closest('button, input, textarea, select, a, .ctx-menu, .modal, .file-check-wrap, .preview-overlay')) return;
     const itemEl = e.target.closest('#fileList .file-item');
     if (!itemEl || !itemEl.dataset.path) return;
 

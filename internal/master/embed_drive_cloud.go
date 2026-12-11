@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -413,6 +412,10 @@ func (s *Server) handleEmbedCloudDrive(w http.ResponseWriter, r *http.Request, r
 		s.handleCloudFMArchive(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/extract":
 		s.handleCloudFMExtract(w, r, mount, prov)
+	case r.Method == http.MethodGet && lp == "/api/archive-list":
+		s.handleCloudFMArchiveList(w, r, prov)
+	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && lp == "/api/archive-entry":
+		s.handleCloudFMArchiveEntry(w, r, prov)
 	case r.Method == http.MethodPost && lp == "/api/mkdir":
 		s.handleCloudFMMkdir(w, r, prov)
 	case r.Method == http.MethodPost && lp == "/api/create-text":
@@ -554,11 +557,7 @@ func (s *Server) handleCloudFMDownload(w http.ResponseWriter, r *http.Request, p
 	ct := res.ContentType
 	base := path.Base(rel)
 	if ct == "" || strings.HasPrefix(strings.ToLower(ct), "application/octet-stream") {
-		if guessed := mime.TypeByExtension(strings.ToLower(path.Ext(base))); guessed != "" {
-			ct = guessed
-		} else if ct == "" {
-			ct = "application/octet-stream"
-		}
+		ct = guessDriveMediaMIME(base, nil)
 	}
 	disp := "attachment"
 	if r.URL.Query().Get("preview") == "1" || r.URL.Query().Get("inline") == "1" {
