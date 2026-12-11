@@ -2038,13 +2038,18 @@ body {
     font-variant-numeric: tabular-nums;
 }
 
-/* Bottom Status Bar */
+/* Bottom Status Bar (pinned to bottom even while loading/refreshing) */
+.loading-wrap {
+    flex: 1;
+    min-height: 200px;
+}
 .browser-footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     padding: 4px 12px;
+    margin-top: auto;
     border-top: 1px solid var(--glass-border);
     background: rgba(255,255,255,0.015);
     font-size: 0.71rem;

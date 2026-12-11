@@ -3116,6 +3116,41 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
   width: 100%;
   display: flex;
   flex-direction: column;
+  background: var(--ui-bg);
+}
+.drive-iframe-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ui-bg);
+}
+.drive-iframe-loader-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ui-muted);
+  opacity: 0;
+  animation: opDriveLoaderFadeIn 0.18s ease 0.16s forwards;
+}
+.drive-iframe-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--ui-border);
+  border-top-color: var(--ui-accent);
+  border-radius: 50%;
+  animation: opSpin 0.7s linear infinite;
+}
+@keyframes opDriveLoaderFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes opSpin {
+  to { transform: rotate(360deg); }
 }
 
 /* Multi-Tab Floating Drive Assistant Dock */

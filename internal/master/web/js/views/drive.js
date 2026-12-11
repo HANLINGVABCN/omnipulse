@@ -8,7 +8,7 @@ import {
   registerDriveDockHooks,
   setDriveShelfVisible,
   updateDriveDockMounts,
-} from '../drive-shelf.js?v=99';
+} from '../drive-shelf.js?v=100';
 
 let driveContainer = null;
 let driveMounts = [];
@@ -1187,22 +1187,15 @@ function mountFullDriveIframe(m, iframeKey, iframeSrc) {
     return;
   }
   mountedIframeKey = iframeKey;
-  // Keep the quick drive switcher rail at the top + seamless skeleton while iframe boots
+  // Keep the quick drive switcher rail at the top + clean delayed spinner (no mismatched fake UI flash!)
   driveContainer.innerHTML = `
     <div class="drive-opened-shell">
       ${renderQuickDriveRailHTML(m)}
       <div class="drive-iframe-host">
-        <div id="driveIframeSkeleton" class="opfm-container" style="position:absolute;inset:0;z-index:2;pointer-events:none">
-          ${renderUnifiedHeaderHTML(m.disk_used || 0, m.disk_total || 0, m.mount_name)}
-          <div class="opfm-toolbar">
-            <div class="opfm-breadcrumb">
-              <span class="opfm-crumb">🏠 根目录</span>
-              <span class="opfm-crumb-sep">›</span>
-              <span class="opfm-crumb active">${esc(m.mount_name)}</span>
-            </div>
-          </div>
-          <div class="opfm-browser">
-            <div class="opfm-empty"><div class="muted">正在载入「${esc(m.mount_name)}」文件列表...</div></div>
+        <div id="driveIframeLoader" class="drive-iframe-loader">
+          <div class="drive-iframe-loader-inner">
+            <span class="drive-iframe-spinner"></span>
+            <span>正在载入「${esc(m.mount_name)}」...</span>
           </div>
         </div>
       </div>
@@ -1210,14 +1203,14 @@ function mountFullDriveIframe(m, iframeKey, iframeSrc) {
   `;
   bindQuickDriveRailEvents();
   const host = driveContainer.querySelector('.drive-iframe-host');
-  const skel = host.querySelector('#driveIframeSkeleton');
+  const loader = host.querySelector('#driveIframeLoader');
   const fr = document.createElement('iframe');
   fr.className = 'embed-frame';
   fr.setAttribute('data-embed-frame', 'drive');
-  fr.style.cssText = 'position:relative;z-index:1;opacity:0;transition:opacity 0.14s ease';
+  fr.style.cssText = 'position:relative;z-index:1;opacity:0;transition:opacity 0.12s ease';
   const reveal = () => {
     fr.style.opacity = '1';
-    if (skel && skel.parentNode) skel.remove();
+    if (loader && loader.parentNode) loader.remove();
     if (pendingNavigatePath && fr.contentWindow) {
       const targetPath = pendingNavigatePath;
       pendingNavigatePath = '';
