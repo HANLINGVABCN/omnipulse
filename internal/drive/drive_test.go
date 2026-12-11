@@ -472,3 +472,40 @@ func TestServeCloudWebDAVRangeLockAndCopy(t *testing.T) {
 		t.Fatalf("expected auto-created WebDAV/auto.txt, got %q err=%v", string(autoData), err)
 	}
 }
+
+func TestDriveFSHidesIncompletePartFilesAndHardDeletesStage(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "drive_stage_root")
+	fs, err := NewFS(root)
+	if err != nil {
+		t.Fatalf("NewFS: %v", err)
+	}
+	if _, err := fs.UploadChunk("visible.txt", 0, []byte("done"), true); err != nil {
+		t.Fatalf("UploadChunk visible: %v", err)
+	}
+	if _, err := fs.UploadChunk(".op-xfr-abc123.part", 0, []byte("partial"), true); err != nil {
+		t.Fatalf("UploadChunk stage: %v", err)
+	}
+	if _, err := fs.UploadChunk("downloading.iso.part", 0, []byte("partial2"), true); err != nil {
+		t.Fatalf("UploadChunk part: %v", err)
+	}
+
+	entries, err := fs.List("")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name != "visible.txt" {
+		t.Fatalf("expected only visible.txt in listing (incomplete .part/.op-xfr-* hidden), got %+v", entries)
+	}
+
+	// HardDelete must purge staging file directly WITHOUT polluting recycle bin
+	if err := fs.HardDelete(".op-xfr-abc123.part"); err != nil {
+		t.Fatalf("HardDelete: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".op-xfr-abc123.part")); !os.IsNotExist(err) {
+		t.Fatalf("expected staged part file to be removed, got err=%v", err)
+	}
+	trash, err := fs.ListTrash()
+	if err != nil || len(trash) != 0 {
+		t.Fatalf("HardDelete must not put staging file into trash, got %+v err=%v", trash, err)
+	}
+}

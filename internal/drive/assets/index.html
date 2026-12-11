@@ -1709,7 +1709,7 @@ body {
     border-color: var(--accent);
 }
 
-/* Sub-bar: Category Filter Pills + Search + View Toggle on ONE crisp row */
+/* Sub-bar: Selection Batch Actions flush next to Search & View Toggle */
 .browser-subbar {
     display: flex;
     align-items: center;
@@ -1718,46 +1718,49 @@ body {
     padding: 5px 12px;
     border-bottom: 1px solid var(--glass-border);
     background: rgba(255,255,255,0.015);
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     min-height: 36px;
     flex-shrink: 0;
 }
-.cat-pills {
+.subbar-left {
     display: flex;
     align-items: center;
-    gap: 3px;
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow-x: auto;
-    flex-wrap: nowrap;
-    scrollbar-width: none;
-}
-.cat-pills::-webkit-scrollbar { display: none; }
-.cat-pill {
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 0.73rem;
-    padding: 3px 8px;
-    border-radius: 999px;
-    cursor: pointer;
-    font-family: var(--font);
-    transition: all 0.14s ease;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    white-space: nowrap;
+    gap: 6px;
     flex-shrink: 0;
 }
-.cat-pill:hover {
-    background: var(--glass-hover);
-    color: var(--text-primary);
+.subbar-selall-btn {
+    padding: 3px 8px;
+    font-size: 0.73rem;
 }
-.cat-pill.active {
-    background: var(--accent-dim);
-    border-color: var(--accent-glow);
-    color: var(--accent);
+.subbar-right-group {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+.subbar-batch-actions {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+.subbar-batch-actions.show {
+    display: inline-flex;
+}
+.subbar-sel-count {
+    font-size: 0.73rem;
     font-weight: 600;
+    color: var(--accent);
+    padding: 0 4px;
+    white-space: nowrap;
+}
+.subbar-batch-actions .btn {
+    padding: 3px 8px;
+    font-size: 0.73rem;
+    height: 27px;
 }
 .subbar-controls {
     display: flex;
@@ -1774,38 +1777,6 @@ body {
 .browser-subbar .search-input:focus { width: 190px; }
 .browser-subbar .search-icon { left: 8px; font-size: 0.7rem; }
 .browser-subbar .view-btn { padding: 3px 8px; font-size: 0.8rem; height: 27px; }
-
-.batch-bar {
-    display: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 5px 12px;
-    border-bottom: 1px solid var(--accent-glow);
-    background: var(--accent-dim);
-    flex-wrap: wrap;
-    min-height: 36px;
-    flex-shrink: 0;
-}
-.batch-bar.show { display: flex; }
-.batch-bar-left {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 0.76rem;
-    font-weight: 600;
-    color: var(--text-primary);
-}
-.batch-bar-actions {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-}
-.batch-bar .btn {
-    padding: 3px 8px;
-    font-size: 0.73rem;
-}
 
 /* Compact, Crisp List View: Clean Column Separation & Always-Visible Actions */
 .list-header {
@@ -2559,42 +2530,32 @@ body {
 
     <!-- File browser -->
     <div class="file-browser glass" id="browserPage">
-        <!-- Category quick filter + search + view toggle subbar -->
+        <!-- Single compact subbar: Selection actions flush beside search box + view toggle -->
         <div class="browser-subbar" id="browserSubbar">
-            <div class="cat-pills" id="catPills">
-                <button type="button" class="cat-pill active" data-cat="all" onclick="setCategoryFilter('all')">全部</button>
-                <button type="button" class="cat-pill" data-cat="dir" onclick="setCategoryFilter('dir')">📁 文件夹</button>
-                <button type="button" class="cat-pill" data-cat="image" onclick="setCategoryFilter('image')">🖼️ 图片</button>
-                <button type="button" class="cat-pill" data-cat="video" onclick="setCategoryFilter('video')">🎬 视频</button>
-                <button type="button" class="cat-pill" data-cat="audio" onclick="setCategoryFilter('audio')">🎵 音频</button>
-                <button type="button" class="cat-pill" data-cat="archive" onclick="setCategoryFilter('archive')">📦 压缩包</button>
-                <button type="button" class="cat-pill" data-cat="doc" onclick="setCategoryFilter('doc')">📄 文档</button>
+            <div class="subbar-left">
+                <button type="button" class="btn subbar-selall-btn" id="subbarSelectAllBtn" onclick="toggleSelectAllVisible()">☑ 全选</button>
             </div>
-            <div class="subbar-controls">
-                <div class="search-wrap">
-                    <span class="search-icon">🔍</span>
-                    <input type="text" class="search-input" id="searchInput" placeholder="搜索当前目录...">
+            <div class="subbar-right-group">
+                <div class="subbar-batch-actions" id="batchActionBar">
+                    <span class="subbar-sel-count" id="batchSelLabel">已选 0 项</span>
+                    <button type="button" class="btn" id="batchDownloadBtn" onclick="ctxDownload()">📥 下载</button>
+                    <button type="button" class="btn" id="batchShelfBtn" onclick="ctxToShelf()">🧺 放入中转篮</button>
+                    <button type="button" class="btn" onclick="ctxCopy()">📋 复制</button>
+                    <button type="button" class="btn" onclick="ctxCut()">✂️ 剪切</button>
+                    <button type="button" class="btn" onclick="openCompressModal()">📦 压缩</button>
+                    <button type="button" class="btn btn-danger" onclick="ctxDelete()">🗑️ 删除</button>
+                    <button type="button" class="btn" onclick="clearSelection()">✕ 取消</button>
                 </div>
-                <div class="view-toggle">
-                    <button class="view-btn" data-mode="list" onclick="setViewMode('list')" title="列表视图">☰</button>
-                    <button class="view-btn" data-mode="grid" onclick="setViewMode('grid')" title="网格视图">⊞</button>
+                <div class="subbar-controls">
+                    <div class="search-wrap">
+                        <span class="search-icon">🔍</span>
+                        <input type="text" class="search-input" id="searchInput" placeholder="搜索当前目录...">
+                    </div>
+                    <div class="view-toggle">
+                        <button class="view-btn" data-mode="list" onclick="setViewMode('list')" title="列表视图">☰</button>
+                        <button class="view-btn" data-mode="grid" onclick="setViewMode('grid')" title="网格视图">⊞</button>
+                    </div>
                 </div>
-            </div>
-        </div>
-        <!-- Contextual multi-select batch bar -->
-        <div class="batch-bar" id="batchActionBar">
-            <div class="batch-bar-left">
-                <span id="batchSelLabel">已选 0 项</span>
-                <button type="button" class="btn" onclick="toggleSelectAllVisible()">全选</button>
-            </div>
-            <div class="batch-bar-actions">
-                <button type="button" class="btn" id="batchDownloadBtn" onclick="ctxDownload()">📥 下载</button>
-                <button type="button" class="btn" id="batchShelfBtn" onclick="ctxToShelf()">🧺 放入中转篮</button>
-                <button type="button" class="btn" onclick="ctxCopy()">📋 复制</button>
-                <button type="button" class="btn" onclick="ctxCut()">✂️ 剪切</button>
-                <button type="button" class="btn" onclick="openCompressModal()">📦 压缩</button>
-                <button type="button" class="btn btn-danger" onclick="ctxDelete()">🗑️ 删除</button>
-                <button type="button" class="btn" onclick="clearSelection()">✕ 取消</button>
             </div>
         </div>
         <div class="list-header" id="listHeader">
@@ -7658,9 +7619,18 @@ async function startUploadTask(task) {
         finishDownloadActivity(task);
         const isCancel = task._cancelRequested;
         if (e && e.name === 'AbortError') {
+            if (task._deletedRequested) {
+                task._deletedRequested = false;
+                task._pauseRequested = false;
+                task._cancelRequested = false;
+                return;
+            }
             if (isCancel) {
-                // User chose cancel: drop .part + server record
+                // User chose cancel: drop .part + keep canceled record
                 task.status = 'canceled';
+                task.finishedAt = Date.now();
+                task.lastBps = 0;
+                task.file = null;
                 if (task.serverTaskId) {
                     try {
                         await apiFetch('/api/upload-cancel', {
@@ -7751,18 +7721,19 @@ function renderDownloadQueue() {
             : '';
         let action = '';
         if (task.status === 'downloading') {
-            action = `<button class="btn" data-download-pause="${escAttr(task.id)}" title="暂停">⏸</button>
-                <button class="btn btn-danger" data-download-cancel="${escAttr(task.id)}" title="取消">✕</button>`;
+            action = `<button class="btn" data-download-pause="${escAttr(task.id)}" title="暂停（保留进度，之后可继续）">⏸</button>
+                <button class="btn" data-download-cancel="${escAttr(task.id)}" title="取消（清理未完成文件，保留记录）">✕</button>
+                <button class="btn btn-danger" data-download-delete="${escAttr(task.id)}" title="彻底删除（文件与记录全删）">🗑</button>`;
         } else if (task.status === 'done') {
             action = `<button class="btn" data-download-select="${escAttr(task.id)}" title="已完成">✓</button>
-                <button class="btn btn-danger" data-download-delete="${escAttr(task.id)}" title="删除">🗑</button>`;
+                <button class="btn btn-danger" data-download-delete="${escAttr(task.id)}" title="删除记录">🗑</button>`;
         } else if (task.status === 'canceled') {
-            action = `<button class="btn" data-download-select="${escAttr(task.id)}" title="已取消">✕</button>
-                <button class="btn btn-danger" data-download-delete="${escAttr(task.id)}" title="删除">🗑</button>`;
+            action = `<button class="btn btn-danger" data-download-delete="${escAttr(task.id)}" title="删除记录">🗑</button>`;
         } else {
             const resumeTitle = task.status === 'queued' ? '开始' : '继续';
             action = `${canResumeTransferTask(task) ? `<button class="btn" data-download-resume="${escAttr(task.id)}" title="${resumeTitle}">▶</button>` : ''}
-                <button class="btn btn-danger" data-download-delete="${escAttr(task.id)}" title="删除">🗑</button>`;
+                <button class="btn" data-download-cancel="${escAttr(task.id)}" title="取消（清理未完成文件，保留记录）">✕</button>
+                <button class="btn btn-danger" data-download-delete="${escAttr(task.id)}" title="彻底删除（文件与记录全删）">🗑</button>`;
         }
         return `<div class="download-task${active}" draggable="true" data-download-task="${escAttr(task.id)}">
             <div class="download-task-top">
@@ -8071,6 +8042,7 @@ async function mutateTaskRecords(items, action) {
             } else {
                 // Stop a browser-owned stream after the server has retired its record.
                 if (task.controller) {
+                    task._deletedRequested = true;
                     task._pauseRequested = true;
                     task.controller.abort();
                 }
@@ -9655,17 +9627,21 @@ function renderCrossTransferQueue() {
         const routeTitle = `${job.source_summary || '来源'} → ${job.dest_name || ''}:${job.dest_dir || '/'}`;
         let actions = '';
         if (job.status === 'running') {
-            actions = `<button class="btn" data-cx-act="pause" data-cx-id="${escAttr(job.id)}" title="暂停">⏸</button>
-                <button class="btn btn-danger" data-cx-act="cancel" data-cx-id="${escAttr(job.id)}" title="取消">✕</button>`;
+            actions = `<button class="btn" data-cx-act="pause" data-cx-id="${escAttr(job.id)}" title="暂停（之后可继续）">⏸</button>
+                <button class="btn" data-cx-act="cancel" data-cx-id="${escAttr(job.id)}" title="取消（删未完成文件，留记录）">✕</button>
+                <button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="彻底删除">🗑</button>`;
         } else if (job.status === 'paused') {
-            actions = `<button class="btn btn-primary" data-cx-act="resume" data-cx-id="${escAttr(job.id)}" title="继续">▶</button>
-                <button class="btn btn-danger" data-cx-act="cancel" data-cx-id="${escAttr(job.id)}" title="取消">✕</button>`;
-        } else if (job.status === 'error' || job.status === 'canceled') {
+            actions = `<button class="btn btn-primary" data-cx-act="resume" data-cx-id="${escAttr(job.id)}" title="继续传输">▶</button>
+                <button class="btn" data-cx-act="cancel" data-cx-id="${escAttr(job.id)}" title="取消（删未完成文件，留记录）">✕</button>
+                <button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="彻底删除">🗑</button>`;
+        } else if (job.status === 'error') {
             actions = `<button class="btn" data-cx-act="retry" data-cx-id="${escAttr(job.id)}" title="重试">🔄</button>
-                <button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="删除">🗑</button>`;
+                <button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="删除记录">🗑</button>`;
+        } else if (job.status === 'canceled') {
+            actions = `<button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="删除记录">🗑</button>`;
         } else {
             actions = `<button class="btn" data-cx-jump="${escAttr(job.dest_mount_id || '')}" data-cx-dir="${escAttr(job.dest_dir || '/')}" title="打开目标目录">📂</button>
-                <button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="删除">🗑</button>`;
+                <button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="删除记录">🗑</button>`;
         }
         return `<div class="download-task${active}" data-cx-job="${escAttr(job.id)}">
             <div class="download-task-top">
@@ -9747,9 +9723,10 @@ function renderCrossTransferDetails(job) {
         fActs.innerHTML = [
             job.status === 'running' ? `<button class="btn" onclick="crossTransferAction('${escAttr(job.id)}','pause')">⏸ 暂停</button>` : '',
             job.status === 'paused' ? `<button class="btn btn-primary" onclick="crossTransferAction('${escAttr(job.id)}','resume')">▶ 继续</button>` : '',
-            (job.status === 'running' || job.status === 'paused') ? `<button class="btn btn-danger" onclick="crossTransferAction('${escAttr(job.id)}','cancel')">✕ 取消</button>` : '',
-            (job.status === 'error' || job.status === 'canceled') ? `<button class="btn" onclick="crossTransferAction('${escAttr(job.id)}','retry')">🔄 重试</button>` : '',
-            job.dest_mount_id ? `<button class="btn" onclick="crossJumpToDest('${escAttr(job.dest_mount_id)}','${escAttr(job.dest_dir || '/')}')">📂 打开目标目录</button>` : '',
+            (job.status === 'running' || job.status === 'paused') ? `<button class="btn" onclick="crossTransferAction('${escAttr(job.id)}','cancel')">✕ 取消</button>` : '',
+            job.status === 'error' ? `<button class="btn" onclick="crossTransferAction('${escAttr(job.id)}','retry')">🔄 重试</button>` : '',
+            (job.status === 'done' && job.dest_mount_id) ? `<button class="btn" onclick="crossJumpToDest('${escAttr(job.dest_mount_id)}','${escAttr(job.dest_dir || '/')}')">📂 打开目标目录</button>` : '',
+            `<button class="btn btn-danger" onclick="crossTransferAction('${escAttr(job.id)}','delete')">🗑 删除</button>`,
         ].join('');
     }
     if (fList) {
@@ -9906,6 +9883,78 @@ async function startRemoteDownload() {
     }
 }
 
+/* ---- Strict Pause / Cancel / Delete Semantics ----
+   - 暂停 (pause): 保留未完成临时文件，不显示在目标目录，之后可继续并打开
+   - 取消 (cancel): 删除未完成临时文件（文件没了），但保留已取消记录
+   - 删除 (delete): 彻底删除未完成临时文件与该条记录（删了就是没了）
+*/
+async function cancelDownloadTask(id) {
+    const task = downloadTasks.find(t => t.id === id);
+    if (!task || task.status === 'done' || task.status === 'canceled') return;
+    if (task.kind === 'remote') {
+        try {
+            await apiFetch('/api/remote-download-cancel', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: task.remoteId || task.id, action: 'cancel' }),
+            });
+            task.status = 'canceled';
+            task.lastBps = 0;
+            task.finishedAt = Date.now();
+            task.error = '';
+            toast('已取消离线下载（未完成文件已清除，已保留记录）', 'info');
+        } catch (e) {
+            toast('取消失败：' + (e.message || '请求失败'), 'error');
+            return;
+        }
+    } else if (task.kind === 'upload') {
+        if (task.status === 'downloading' && task.controller) {
+            task._cancelRequested = true;
+            task.controller.abort();
+        } else {
+            finishDownloadActivity(task);
+            task.status = 'canceled';
+            task.lastBps = 0;
+            task.finishedAt = Date.now();
+            task.file = null;
+            if (task.serverTaskId) {
+                try {
+                    await apiFetch('/api/upload-cancel', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ taskId: task.serverTaskId, action: 'cancel' }),
+                    });
+                } catch (e) {}
+            }
+        }
+        toast('已取消上传（未完成文件已清除，已保留记录）', 'info');
+    } else {
+        // Local browser download
+        if (task.controller) {
+            task._cancelRequested = true;
+            task.controller.abort();
+        }
+        finishDownloadActivity(task);
+        task.status = 'canceled';
+        task.lastBps = 0;
+        task.finishedAt = Date.now();
+        toast('已取消下载（已保留记录）', 'info');
+    }
+    persistLocalTasks();
+    renderDownloadQueue();
+    renderDownloadDetails(selectedDownloadTask());
+    processDownloadQueue();
+}
+
+async function deleteDownloadTask(id) {
+    const task = downloadTasks.find(t => t.id === id);
+    if (!task) return;
+    if (await purgeTask(task)) {
+        toast('任务记录与未完成文件已彻底删除', 'info');
+        processDownloadQueue();
+    }
+}
+
 async function clearFinishedDownloads() {
     if (currentTransferTab === 'cross') {
         crossTransferAction('', 'clear_finished');
@@ -9916,7 +9965,7 @@ async function clearFinishedDownloads() {
         const inTab = currentTransferTab === 'upload' ? (k === 'upload' || k === 'remote') : (k === currentTransferTab);
         return inTab && !t.trashed && ['done', 'canceled'].includes(t.status);
     });
-    await mutateTaskRecords(items, 'trash');
+    await mutateTaskRecords(items, 'purge');
 }
 
 function renderTrashList() {

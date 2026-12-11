@@ -974,6 +974,10 @@ func (s *Server) handleCloudFMRemoteDownloadResume(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "任务已完成，无需继续"})
 		return
 	}
+	if st == "canceled" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "任务已取消，无法继续"})
+		return
+	}
 	if st == "downloading" {
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "task": task.snapshot(), "message": "任务正在下载"})
 		return
@@ -1012,6 +1016,24 @@ func (s *Server) deleteCloudTasks(mountID string, ids []string, permanent bool) 
 		}
 	}
 	s.cloudTaskMu.Unlock()
+
+	// Also clean up any paused/incomplete cloud chunked upload temp files for deleted upload records
+	s.cloudUpMu.Lock()
+	var staleTempPaths []string
+	for _, id := range ids {
+		if sess := s.cloudUploads[id]; sess != nil && sess.mountID == mountID {
+			delete(s.cloudUploads, id)
+			sess.mu.Lock()
+			if sess.tempPath != "" {
+				staleTempPaths = append(staleTempPaths, sess.tempPath)
+			}
+			sess.mu.Unlock()
+		}
+	}
+	s.cloudUpMu.Unlock()
+	for _, p := range staleTempPaths {
+		_ = os.Remove(p)
+	}
 }
 
 func (s *Server) handleCloudFMRemoteDownloadDelete(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
@@ -1035,6 +1057,7 @@ func (s *Server) handleCloudFMTasksDelete(w http.ResponseWriter, r *http.Request
 		} `json:"items"`
 		IDs       []string `json:"ids"`
 		Permanent bool     `json:"permanent"`
+		Trash     *bool    `json:"trash"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req)
 	ids := append([]string(nil), req.IDs...)
@@ -1043,7 +1066,8 @@ func (s *Server) handleCloudFMTasksDelete(w http.ResponseWriter, r *http.Request
 			ids = append(ids, strings.TrimSpace(it.ID))
 		}
 	}
-	s.deleteCloudTasks(mount.ID, ids, req.Permanent)
+	permanent := req.Permanent || (req.Trash != nil && !*req.Trash)
+	s.deleteCloudTasks(mount.ID, ids, permanent)
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "已删除"})
 }
 

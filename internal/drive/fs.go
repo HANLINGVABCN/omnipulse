@@ -163,6 +163,19 @@ func (f *FS) Stats() (DiskStats, error) {
 	return ds, nil
 }
 
+func isHiddenDriveArtifact(name string) bool {
+	if name == ".trash" {
+		return true
+	}
+	if strings.HasPrefix(name, ".op-xfr-") {
+		return true
+	}
+	if strings.HasSuffix(name, ".part") {
+		return true
+	}
+	return false
+}
+
 func (f *FS) List(relPath string) ([]Entry, error) {
 	abs, rel, err := f.Resolve(relPath)
 	if err != nil {
@@ -174,6 +187,9 @@ func (f *FS) List(relPath string) ([]Entry, error) {
 	}
 	out := make([]Entry, 0, len(items))
 	for _, it := range items {
+		if isHiddenDriveArtifact(it.Name()) {
+			continue
+		}
 		info, err := it.Info()
 		if err != nil {
 			continue
@@ -411,6 +427,20 @@ func (f *FS) Move(srcRel, dstRel string) (string, error) {
 		return "", err
 	}
 	return outRel, nil
+}
+
+func (f *FS) HardDelete(relPath string) error {
+	abs, rel, err := f.Resolve(relPath)
+	if err != nil {
+		return err
+	}
+	if rel == "" || abs == f.rootDir {
+		return errors.New("cannot delete root directory")
+	}
+	if err := os.RemoveAll(abs); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func (f *FS) DeleteToTrash(relPath string) (TrashMeta, error) {

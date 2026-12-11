@@ -1892,7 +1892,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         items = []
         try:
             for name in os.listdir(full):
-                if name == '.trash':
+                if name == '.trash' or name.startswith('.op-xfr-') or name.endswith('.part'):
                     continue
                 fp = os.path.join(full, name)
                 rp = (req_path.rstrip('/') + '/' + name) if req_path != '/' else '/' + name
@@ -2669,8 +2669,11 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                 except OSError as e:
                     return self.send_err(500, f'取消失败，任务保留: {self._sanitize_error(e)}')
                 UPLOAD_TASKS.pop(task_id, None)
-                delete_persisted_task(task_id)
-                return self.send_ok('上传已取消并删除')
+                snap['status'] = 'canceled'
+                snap['finishedAt'] = time.time()
+                snap['error'] = ''
+                save_task(snap)
+                return self.send_ok('上传已取消（已清理临时文件并保留记录）')
             snap['status'] = 'paused'
             snap['loaded'] = os.path.getsize(part_path) if os.path.exists(part_path) else 0
             save_task(snap)
@@ -3134,6 +3137,8 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                     return self.send_err(404, '任务不存在')
                 if snap.get('status') == 'done':
                     return self.send_err(400, '任务已完成，无需继续')
+                if snap.get('status') == 'canceled':
+                    return self.send_err(400, '任务已取消，临时文件已删除，无法继续')
                 # 从快照重建内存任务
                 task = {
                     'id': snap.get('id') or task_id,
@@ -3169,6 +3174,8 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                     return self.send_json({'success': True, 'task': remote_task_snapshot(task), 'message': '任务正在下载'})
                 if task.get('status') == 'done':
                     return self.send_err(400, '任务已完成，无需继续')
+                if task.get('status') == 'canceled':
+                    return self.send_err(400, '任务已取消，临时文件已删除，无法继续')
                 # Reset cancel flags
                 task['cancel'] = False
                 task['pauseRequested'] = False

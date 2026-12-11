@@ -452,6 +452,12 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 		}
 		return okJSON(map[string]any{"rel_path": rel})
 	case "delete":
+		if req.Params["hard"] == "1" || req.Params["hard"] == "true" {
+			if err := f.HardDelete(req.Params["path"]); err != nil {
+				return fail(err)
+			}
+			return okJSON(map[string]any{"ok": true, "hard": true})
+		}
 		meta, err := f.DeleteToTrash(req.Params["path"])
 		if err != nil {
 			return fail(err)

@@ -299,9 +299,10 @@ async function runTransferAction(id, action) {
       else transferJobs.unshift(res.job);
       if (action === 'retry') selectedModalJobId = res.job.id;
     }
-    if (action === 'pause') toast('传输任务已暂停', 'info');
+    if (action === 'pause') toast('传输已暂停（未完成文件已隐藏暂存，继续后可打开）', 'info');
     else if (action === 'resume') toast('传输任务已继续', 'ok');
-    else if (action === 'cancel') toast('传输任务已取消', 'info');
+    else if (action === 'cancel') toast('传输已取消（未完成文件已清除，已保留记录）', 'info');
+    else if (action === 'delete') toast('传输记录与未完成文件已彻底删除', 'info');
     else if (action === 'retry') toast('已重新启动传输任务', 'ok');
     else if (action === 'clear_finished') toast('已清除已结束的传输记录', 'ok');
     prevRunningJobIds = new Set(transferJobs.filter((j) => j.status === 'running').map((j) => j.id));
@@ -649,14 +650,14 @@ function renderDockTransfersTabHTML() {
             ${job.current_item ? `<div class="dock-xfr-current" title="${esc(job.current_item)}">当前：${esc(job.current_item)}</div>` : ''}
             ${job.errors && job.errors.length ? `<div class="dock-xfr-err" title="${esc(job.errors.join('\n'))}">⚠️ ${esc(job.errors[0])}</div>` : ''}
             <div class="dock-xfr-actions">
-              ${job.status === 'running' ? `<button type="button" class="shelf-icon-btn" data-job-act="pause" data-jid="${esc(job.id)}">⏸ 暂停</button>` : ''}
-              ${job.status === 'paused' ? `<button type="button" class="shelf-icon-btn primary-text" data-job-act="resume" data-jid="${esc(job.id)}">▶ 继续</button>` : ''}
-              ${(job.status === 'running' || job.status === 'paused') ? `<button type="button" class="shelf-icon-btn danger" data-job-act="cancel" data-jid="${esc(job.id)}">✕ 取消</button>` : ''}
-              ${(job.status === 'error' || job.status === 'canceled') ? `<button type="button" class="shelf-icon-btn" data-job-act="retry" data-jid="${esc(job.id)}">🔄 重试</button>` : ''}
+              ${job.status === 'running' ? `<button type="button" class="shelf-icon-btn" data-job-act="pause" data-jid="${esc(job.id)}" title="暂停（保留暂存，之后可继续）">⏸ 暂停</button>` : ''}
+              ${job.status === 'paused' ? `<button type="button" class="shelf-icon-btn primary-text" data-job-act="resume" data-jid="${esc(job.id)}" title="继续传输">▶ 继续</button>` : ''}
+              ${(job.status === 'running' || job.status === 'paused') ? `<button type="button" class="shelf-icon-btn danger" data-job-act="cancel" data-jid="${esc(job.id)}" title="取消（清理未完成文件，保留已取消记录）">✕ 取消</button>` : ''}
+              ${job.status === 'error' ? `<button type="button" class="shelf-icon-btn" data-job-act="retry" data-jid="${esc(job.id)}">🔄 重试</button>` : ''}
               ${job.status === 'done' ? `<button type="button" class="shelf-icon-btn" data-job-open-dest="${esc(job.dest_mount_id)}" data-job-dest-dir="${esc(job.dest_dir)}">📂 打开</button>` : ''}
               <button type="button" class="shelf-icon-btn" data-job-expand="${esc(job.id)}">${exp ? '▴ 收起' : `▾ 明细 (${filesArr.length})`}</button>
               <button type="button" class="shelf-icon-btn" data-job-inspect="${esc(job.id)}" title="在传输大屏中查看速度曲线">📈</button>
-              ${(job.status !== 'running' && job.status !== 'paused') ? `<button type="button" class="shelf-icon-btn danger" data-job-act="delete" data-jid="${esc(job.id)}" title="移除记录">×</button>` : ''}
+              <button type="button" class="shelf-icon-btn danger" data-job-act="delete" data-jid="${esc(job.id)}" title="${(job.status === 'running' || job.status === 'paused') ? '彻底删除（中止并清除未完成文件与记录）' : '删除记录'}">🗑</button>
             </div>
             ${exp && filesArr.length > 0 ? `
               <div class="dock-xfr-files">
@@ -1055,11 +1056,11 @@ function renderTransferModal() {
                   <span>${job.done_files || 0}/${job.total_files || 0} 项</span>
                 </div>
                 <div class="dock-xfr-actions">
-                  ${job.status === 'running' ? `<button type="button" class="shelf-icon-btn" data-xm-act="pause" data-jid="${esc(job.id)}">⏸ 暂停</button>` : ''}
-                  ${job.status === 'paused' ? `<button type="button" class="shelf-icon-btn primary-text" data-xm-act="resume" data-jid="${esc(job.id)}">▶ 继续</button>` : ''}
-                  ${(job.status === 'running' || job.status === 'paused') ? `<button type="button" class="shelf-icon-btn danger" data-xm-act="cancel" data-jid="${esc(job.id)}">✕ 取消</button>` : ''}
-                  ${(job.status === 'error' || job.status === 'canceled') ? `<button type="button" class="shelf-icon-btn" data-xm-act="retry" data-jid="${esc(job.id)}">🔄 重试</button>` : ''}
-                  ${(job.status !== 'running' && job.status !== 'paused') ? `<button type="button" class="shelf-icon-btn danger" data-xm-act="delete" data-jid="${esc(job.id)}">🗑 移除</button>` : ''}
+                  ${job.status === 'running' ? `<button type="button" class="shelf-icon-btn" data-xm-act="pause" data-jid="${esc(job.id)}" title="暂停（之后可继续）">⏸ 暂停</button>` : ''}
+                  ${job.status === 'paused' ? `<button type="button" class="shelf-icon-btn primary-text" data-xm-act="resume" data-jid="${esc(job.id)}" title="继续传输">▶ 继续</button>` : ''}
+                  ${(job.status === 'running' || job.status === 'paused') ? `<button type="button" class="shelf-icon-btn danger" data-xm-act="cancel" data-jid="${esc(job.id)}" title="取消（删除未完成文件，保留记录）">✕ 取消</button>` : ''}
+                  ${job.status === 'error' ? `<button type="button" class="shelf-icon-btn" data-xm-act="retry" data-jid="${esc(job.id)}">🔄 重试</button>` : ''}
+                  <button type="button" class="shelf-icon-btn danger" data-xm-act="delete" data-jid="${esc(job.id)}" title="彻底删除">🗑 删除</button>
                 </div>
               </div>
             `;

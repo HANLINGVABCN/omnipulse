@@ -54,7 +54,18 @@ func (c *cloudCrossDriveFS) OpenRead(ctx context.Context, relPath string) (io.Re
 }
 
 func (c *cloudCrossDriveFS) WriteFile(ctx context.Context, relPath string, r io.Reader, size int64) error {
-	return c.prov.Upload(ctx, relPath, r, size)
+	err := c.prov.Upload(ctx, relPath, r, size)
+	if err != nil || ctx.Err() != nil {
+		// Best-effort cleanup of any partially uploaded object (e.g. WebDAV PUT)
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		_ = c.prov.Delete(cleanCtx, relPath)
+		cancel()
+		if err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
+	return nil
 }
 
 func (c *cloudCrossDriveFS) Delete(ctx context.Context, relPath string) error {
@@ -219,12 +230,33 @@ func (n *nodeCrossDriveFS) OpenRead(ctx context.Context, relPath string) (io.Rea
 	return pr, totalSize, nil
 }
 
+func (n *nodeCrossDriveFS) hardDeleteStage(stageRel string) {
+	if stageRel == "" {
+		return
+	}
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	_, _ = n.srv.hub.SendRPC(cleanCtx, n.nodeID, protocol.RPCRequestPayload{
+		Service: "drive",
+		Method:  "delete",
+		Params:  map[string]string{"path": stageRel, "hard": "1"},
+	})
+}
+
 func (n *nodeCrossDriveFS) WriteFile(ctx context.Context, relPath string, r io.Reader, size int64) error {
 	const chunkSize = 512 * 1024
 	buf := make([]byte, chunkSize)
 	var offset int64
-	activeRel := relPath
+	// Stage all in-flight bytes into a hidden root temp file (.op-xfr-*.part) so
+	// incomplete / paused / canceled transfers NEVER appear in the target folder.
+	stageRel := ".op-xfr-" + randomCloudTaskID()[4:] + ".part"
 	wroteAny := false
+	committed := false
+	defer func() {
+		if wroteAny && !committed {
+			n.hardDeleteStage(stageRel)
+		}
+	}()
 
 	for {
 		if ctx.Err() != nil {
@@ -237,7 +269,7 @@ func (n *nodeCrossDriveFS) WriteFile(ctx context.Context, relPath string, r io.R
 				Service: "drive",
 				Method:  "upload_chunk",
 				Params: map[string]string{
-					"path":      activeRel,
+					"path":      stageRel,
 					"offset":    strconv.FormatInt(offset, 10),
 					"overwrite": "1",
 				},
@@ -258,12 +290,16 @@ func (n *nodeCrossDriveFS) WriteFile(ctx context.Context, relPath string, r io.R
 			return rErr
 		}
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if !wroteAny {
+		wroteAny = true
 		resp, err := n.srv.hub.SendRPC(ctx, n.nodeID, protocol.RPCRequestPayload{
 			Service: "drive",
 			Method:  "upload_chunk",
 			Params: map[string]string{
-				"path":      activeRel,
+				"path":      stageRel,
 				"offset":    "0",
 				"overwrite": "1",
 			},
@@ -275,6 +311,22 @@ func (n *nodeCrossDriveFS) WriteFile(ctx context.Context, relPath string, r io.R
 			return fmt.Errorf("%s", resp.Error)
 		}
 	}
+	// Atomically promote completed temp file to final destination path (also creates parent dirs).
+	mvResp, err := n.srv.hub.SendRPC(ctx, n.nodeID, protocol.RPCRequestPayload{
+		Service: "drive",
+		Method:  "rename",
+		Params: map[string]string{
+			"src": stageRel,
+			"dst": relPath,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if !mvResp.OK {
+		return fmt.Errorf("%s", mvResp.Error)
+	}
+	committed = true
 	return nil
 }
 
@@ -726,28 +778,33 @@ func (s *Server) expandTransferPlan(
 		return nil
 	}
 
-	// Directory across different drives: add directory mkdir step and expand children
-	dirItem := &driveTransferFileItem{
-		ID:           fmt.Sprintf("d_%d", len(*units)+1),
-		SrcMountID:   srcMount.ID,
-		SrcMountName: srcMount.MountName,
-		SrcPath:      "/" + srcRel,
-		DstPath:      "/" + dstRel,
-		Name:         displayName + "/",
-		IsDir:        true,
-		Status:       "queued",
-	}
-	*units = append(*units, plannedTransferUnit{
-		srcMount: srcMount,
-		srcFS:    srcFS,
-		srcRel:   srcRel,
-		dstRel:   dstRel,
-		isDir:    true,
-		fileItem: dirItem,
-	})
+	// Directory across different drives: expand children first; only emit an explicit
+	// Mkdir unit for empty folders so non-empty folders are never left behind empty
+	// if a transfer is paused or canceled before any child finishes.
 	children, err := srcFS.List(ctx, srcRel)
 	if err != nil {
 		return err
+	}
+	if len(children) == 0 {
+		dirItem := &driveTransferFileItem{
+			ID:           fmt.Sprintf("d_%d", len(*units)+1),
+			SrcMountID:   srcMount.ID,
+			SrcMountName: srcMount.MountName,
+			SrcPath:      "/" + srcRel,
+			DstPath:      "/" + dstRel,
+			Name:         displayName + "/",
+			IsDir:        true,
+			Status:       "queued",
+		}
+		*units = append(*units, plannedTransferUnit{
+			srcMount: srcMount,
+			srcFS:    srcFS,
+			srcRel:   srcRel,
+			dstRel:   dstRel,
+			isDir:    true,
+			fileItem: dirItem,
+		})
+		return nil
 	}
 	for _, ch := range children {
 		childSrc := strings.TrimPrefix(strings.ReplaceAll(ch.Path, "\\", "/"), "/")
@@ -1024,7 +1081,9 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 						_ = rc.Close()
 						uErr = fmt.Errorf("单文件超过跨盘传输上限 (%s)", formatCloudSize(crossDriveMaxFileBytes))
 					} else {
-						ensureCrossParentDirs(ctx, dstFS, u.dstRel)
+						if _, isNodeDst := dstFS.(*nodeCrossDriveFS); !isNodeDst {
+							ensureCrossParentDirs(ctx, dstFS, u.dstRel)
+						}
 						pr := &transferProgressReader{
 							ctx: ctx,
 							job: job,
