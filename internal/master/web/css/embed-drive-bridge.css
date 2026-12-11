@@ -14,7 +14,7 @@
 
 .container {
   max-width: none !important;
-  padding: 12px 16px !important;
+  padding: 8px 12px !important;
   min-height: 100vh !important;
 }
 
@@ -41,9 +41,14 @@ html[data-op-drive-cloud="1"] button[onclick="openFileTrashPage()"] {
 }
 
 /* Suppress sticky :hover highlight on file rows behind/beside the floating shelf */
-html.op-shelf-suppress-hover #fileList .file-item:not(.selected):hover {
+html.op-shelf-suppress-hover #fileList:not(.grid-view) .file-item:not(.selected):hover {
   background: transparent !important;
   border-color: transparent !important;
+  box-shadow: none !important;
+}
+html.op-shelf-suppress-hover #fileList.grid-view .file-item:not(.selected):hover {
+  background: rgba(255, 255, 255, 0.02) !important;
+  border-color: var(--glass-border) !important;
   box-shadow: none !important;
 }
 html.op-shelf-suppress-hover #fileList .file-item.pinned:not(.selected):hover {

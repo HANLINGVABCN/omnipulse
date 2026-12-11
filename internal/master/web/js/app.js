@@ -7,8 +7,8 @@ import { setSecurityTab } from './views/security.js?v=91';
 import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=93';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79';
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=96';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=97';
-import { setDriveShelfVisible } from './drive-shelf.js?v=97';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=98';
+import { setDriveShelfVisible } from './drive-shelf.js?v=98';
 import { renderSettingsView, setSettingsSection } from './views/settings.js?v=91';
 import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
 

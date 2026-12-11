@@ -2,9 +2,15 @@ import { api, copyText, esc, fmtBytes, navigateTo, toast } from './api.js?v=79';
 
 const STORAGE_KEY = 'omnipulse_drive_shelf_v1';
 const POS_STORAGE_KEY = 'omnipulse_drive_shelf_pos_v1';
+const SIZE_STORAGE_KEY = 'omnipulse_drive_shelf_size_v1';
 const BOOKMARKS_KEY = 'omnipulse_drive_bookmarks_v1';
 const RECENT_KEY = 'omnipulse_drive_recent_v1';
 const SPEED_UNIT_KEY = 'omnipulse_drive_xfr_unit_v1';
+
+const DEFAULT_DOCK_WIDTH = 400;
+const DEFAULT_DOCK_HEIGHT = 468;
+const MIN_DOCK_WIDTH = 310;
+const MIN_DOCK_HEIGHT = 300;
 
 let shelfEl = null;
 let transferModalEl = null;
@@ -36,6 +42,7 @@ let dockTransferFilter = 'all'; // all | active | done
 let modalTransferFilter = 'all'; // all | active | paused | done | error
 let selectedModalJobId = '';
 let transferModalOpen = false;
+let embedCrossTabOpen = false;
 let transferPollTimer = null;
 let transferPollIntervalMs = 0;
 let prevRunningJobIds = new Set();
@@ -96,6 +103,29 @@ function loadPosition() {
 
 function savePosition(right, bottom) {
   saveJSON(POS_STORAGE_KEY, { right, bottom });
+}
+
+function loadDockSize() {
+  const s = loadJSON(SIZE_STORAGE_KEY, null);
+  const w = s && typeof s.width === 'number' ? s.width : DEFAULT_DOCK_WIDTH;
+  const h = s && typeof s.height === 'number' ? s.height : DEFAULT_DOCK_HEIGHT;
+  return clampDockSize(w, h);
+}
+
+function clampDockSize(width, height) {
+  const maxW = Math.max(MIN_DOCK_WIDTH, window.innerWidth - 16);
+  const maxH = Math.max(MIN_DOCK_HEIGHT, window.innerHeight - 24);
+  return {
+    width: Math.round(Math.max(MIN_DOCK_WIDTH, Math.min(width, maxW))),
+    height: Math.round(Math.max(MIN_DOCK_HEIGHT, Math.min(height, maxH))),
+  };
+}
+
+let dockSize = loadDockSize();
+
+function saveDockSize(width, height) {
+  dockSize = clampDockSize(width, height);
+  saveJSON(SIZE_STORAGE_KEY, dockSize);
 }
 
 function fmtSpeed(bps) {
@@ -174,7 +204,20 @@ export function getActiveTransferCount() {
   return transferJobs.filter((j) => j.status === 'running' || j.status === 'paused').length;
 }
 
+function broadcastCrossTransfersToEmbed() {
+  const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+  if (!fr || !fr.contentWindow) return;
+  try {
+    fr.contentWindow.postMessage({
+      type: 'omnipulse-cross-transfers-sync',
+      jobs: transferJobs,
+      unit: transferUnit,
+    }, window.location.origin);
+  } catch {}
+}
+
 function notifyTransferCountChanged() {
+  broadcastCrossTransfersToEmbed();
   try {
     window.dispatchEvent(new CustomEvent('omnipulse-transfers-updated', {
       detail: {
@@ -228,7 +271,8 @@ async function fetchTransferJobs(silent = true) {
 function scheduleTransferPoll() {
   const hasRunning = transferJobs.some((j) => j.status === 'running');
   const hasPaused = transferJobs.some((j) => j.status === 'paused');
-  const wantMs = hasRunning ? 500 : ((hasPaused && (transferModalOpen || (expanded && activeTab === 'transfers'))) ? 2500 : 0);
+  const watchingCross = transferModalOpen || embedCrossTabOpen || (expanded && activeTab === 'transfers');
+  const wantMs = hasRunning ? 500 : ((hasPaused && watchingCross) ? 2000 : (embedCrossTabOpen ? 3000 : 0));
 
   if (wantMs === transferPollIntervalMs && transferPollTimer) return;
   if (transferPollTimer) {
@@ -311,6 +355,12 @@ async function startCrossDriveTransfer(dragItems, target, mode = 'copy') {
 
 function clampShelfIntoViewport() {
   if (!shelfEl) return;
+  const panel = shelfEl.querySelector('.dock-panel');
+  if (panel && expanded) {
+    const clamped = clampDockSize(dockSize.width, dockSize.height);
+    panel.style.width = `${clamped.width}px`;
+    panel.style.height = `${clamped.height}px`;
+  }
   const rect = shelfEl.getBoundingClientRect();
   const maxRight = Math.max(8, window.innerWidth - rect.width - 8);
   const maxBottom = Math.max(8, window.innerHeight - rect.height - 8);
@@ -806,8 +856,17 @@ function renderShelf() {
   else if (activeTab === 'quick') bodyHTML = renderDockQuickTabHTML();
   else bodyHTML = renderDockToolsTabHTML();
 
+  const sz = clampDockSize(dockSize.width, dockSize.height);
   shelfEl.innerHTML = `
-    <div class="shelf-panel dock-panel">
+    <div class="shelf-panel dock-panel" style="width:${sz.width}px;height:${sz.height}px;">
+      <div class="dock-resize-handle dir-w" data-resize-dir="w" title="按住拖动调整宽度（双击重置）"></div>
+      <div class="dock-resize-handle dir-e" data-resize-dir="e" title="按住拖动调整宽度（双击重置）"></div>
+      <div class="dock-resize-handle dir-n" data-resize-dir="n" title="按住拖动调整高度（双击重置）"></div>
+      <div class="dock-resize-handle dir-s" data-resize-dir="s" title="按住拖动调整高度（双击重置）"></div>
+      <div class="dock-resize-handle dir-nw" data-resize-dir="nw" title="按住拖动调整大小（双击重置）"></div>
+      <div class="dock-resize-handle dir-ne" data-resize-dir="ne" title="按住拖动调整大小（双击重置）"></div>
+      <div class="dock-resize-handle dir-sw" data-resize-dir="sw" title="按住拖动调整大小（双击重置）"></div>
+      <div class="dock-resize-handle dir-se" data-resize-dir="se" title="按住拖动调整大小（双击重置）"></div>
       <div class="shelf-head" id="shelfDragHandle" title="按住此处拖动悬浮窗位置">
         <div class="shelf-head-left">
           <span>✨</span>
@@ -1220,8 +1279,125 @@ function bindCollapsedEvents() {
   });
 }
 
+function bindDockResizeHandles() {
+  const panel = shelfEl?.querySelector('.dock-panel');
+  if (!panel) return;
+  const cursorMap = {
+    w: 'ew-resize', e: 'ew-resize',
+    n: 'ns-resize', s: 'ns-resize',
+    nw: 'nwse-resize', se: 'nwse-resize',
+    ne: 'nesw-resize', sw: 'nesw-resize',
+  };
+
+  panel.querySelectorAll('[data-resize-dir]').forEach((handle) => {
+    const dir = handle.dataset.resizeDir;
+    handle.ondblclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      saveDockSize(DEFAULT_DOCK_WIDTH, DEFAULT_DOCK_HEIGHT);
+      panel.style.width = `${dockSize.width}px`;
+      panel.style.height = `${dockSize.height}px`;
+      clampShelfIntoViewport();
+    };
+
+    const startResize = (startX, startY, isTouch) => {
+      const rect = panel.getBoundingClientRect();
+      const initW = rect.width;
+      const initH = rect.height;
+      const initRight = parseFloat(shelfEl.style.right) || 20;
+      const initBottom = parseFloat(shelfEl.style.bottom) || 20;
+      const cap = ensureCaptureEl();
+      cap.style.cursor = cursorMap[dir] || 'nwse-resize';
+      cap.classList.remove('hidden');
+      panel.classList.add('resizing');
+
+      const applyResize = (cx, cy) => {
+        const dx = cx - startX;
+        const dy = cy - startY;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        let nextW = initW;
+        let nextH = initH;
+        let nextRight = initRight;
+        let nextBottom = initBottom;
+
+        if (dir.includes('w')) {
+          const maxW = Math.max(MIN_DOCK_WIDTH, vw - initRight - 8);
+          nextW = Math.max(MIN_DOCK_WIDTH, Math.min(initW - dx, maxW));
+        } else if (dir.includes('e')) {
+          const maxW = Math.max(MIN_DOCK_WIDTH, initW + initRight - 8);
+          nextW = Math.max(MIN_DOCK_WIDTH, Math.min(initW + dx, maxW));
+          nextRight = Math.max(8, initRight - (nextW - initW));
+        }
+
+        if (dir.includes('n')) {
+          const maxH = Math.max(MIN_DOCK_HEIGHT, vh - initBottom - 8);
+          nextH = Math.max(MIN_DOCK_HEIGHT, Math.min(initH - dy, maxH));
+        } else if (dir.includes('s')) {
+          const maxH = Math.max(MIN_DOCK_HEIGHT, initH + initBottom - 8);
+          nextH = Math.max(MIN_DOCK_HEIGHT, Math.min(initH + dy, maxH));
+          nextBottom = Math.max(8, initBottom - (nextH - initH));
+        }
+
+        panel.style.width = `${Math.round(nextW)}px`;
+        panel.style.height = `${Math.round(nextH)}px`;
+        shelfEl.style.right = `${Math.round(nextRight)}px`;
+        shelfEl.style.bottom = `${Math.round(nextBottom)}px`;
+      };
+
+      const endResize = () => {
+        cap.classList.add('hidden');
+        cap.style.cursor = '';
+        panel.classList.remove('resizing');
+        const finalRect = panel.getBoundingClientRect();
+        saveDockSize(finalRect.width, finalRect.height);
+        savePosition(parseFloat(shelfEl.style.right) || 20, parseFloat(shelfEl.style.bottom) || 20);
+      };
+
+      if (!isTouch) {
+        const onMove = (ev) => applyResize(ev.clientX, ev.clientY);
+        const onUp = () => {
+          window.removeEventListener('mousemove', onMove, true);
+          window.removeEventListener('mouseup', onUp, true);
+          endResize();
+        };
+        window.addEventListener('mousemove', onMove, true);
+        window.addEventListener('mouseup', onUp, true);
+      } else {
+        const onTouchMove = (ev) => {
+          if (!ev.touches || ev.touches.length !== 1) return;
+          ev.preventDefault();
+          applyResize(ev.touches[0].clientX, ev.touches[0].clientY);
+        };
+        const onTouchEnd = () => {
+          window.removeEventListener('touchmove', onTouchMove, true);
+          window.removeEventListener('touchend', onTouchEnd, true);
+          window.removeEventListener('touchcancel', onTouchEnd, true);
+          endResize();
+        };
+        window.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+        window.addEventListener('touchend', onTouchEnd, true);
+        window.addEventListener('touchcancel', onTouchEnd, true);
+      }
+    };
+
+    handle.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      startResize(e.clientX, e.clientY, false);
+    });
+    handle.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      e.stopPropagation();
+      startResize(e.touches[0].clientX, e.touches[0].clientY, true);
+    }, { passive: true });
+  });
+}
+
 function bindExpandedEvents() {
   attachWindowRepositionDrag(shelfEl.querySelector('#shelfDragHandle'), null);
+  bindDockResizeHandles();
 
   const collapseBtn = shelfEl.querySelector('#shelfCollapse');
   if (collapseBtn) {
@@ -1259,6 +1435,7 @@ function bindTransfersTabEvents() {
     unitBtn.onclick = () => {
       transferUnit = transferUnit === 'MB' ? 'Mbps' : 'MB';
       saveJSON(SPEED_UNIT_KEY, transferUnit);
+      broadcastCrossTransfersToEmbed();
       renderShelf();
     };
   }
@@ -1812,6 +1989,42 @@ function handleWindowMessage(e) {
 
   if (msg.type === 'omnipulse-open-transfer-center') {
     openTransferCenterModal();
+    return;
+  }
+
+  if (msg.type === 'omnipulse-cross-transfers-request') {
+    embedCrossTabOpen = msg.open !== undefined ? !!msg.open : embedCrossTabOpen;
+    broadcastCrossTransfersToEmbed();
+    if (msg.refresh || embedCrossTabOpen) {
+      fetchTransferJobs(true);
+    } else {
+      scheduleTransferPoll();
+    }
+    return;
+  }
+
+  if (msg.type === 'omnipulse-cross-transfer-action') {
+    if (msg.action) {
+      runTransferAction(msg.id || '', msg.action);
+    }
+    return;
+  }
+
+  if (msg.type === 'omnipulse-cross-jump-dest') {
+    if (msg.mountId) {
+      jumpToDriveLocation(msg.mountId, msg.destDir || '/');
+    }
+    return;
+  }
+
+  if (msg.type === 'omnipulse-cross-unit-sync') {
+    const nextUnit = msg.unit === 'Mbps' ? 'Mbps' : 'MB';
+    if (nextUnit !== transferUnit) {
+      transferUnit = nextUnit;
+      saveJSON(SPEED_UNIT_KEY, transferUnit);
+      if (expanded && activeTab === 'transfers') renderShelf();
+      if (transferModalOpen) renderTransferModal();
+    }
     return;
   }
 

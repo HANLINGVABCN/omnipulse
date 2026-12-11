@@ -262,6 +262,12 @@
         else if (act === 'trash' && fm.openFileTrashPage) fm.openFileTrashPage();
         else if (act === 'reload' && fm.reload) fm.reload();
       } catch {}
+    } else if (e.data.type === 'omnipulse-cross-transfers-sync') {
+      try {
+        if (window.__OP_FM && typeof window.__OP_FM.onCrossTransfersSync === 'function') {
+          window.__OP_FM.onCrossTransfersSync(e.data.jobs || [], e.data.unit || '');
+        }
+      } catch {}
     } else if (e.data.type === 'omnipulse-shelf-drop-hover') {
       handleShelfDropHover(e.data);
     } else if (e.data.type === 'omnipulse-shelf-hover-suppress') {

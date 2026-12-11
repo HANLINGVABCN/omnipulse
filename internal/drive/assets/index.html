@@ -1651,9 +1651,25 @@ body {
 /* ============================================================
    V2 Modern Netdisk UI, Previewer, Archive Browser & Context Menu
    ============================================================ */
+.container {
+    padding: 8px 12px;
+    gap: 6px;
+}
+.header {
+    padding: 7px 14px;
+    border-radius: var(--radius);
+}
+.header-title { gap: 7px; }
+.header-title h1 { font-size: 1.02rem; }
+.header-logo { font-size: 1.18rem; }
+.disk-info { min-width: 170px; gap: 3px; }
+.disk-bar-outer { width: 170px; height: 5px; }
+.disk-text { font-size: 0.68rem; }
+.logout-btn { min-width: 32px; height: 32px; font-size: 0.9rem; }
+
 .toolbar {
-    padding: 9px 14px;
-    gap: 8px;
+    padding: 6px 12px;
+    gap: 6px;
 }
 .nav-cluster {
     display: flex;
@@ -1663,17 +1679,23 @@ body {
     min-width: 0;
 }
 .nav-mini-btn {
-    width: 30px;
-    height: 30px;
+    width: 26px;
+    height: 26px;
     padding: 0;
     justify-content: center;
-    border-radius: 7px;
+    border-radius: 6px;
     flex-shrink: 0;
-    font-size: 0.85rem;
+    font-size: 0.78rem;
 }
+.crumb { padding: 3px 6px; font-size: 0.78rem; }
 .toolbar-actions {
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
+}
+.toolbar-actions .btn {
+    padding: 5px 10px;
+    font-size: 0.77rem;
+    border-radius: 7px;
 }
 .btn-accent-solid {
     background: var(--accent);
@@ -1686,59 +1708,46 @@ body {
     background: var(--accent);
     border-color: var(--accent);
 }
-.sort-select {
-    height: 32px;
-    padding: 0 8px;
-    border: 1px solid var(--glass-border);
-    border-radius: var(--radius-sm);
-    background: rgba(255,255,255,0.04);
-    color: var(--text-primary);
-    font-size: 0.78rem;
-    font-family: var(--font);
-    outline: none;
-    cursor: pointer;
-}
-.sort-select option {
-    background: #141a2b;
-    color: #e2e8f0;
-}
-[data-resolved-mode="light"] .sort-select option {
-    background: #ffffff;
-    color: #0f172a;
-}
 
-/* Sub-bar: Category Filter Pills & Contextual Batch Action Bar */
+/* Sub-bar: Category Filter Pills + Search + View Toggle on ONE crisp row */
 .browser-subbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 7px 14px;
+    padding: 5px 12px;
     border-bottom: 1px solid var(--glass-border);
     background: rgba(255,255,255,0.015);
-    flex-wrap: wrap;
-    min-height: 42px;
+    flex-wrap: nowrap;
+    min-height: 36px;
     flex-shrink: 0;
 }
 .cat-pills {
     display: flex;
     align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
+    gap: 3px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    scrollbar-width: none;
 }
+.cat-pills::-webkit-scrollbar { display: none; }
 .cat-pill {
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-secondary);
-    font-size: 0.76rem;
-    padding: 4px 10px;
+    font-size: 0.73rem;
+    padding: 3px 8px;
     border-radius: 999px;
     cursor: pointer;
     font-family: var(--font);
     transition: all 0.14s ease;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 .cat-pill:hover {
     background: var(--glass-hover);
@@ -1750,52 +1759,71 @@ body {
     color: var(--accent);
     font-weight: 600;
 }
-.subbar-meta {
-    font-size: 0.74rem;
-    color: var(--text-muted);
-    white-space: nowrap;
+.subbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
 }
+.browser-subbar .search-input {
+    padding: 4px 10px 4px 26px;
+    font-size: 0.76rem;
+    width: 150px;
+    height: 27px;
+}
+.browser-subbar .search-input:focus { width: 190px; }
+.browser-subbar .search-icon { left: 8px; font-size: 0.7rem; }
+.browser-subbar .view-btn { padding: 3px 8px; font-size: 0.8rem; height: 27px; }
+
 .batch-bar {
     display: none;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 7px 14px;
+    gap: 6px;
+    padding: 5px 12px;
     border-bottom: 1px solid var(--accent-glow);
     background: var(--accent-dim);
     flex-wrap: wrap;
-    min-height: 42px;
+    min-height: 36px;
     flex-shrink: 0;
 }
 .batch-bar.show { display: flex; }
 .batch-bar-left {
     display: flex;
     align-items: center;
-    gap: 8px;
-    font-size: 0.8rem;
+    gap: 7px;
+    font-size: 0.76rem;
     font-weight: 600;
     color: var(--text-primary);
 }
 .batch-bar-actions {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     flex-wrap: wrap;
 }
 .batch-bar .btn {
-    padding: 4px 10px;
-    font-size: 0.76rem;
+    padding: 3px 8px;
+    font-size: 0.73rem;
 }
 
-/* Enhanced List & Grid View with Checkbox, Category Icon Tiles, Thumbnails & Hover Actions */
+/* Compact, Crisp List View: Clean Column Separation & Always-Visible Actions */
 .list-header {
-    grid-template-columns: 32px 1fr 96px 150px 124px;
+    grid-template-columns: 22px minmax(160px, 1fr) 84px 136px 110px;
+    column-gap: 14px;
     align-items: center;
-    padding: 8px 14px;
+    padding: 5px 12px;
+    font-size: 0.68rem;
+}
+.file-list {
+    padding: 4px 6px;
 }
 .file-item {
-    grid-template-columns: 32px 1fr 96px 150px 124px;
-    padding: 8px 14px;
+    grid-template-columns: 22px minmax(160px, 1fr) 84px 136px 110px;
+    column-gap: 14px;
+    padding: 4px 12px;
+    min-height: 32px;
+    border-radius: 7px;
     position: relative;
 }
 .file-check-wrap {
@@ -1804,17 +1832,17 @@ body {
     justify-content: center;
 }
 .file-check {
-    width: 17px;
-    height: 17px;
-    border-radius: 5px;
+    width: 15px;
+    height: 15px;
+    border-radius: 4px;
     border: 1.5px solid var(--text-muted);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
     color: #fff;
-    opacity: 0.35;
+    opacity: 0.45;
     transition: all 0.12s ease;
     cursor: pointer;
     flex-shrink: 0;
@@ -1830,49 +1858,45 @@ body {
     background: var(--accent);
     border-color: var(--accent);
 }
-.file-icon-badge {
-    width: 34px;
-    height: 34px;
-    border-radius: 9px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 1.15rem;
-    flex-shrink: 0;
-    background: rgba(148, 163, 184, 0.12);
-    border: 1px solid rgba(148, 163, 184, 0.16);
-    overflow: hidden;
+.file-item-name {
+    gap: 7px;
 }
-.file-icon-badge.cat-dir     { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.28); }
-.file-icon-badge.cat-image   { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.28); }
-.file-icon-badge.cat-video   { background: rgba(139, 92, 246, 0.16); border-color: rgba(139, 92, 246, 0.3); }
-.file-icon-badge.cat-audio   { background: rgba(236, 72, 153, 0.14); border-color: rgba(236, 72, 153, 0.28); }
-.file-icon-badge.cat-archive { background: rgba(249, 115, 22, 0.15); border-color: rgba(249, 115, 22, 0.3); }
-.file-icon-badge.cat-code    { background: rgba(59, 130, 246, 0.15); border-color: rgba(59, 130, 246, 0.3); }
-.file-icon-badge.cat-pdf     { background: rgba(239, 68, 68, 0.15);  border-color: rgba(239, 68, 68, 0.3); }
-
-.file-thumb-img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
+.file-icon {
+    font-size: 1.08rem;
+    width: 22px;
+    text-align: center;
+    flex-shrink: 0;
+    line-height: 1.1;
+}
+.file-name {
+    font-size: 0.81rem;
+    line-height: 1.3;
+}
+.file-size {
+    font-size: 0.73rem;
+    color: var(--text-muted);
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.file-date {
+    font-size: 0.73rem;
+    color: var(--text-muted);
+    text-align: left;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 .file-row-actions {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 3px;
-    opacity: 0;
-    transition: opacity 0.12s ease;
-}
-.file-item:hover .file-row-actions,
-.file-item.selected .file-row-actions {
+    gap: 2px;
     opacity: 1;
 }
 .row-act-btn {
-    width: 28px;
-    height: 28px;
-    border-radius: 7px;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--text-secondary);
@@ -1880,27 +1904,36 @@ body {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    font-size: 0.85rem;
+    font-size: 0.78rem;
     transition: all 0.12s ease;
 }
 .row-act-btn:hover {
-    background: rgba(255,255,255,0.09);
+    background: rgba(255,255,255,0.1);
     border-color: var(--glass-border);
     color: var(--text-primary);
 }
 
-/* Grid view refinements with real image thumbnails */
+/* Grid view: NEVER stretch into tall rectangles! Compact square-proportioned tiles */
 .file-list.grid-view {
-    grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
-    gap: 10px;
-    padding: 14px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+    grid-auto-rows: max-content;
+    align-content: start;
+    align-items: start;
+    gap: 8px;
+    padding: 10px;
 }
 .file-list.grid-view .file-item {
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 12px 10px 10px;
-    gap: 7px;
+    justify-content: flex-start;
+    height: auto;
+    min-height: 0;
+    column-gap: 0;
+    padding: 12px 8px 8px;
+    gap: 5px;
+    border-radius: 9px;
     border: 1px solid var(--glass-border);
     background: rgba(255,255,255,0.02);
 }
@@ -1914,43 +1947,124 @@ body {
 }
 .file-list.grid-view .file-check-wrap {
     position: absolute;
-    top: 8px;
-    left: 8px;
+    top: 6px;
+    left: 6px;
     z-index: 2;
 }
 .file-list.grid-view .file-item-name {
     flex-direction: column;
-    gap: 8px;
+    gap: 5px;
     width: 100%;
     align-items: center;
 }
-.file-list.grid-view .file-icon-badge {
-    width: 72px;
-    height: 60px;
-    border-radius: 10px;
-    font-size: 2rem;
+.file-list.grid-view .file-icon {
+    font-size: 2.05rem;
+    width: auto;
+    line-height: 1.15;
+    margin-top: 2px;
 }
 .file-list.grid-view .file-name {
-    font-size: 0.8rem;
+    font-size: 0.75rem;
     text-align: center;
     width: 100%;
+    line-height: 1.3;
 }
 .file-list.grid-view .file-size {
     display: block;
-    font-size: 0.7rem;
+    font-size: 0.68rem;
     color: var(--text-muted);
     text-align: center;
 }
+.file-list.grid-view .file-date {
+    display: none;
+}
 .file-list.grid-view .file-row-actions {
     position: absolute;
-    top: 6px;
-    right: 6px;
-    background: rgba(15, 20, 35, 0.82);
-    border-radius: 7px;
-    padding: 1px;
+    top: 4px;
+    right: 4px;
+    opacity: 1;
+    background: transparent;
+    padding: 0;
 }
 .file-list.grid-view .file-row-actions .row-act-btn:not([data-row-more]) {
     display: none;
+}
+
+/* Inline Cross-Drive Per-File Breakdown inside Transfer Center */
+.cross-files-box {
+    margin-top: 10px;
+    border: 1px solid var(--glass-border);
+    border-radius: var(--radius-sm);
+    background: rgba(0,0,0,0.16);
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.cross-files-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.cross-files-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+.cross-files-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+.cross-files-actions .btn {
+    padding: 3px 8px;
+    font-size: 0.73rem;
+}
+.cross-files-list {
+    max-height: 185px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+.cross-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 7px;
+    border-radius: 6px;
+    background: rgba(255,255,255,0.03);
+    font-size: 0.74rem;
+}
+.cross-file-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+}
+.cross-file-meta {
+    flex-shrink: 0;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.71rem;
+}
+.cross-agg-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(52, 211, 153, 0.14);
+    color: var(--success);
+    font-size: 0.74rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
 }
 
 /* Bottom Status Bar */
@@ -1958,11 +2072,11 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 7px 16px;
+    gap: 10px;
+    padding: 4px 12px;
     border-top: 1px solid var(--glass-border);
     background: rgba(255,255,255,0.015);
-    font-size: 0.74rem;
+    font-size: 0.71rem;
     color: var(--text-muted);
     flex-shrink: 0;
     flex-wrap: wrap;
@@ -2345,9 +2459,13 @@ body {
 [data-resolved-mode="light"] .download-list-panel,
 [data-resolved-mode="light"] .download-stats-panel,
 [data-resolved-mode="light"] .archive-list,
-[data-resolved-mode="light"] .archive-bar {
+[data-resolved-mode="light"] .archive-bar,
+[data-resolved-mode="light"] .cross-files-box {
     background: rgba(15, 23, 42, 0.03);
     border-color: rgba(15, 23, 42, 0.1);
+}
+[data-resolved-mode="light"] .cross-file-row {
+    background: rgba(255, 255, 255, 0.72);
 }
 [data-resolved-mode="light"] .download-task,
 [data-resolved-mode="light"] .link-item {
@@ -2357,12 +2475,11 @@ body {
 
 @media (max-width: 768px) {
     .list-header { display: none !important; }
-    .file-item { grid-template-columns: 28px 1fr auto auto; gap: 6px; padding: 9px 10px; }
+    .file-item { grid-template-columns: 22px 1fr auto auto; column-gap: 8px; padding: 6px 10px; }
     .file-row-actions { opacity: 1; }
     .file-row-actions .row-act-btn:not([data-row-more]) { display: none; }
-    .browser-subbar { padding: 6px 10px; }
-    .subbar-meta { display: none; }
-    .sort-select { display: none; }
+    .browser-subbar { padding: 5px 8px; flex-wrap: wrap; }
+    .browser-subbar .search-input { width: 120px; }
     .preview-nav-btn { width: 36px; height: 36px; font-size: 1rem; }
 }
     </style>
@@ -2437,28 +2554,12 @@ body {
             <button class="btn transfer-btn" onclick="openDownloadPage()" title="传输中心">⇅ 传输<span class="task-badge" id="transferBadge">0</span></button>
             <button class="btn desktop-only" onclick="openLinksPage()">🔗 链接</button>
             <button class="btn desktop-only" onclick="openFileTrashPage()" title="文件回收站"><span class="btn-icon">🗑️</span>回收站</button>
-            <select class="sort-select" id="sortSelect" onchange="onSortSelectChange(this.value)" title="排序方式">
-                <option value="name:asc">名称 ↑</option>
-                <option value="name:desc">名称 ↓</option>
-                <option value="modified:desc">最新修改</option>
-                <option value="modified:asc">最早修改</option>
-                <option value="size:desc">大小 ↓</option>
-                <option value="size:asc">大小 ↑</option>
-            </select>
-            <div class="view-toggle">
-                <button class="view-btn" data-mode="list" onclick="setViewMode('list')" title="列表视图">☰</button>
-                <button class="view-btn" data-mode="grid" onclick="setViewMode('grid')" title="网格视图">⊞</button>
-            </div>
-            <div class="search-wrap">
-                <span class="search-icon">🔍</span>
-                <input type="text" class="search-input" id="searchInput" placeholder="搜索当前目录...">
-            </div>
         </div>
     </div>
 
     <!-- File browser -->
     <div class="file-browser glass" id="browserPage">
-        <!-- Category quick filter subbar -->
+        <!-- Category quick filter + search + view toggle subbar -->
         <div class="browser-subbar" id="browserSubbar">
             <div class="cat-pills" id="catPills">
                 <button type="button" class="cat-pill active" data-cat="all" onclick="setCategoryFilter('all')">全部</button>
@@ -2469,7 +2570,16 @@ body {
                 <button type="button" class="cat-pill" data-cat="archive" onclick="setCategoryFilter('archive')">📦 压缩包</button>
                 <button type="button" class="cat-pill" data-cat="doc" onclick="setCategoryFilter('doc')">📄 文档</button>
             </div>
-            <div class="subbar-meta" id="subbarMeta">双击文件在线打开 · 右键更多操作</div>
+            <div class="subbar-controls">
+                <div class="search-wrap">
+                    <span class="search-icon">🔍</span>
+                    <input type="text" class="search-input" id="searchInput" placeholder="搜索当前目录...">
+                </div>
+                <div class="view-toggle">
+                    <button class="view-btn" data-mode="list" onclick="setViewMode('list')" title="列表视图">☰</button>
+                    <button class="view-btn" data-mode="grid" onclick="setViewMode('grid')" title="网格视图">⊞</button>
+                </div>
+            </div>
         </div>
         <!-- Contextual multi-select batch bar -->
         <div class="batch-bar" id="batchActionBar">
@@ -2518,7 +2628,7 @@ body {
         <div class="transfer-options">
             <button class="btn btn-primary transfer-option active" id="transferTabUpload" onclick="setTransferTab('upload')">📤 上传 / 远程下载</button>
             <button class="btn transfer-option" id="transferTabDownload" onclick="setTransferTab('download')">📥 本地下载</button>
-            <button class="btn transfer-option" id="transferTabCross" onclick="openCrossDriveCenterFromEmbed()">⇄ 跨盘传输队列</button>
+            <button class="btn transfer-option" id="transferTabCross" onclick="setTransferTab('cross')">⇄ 跨盘传输队列</button>
         </div>
 
         <!-- Unified Upload + Remote Download action box -->
@@ -2547,6 +2657,24 @@ body {
                     <div class="upload-action-sub">从网盘选择文件下载到本地，支持暂停、继续、速率曲线监控。</div>
                 </div>
                 <button class="btn" onclick="openDownloadFilePicker()">📥 选择文件下载</button>
+            </div>
+        </div>
+
+        <!-- Cross-drive transfer action box (cross tab only, true peer tab without popup) -->
+        <div class="upload-transfer-actions" id="crossActionBox" style="display:none;">
+            <div class="upload-action-row" style="flex-wrap:wrap;gap:8px;">
+                <div style="min-width:0;">
+                    <div class="upload-action-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <span>⇄ 跨盘传输队列</span>
+                        <span class="cross-agg-pill" id="crossAggSpeed">⚡ 0 MB/s</span>
+                    </div>
+                    <div class="upload-action-sub">跨服务器与外部云盘的后台流式复制 / 移动任务，完全独立于中转篮运行（清空中转篮不会中断）。</div>
+                </div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                    <button class="btn" onclick="crossTransferAction('', 'pause_all')">⏸ 全部暂停</button>
+                    <button class="btn" onclick="crossTransferAction('', 'resume_all')">▶ 全部继续</button>
+                    <button class="btn" onclick="requestCrossTransfersSync(true)">↻ 刷新</button>
+                </div>
             </div>
         </div>
 
@@ -2593,6 +2721,13 @@ body {
                     <div class="detail-cell"><div class="detail-label">队列已传输</div><div class="detail-value" id="dlQueueDone">0 B</div></div>
                     <div class="detail-cell"><div class="detail-label">活动任务</div><div class="detail-value" id="dlActiveFiles">0</div></div>
                     <div class="detail-cell"><div class="detail-label">错误/暂停</div><div class="detail-value" id="dlStoppedFiles">0</div></div>
+                </div>
+                <div class="cross-files-box" id="crossJobFilesBox" style="display:none;">
+                    <div class="cross-files-head">
+                        <div class="cross-files-title" id="crossJobFilesTitle">文件明细</div>
+                        <div class="cross-files-actions" id="crossJobFilesActions"></div>
+                    </div>
+                    <div class="cross-files-list" id="crossJobFilesList"></div>
                 </div>
             </div>
         </div>
@@ -8953,6 +9088,33 @@ function getVisibleFiles() {
     return arr;
 }
 
+let lastClickedFileIdx = -1;
+
+// Clicking any file or folder toggles it in multi-selection (no single-select reset!)
+function onFileClick(e, idx) {
+    if (dragSelecting || dragSelectSuppressClick) {
+        e.preventDefault();
+        dragSelectSuppressClick = false;
+        return;
+    }
+    const all = getVisibleFiles();
+    const f = all[idx];
+    if (!f) return;
+    if (e.shiftKey && selected.size > 0) {
+        const anchor = (lastClickedFileIdx >= 0 && lastClickedFileIdx < all.length)
+            ? lastClickedFileIdx
+            : all.findIndex(x => x.path === [...selected].pop());
+        const base = anchor >= 0 ? anchor : idx;
+        const lo = Math.min(base, idx), hi = Math.max(base, idx);
+        for (let i = lo; i <= hi; i++) selected.add(all[i].path);
+    } else {
+        if (selected.has(f.path)) selected.delete(f.path);
+        else selected.add(f.path);
+    }
+    lastClickedFileIdx = idx;
+    syncSelectedFileItems();
+}
+
 function onCheckboxClick(e, idx) {
     e.preventDefault();
     e.stopPropagation();
@@ -8960,6 +9122,7 @@ function onCheckboxClick(e, idx) {
     if (!f) return;
     if (selected.has(f.path)) selected.delete(f.path);
     else selected.add(f.path);
+    lastClickedFileIdx = idx;
     syncSelectedFileItems();
 }
 
@@ -9020,11 +9183,9 @@ function updateSelectionUI() {
         headerChk.textContent = allSel ? '✓' : '';
     }
 
-    const subbar = document.getElementById('browserSubbar');
     const batchBar = document.getElementById('batchActionBar');
-    if (subbar && batchBar) {
+    if (batchBar) {
         batchBar.classList.toggle('show', count > 0);
-        subbar.style.display = count > 0 ? 'none' : '';
     }
     if (count > 0) {
         const selItems = [...selected].map(p => files.find(x => x.path === p)).filter(Boolean);
@@ -9089,16 +9250,10 @@ function renderFiles() {
         const sel = isSel ? ' selected' : '';
         const cut = clipboard && clipboard.action === 'cut' && clipboard.paths.includes(f.path) ? ' cut' : '';
         const pinned = curPath === '/' && f.isDir && pinnedFolders.includes(f.path) ? ' pinned' : '';
-        const cat = fileCategory(f);
         const icon = fileIcon(f);
         const size = f.isDir ? '文件夹' : fmtSize(f.size);
         const escapedPath = escAttr(f.path);
         const pinBadge = pinned ? '<span class="pin-badge" title="已置顶">📌</span>' : '';
-
-        let iconInner = icon;
-        if (viewMode === 'grid' && isImageFile(f) && (f.size || 0) <= 20 * 1024 * 1024) {
-            iconInner = `<img class="file-thumb-img" loading="lazy" src="${escAttr(previewUrlForPath(f.path))}" alt="" onerror="this.replaceWith(document.createTextNode('${icon}'))">`;
-        }
 
         const quickActions = `
             <div class="file-row-actions">
@@ -9114,7 +9269,7 @@ function renderFiles() {
             style="animation-delay:${Math.min(i * 10, 180)}ms">
             <span class="file-check-wrap" onclick="onCheckboxClick(event,${i})"><span class="file-check">${isSel ? '✓' : ''}</span></span>
             <div class="file-item-name">
-                <span class="file-icon-badge cat-${cat}">${iconInner}</span>
+                <span class="file-icon">${icon}</span>
                 <span class="file-name" title="${escAttr(f.name)}">${esc(f.name)}</span>
                 ${pinBadge}
             </div>
@@ -9359,8 +9514,10 @@ async function startModalRemoteDownloads() {
     if (lastErr) toast(lastErr, 'error');
 }
 
-/* ---- Merged Transfer Tab (Upload + Remote Download unified) ---- */
+/* ---- Peer 3-Tab Transfer Center (Upload/Remote | Local Download | Cross-Drive Inline) ---- */
 currentTransferTab = 'upload';
+let crossTransferJobs = [];
+let selectedCrossJobId = '';
 
 function transferTabText(tab = currentTransferTab) {
     const map = { upload: '上传 / 远程下载', remote: '上传 / 远程下载', download: '本地下载', cross: '跨盘传输' };
@@ -9370,6 +9527,264 @@ function transferTabText(tab = currentTransferTab) {
 function transferTabIcon(tab = currentTransferTab) {
     const map = { upload: '📤', remote: '📤', download: '📥', cross: '⇄' };
     return map[tab] || '⇅';
+}
+
+function crossJobStatusMeta(st) {
+    switch (st) {
+        case 'running': return { label: '传输中', color: 'var(--accent)', icon: '⚡' };
+        case 'paused': return { label: '已暂停', color: '#f59e0b', icon: '⏸' };
+        case 'done': return { label: '已完成', color: 'var(--success)', icon: '✓' };
+        case 'canceled': return { label: '已取消', color: 'var(--danger)', icon: '✕' };
+        case 'error': return { label: '异常', color: 'var(--danger)', icon: '⚠️' };
+        default: return { label: st || '等待中', color: 'var(--text-muted)', icon: '⏳' };
+    }
+}
+
+function crossJobPct(job) {
+    if (!job) return 0;
+    if (job.status === 'done') return 100;
+    if ((job.bytes_total || 0) > 0) return Math.min(100, ((job.bytes_done || 0) / job.bytes_total) * 100);
+    if ((job.total_files || 0) > 0) return Math.min(100, ((job.done_files || 0) / job.total_files) * 100);
+    return 0;
+}
+
+function visibleCrossJobs() {
+    return crossTransferJobs.filter(j => {
+        if (currentTransferFilter === 'active') return j.status === 'running' || j.status === 'paused';
+        if (currentTransferFilter === 'done') return j.status === 'done' || j.status === 'canceled' || j.status === 'error';
+        return true;
+    });
+}
+
+function selectedCrossJob() {
+    const vis = visibleCrossJobs();
+    return vis.find(j => j.id === selectedCrossJobId)
+        || crossTransferJobs.find(j => j.id === selectedCrossJobId)
+        || vis[0]
+        || null;
+}
+
+function requestCrossTransfersSync(refresh = false) {
+    if (!window.parent || window.parent === window) return;
+    try {
+        const isCrossOpen = currentView === 'download' && currentTransferTab === 'cross';
+        window.parent.postMessage({
+            type: 'omnipulse-cross-transfers-request',
+            open: isCrossOpen,
+            refresh: !!refresh,
+        }, window.location.origin);
+    } catch {}
+}
+
+function crossTransferAction(id, action) {
+    if (!window.parent || window.parent === window) {
+        return toast('跨盘传输仅在 OmniPulse 多盘控制台可用', 'info');
+    }
+    try {
+        window.parent.postMessage({
+            type: 'omnipulse-cross-transfer-action',
+            id: id || '',
+            action,
+        }, window.location.origin);
+    } catch {}
+}
+
+function crossJumpToDest(mountId, destDir) {
+    if (!window.parent || window.parent === window || !mountId) return;
+    try {
+        window.parent.postMessage({
+            type: 'omnipulse-cross-jump-dest',
+            mountId,
+            destDir: destDir || '/',
+        }, window.location.origin);
+    } catch {}
+}
+
+function onCrossTransfersSync(jobs, unit) {
+    crossTransferJobs = Array.isArray(jobs) ? jobs : [];
+    if (unit && (unit === 'MB' || unit === 'Mbps') && unit !== downloadUnit) {
+        downloadUnit = unit;
+        localStorage.setItem('fm_download_unit', downloadUnit);
+    }
+    updateTransferBadge();
+    if (currentView === 'download' && currentTransferTab === 'cross') {
+        if (!visibleCrossJobs().some(j => j.id === selectedCrossJobId)) {
+            selectedCrossJobId = visibleCrossJobs()[0]?.id || '';
+        }
+        renderCrossTransferQueue();
+        renderCrossTransferDetails(selectedCrossJob());
+    }
+}
+
+function renderCrossTransferQueue() {
+    const list = document.getElementById('downloadQueueList');
+    const count = document.getElementById('downloadQueueCount');
+    if (!list || !count) return;
+    const vis = visibleCrossJobs();
+    if (!vis.some(j => j.id === selectedCrossJobId)) {
+        selectedCrossJobId = vis[0]?.id || '';
+    }
+    count.textContent = `${vis.length} 个跨盘任务`;
+
+    const aggBps = crossTransferJobs
+        .filter(j => j.status === 'running')
+        .reduce((s, j) => s + (Number(j.current_bps) || 0), 0);
+    const aggEl = document.getElementById('crossAggSpeed');
+    if (aggEl) aggEl.textContent = `⚡ ${fmtDownloadSpeed(aggBps)}`;
+
+    const clearBtn = document.getElementById('clearFinishedBtn');
+    const clearTrashBtn = document.getElementById('clearTrashBtn');
+    if (clearBtn) clearBtn.style.display = '';
+    if (clearTrashBtn) clearTrashBtn.style.display = 'none';
+
+    if (!vis.length) {
+        list.innerHTML = `<div class="empty-state">
+            <div class="empty-icon">⇄</div>
+            <div class="empty-text">${crossTransferJobs.length ? '当前筛选下没有跨盘任务' : '暂无跨盘传输任务'}</div>
+            <div style="font-size:0.75rem;color:var(--text-muted);text-align:center;">通过右下角悬浮助手的「中转篮」跨盘复制或移动文件后，任务会独立在此展示</div>
+        </div>`;
+        renderCrossTransferTotals();
+        return;
+    }
+
+    list.innerHTML = vis.map(job => {
+        const pct = crossJobPct(job);
+        const sm = crossJobStatusMeta(job.status);
+        const active = selectedCrossJobId === job.id ? ' active' : '';
+        const modeTag = job.mode === 'move' ? '移动' : '复制';
+        const routeTitle = `${job.source_summary || '来源'} → ${job.dest_name || ''}:${job.dest_dir || '/'}`;
+        let actions = '';
+        if (job.status === 'running') {
+            actions = `<button class="btn" data-cx-act="pause" data-cx-id="${escAttr(job.id)}" title="暂停">⏸</button>
+                <button class="btn btn-danger" data-cx-act="cancel" data-cx-id="${escAttr(job.id)}" title="取消">✕</button>`;
+        } else if (job.status === 'paused') {
+            actions = `<button class="btn btn-primary" data-cx-act="resume" data-cx-id="${escAttr(job.id)}" title="继续">▶</button>
+                <button class="btn btn-danger" data-cx-act="cancel" data-cx-id="${escAttr(job.id)}" title="取消">✕</button>`;
+        } else if (job.status === 'error' || job.status === 'canceled') {
+            actions = `<button class="btn" data-cx-act="retry" data-cx-id="${escAttr(job.id)}" title="重试">🔄</button>
+                <button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="删除">🗑</button>`;
+        } else {
+            actions = `<button class="btn" data-cx-jump="${escAttr(job.dest_mount_id || '')}" data-cx-dir="${escAttr(job.dest_dir || '/')}" title="打开目标目录">📂</button>
+                <button class="btn btn-danger" data-cx-act="delete" data-cx-id="${escAttr(job.id)}" title="删除">🗑</button>`;
+        }
+        return `<div class="download-task${active}" data-cx-job="${escAttr(job.id)}">
+            <div class="download-task-top">
+                <span class="download-task-drag">⇄</span>
+                <div class="download-task-name" title="${escAttr(routeTitle)}">[${modeTag}] ${esc(routeTitle)}</div>
+                <div class="download-task-actions">${actions}</div>
+            </div>
+            <div class="download-task-meta">
+                <span class="download-task-kind" style="color:${sm.color}">${sm.icon} ${sm.label} · ${job.done_files || 0}/${job.total_files || 0} 项</span>
+                <span>${pct.toFixed(1)}%</span>
+            </div>
+            <div class="download-task-bar"><div class="download-task-fill" style="width:${pct.toFixed(1)}%"></div></div>
+            <div class="download-task-meta">
+                <span>${fmtSize(job.bytes_done || 0)} / ${job.bytes_total > 0 ? fmtSize(job.bytes_total) : '计算中'}</span>
+                <span>${job.status === 'running' ? fmtDownloadSpeed(job.current_bps || 0) : (job.avg_bps > 0 ? '均 ' + fmtDownloadSpeed(job.avg_bps) : '--')}</span>
+            </div>
+        </div>`;
+    }).join('');
+
+    list.querySelectorAll('[data-cx-job]').forEach(el => {
+        el.onclick = (e) => {
+            if (e.target.closest('button')) return;
+            selectedCrossJobId = el.getAttribute('data-cx-job');
+            renderCrossTransferQueue();
+            renderCrossTransferDetails(selectedCrossJob());
+        };
+    });
+    list.querySelectorAll('[data-cx-act]').forEach(btn => {
+        btn.onclick = (e) => {
+            e.stopPropagation();
+            crossTransferAction(btn.getAttribute('data-cx-id'), btn.getAttribute('data-cx-act'));
+        };
+    });
+    list.querySelectorAll('[data-cx-jump]').forEach(btn => {
+        btn.onclick = (e) => {
+            e.stopPropagation();
+            crossJumpToDest(btn.getAttribute('data-cx-jump'), btn.getAttribute('data-cx-dir') || '/');
+        };
+    });
+    renderCrossTransferTotals();
+}
+
+function renderCrossTransferDetails(job) {
+    const sm = job ? crossJobStatusMeta(job.status) : { label: '等待任务', color: 'var(--text-muted)' };
+    const pct = crossJobPct(job);
+    const title = job ? `[${job.mode === 'move' ? '移动' : '复制'}] ${job.source_summary || '来源'} → ${job.dest_name || ''}:${job.dest_dir || '/'}` : '暂无跨盘任务';
+    setTextIfExists('downloadTransferName', title);
+    setTextIfExists('downloadTransferStatus', job ? `${sm.label}${job.current_item ? ' · ' + job.current_item : ''}` : '等待跨盘任务');
+    const stEl = document.getElementById('downloadTransferStatus');
+    if (stEl) stEl.style.color = sm.color;
+    setTextIfExists('dlCur', fmtDownloadSpeed(job && job.status === 'running' ? (job.current_bps || 0) : 0));
+    setTextIfExists('dlAvg', fmtDownloadSpeed(job ? (job.avg_bps || 0) : 0));
+    setTextIfExists('dlMax', fmtDownloadSpeed(job ? (job.max_bps || 0) : 0));
+    setTextIfExists('dlPct', job ? pct.toFixed(1) + '%' : '0%');
+    setTextIfExists('dlDone', job ? fmtSize(job.bytes_done || 0) : '0 B');
+    setTextIfExists('dlTotal', job && job.bytes_total > 0 ? fmtSize(job.bytes_total) : '未知');
+    setTextIfExists('dlElapsed', job ? fmtDuration(job.elapsed_sec || 0) : '0 s');
+    setTextIfExists('dlEta', job && job.eta_sec > 0 && job.status === 'running' ? fmtDuration(job.eta_sec) : '--');
+    const bar = document.getElementById('dlBar');
+    if (bar) bar.style.width = pct.toFixed(1) + '%';
+
+    const samples = Array.isArray(job?.samples) ? job.samples.map(s => ({ t: Number(s.t) || 0, bps: Number(s.bps) || 0 })) : [];
+    drawDownloadChart({ samples });
+    renderCrossTransferTotals();
+
+    const box = document.getElementById('crossJobFilesBox');
+    const fTitle = document.getElementById('crossJobFilesTitle');
+    const fActs = document.getElementById('crossJobFilesActions');
+    const fList = document.getElementById('crossJobFilesList');
+    if (!box) return;
+    if (!job) {
+        box.style.display = 'none';
+        return;
+    }
+    box.style.display = 'flex';
+    const filesArr = Array.isArray(job.files) ? job.files : [];
+    if (fTitle) fTitle.textContent = `文件明细 (${job.done_files || 0} / ${job.total_files || filesArr.length})`;
+    if (fActs) {
+        fActs.innerHTML = [
+            job.status === 'running' ? `<button class="btn" onclick="crossTransferAction('${escAttr(job.id)}','pause')">⏸ 暂停</button>` : '',
+            job.status === 'paused' ? `<button class="btn btn-primary" onclick="crossTransferAction('${escAttr(job.id)}','resume')">▶ 继续</button>` : '',
+            (job.status === 'running' || job.status === 'paused') ? `<button class="btn btn-danger" onclick="crossTransferAction('${escAttr(job.id)}','cancel')">✕ 取消</button>` : '',
+            (job.status === 'error' || job.status === 'canceled') ? `<button class="btn" onclick="crossTransferAction('${escAttr(job.id)}','retry')">🔄 重试</button>` : '',
+            job.dest_mount_id ? `<button class="btn" onclick="crossJumpToDest('${escAttr(job.dest_mount_id)}','${escAttr(job.dest_dir || '/')}')">📂 打开目标目录</button>` : '',
+        ].join('');
+    }
+    if (fList) {
+        if (!filesArr.length) {
+            fList.innerHTML = `<div style="font-size:0.74rem;color:var(--text-muted);padding:6px 2px;">${job.errors?.length ? '⚠️ ' + esc(job.errors[0]) : '正在扫描文件列表...'}</div>`;
+        } else {
+            fList.innerHTML = filesArr.map(f => {
+                const fs = crossJobStatusMeta(f.status);
+                const fpct = f.size > 0 ? Math.min(100, Math.round(((f.done || 0) / f.size) * 100)) : (f.status === 'done' ? 100 : 0);
+                const meta = f.error ? `⚠️ ${f.error}` : (f.is_dir ? `目录 · ${fs.label}` : `${fpct}% · ${fmtSize(f.done || 0)} / ${fmtSize(f.size || 0)}`);
+                return `<div class="cross-file-row">
+                    <span>${fs.icon}</span>
+                    <span class="cross-file-name" title="${escAttr(f.src_path || f.name)}">${esc(f.name || f.src_path || '')}</span>
+                    <span class="cross-file-meta" style="${f.error ? 'color:var(--danger)' : ''}">${esc(meta)}</span>
+                </div>`;
+            }).join('');
+        }
+    }
+}
+
+function renderCrossTransferTotals() {
+    const totalFiles = crossTransferJobs.reduce((s, j) => s + (Number(j.total_files) || 0), 0);
+    const totalBytes = crossTransferJobs.reduce((s, j) => s + (Number(j.bytes_total) || 0), 0);
+    const doneBytes = crossTransferJobs.reduce((s, j) => s + (Number(j.bytes_done) || 0), 0);
+    const finished = crossTransferJobs.filter(j => j.status === 'done').length;
+    const active = crossTransferJobs.filter(j => j.status === 'running').length;
+    const stopped = crossTransferJobs.filter(j => ['paused', 'error', 'canceled'].includes(j.status)).length;
+    setTextIfExists('dlTotalFiles', String(totalFiles));
+    setTextIfExists('dlTotalBytes', fmtSize(totalBytes));
+    setTextIfExists('dlFinishedFiles', String(finished));
+    setTextIfExists('dlQueueDone', fmtSize(doneBytes));
+    setTextIfExists('dlActiveFiles', String(active));
+    setTextIfExists('dlStoppedFiles', String(stopped));
+    const toggle = document.getElementById('downloadUnitToggle');
+    if (toggle) toggle.textContent = downloadUnit === 'MB' ? 'MB/s' : 'Mbps';
 }
 
 function visibleTransferTasks() {
@@ -9382,16 +9797,47 @@ function visibleTransferTasks() {
     });
 }
 
+const _origRenderDownloadQueue = renderDownloadQueue;
+renderDownloadQueue = function() {
+    if (currentTransferTab === 'cross') return renderCrossTransferQueue();
+    return _origRenderDownloadQueue();
+};
+
+const _origRenderDownloadDetails = renderDownloadDetails;
+renderDownloadDetails = function(task) {
+    if (currentTransferTab === 'cross') return renderCrossTransferDetails(selectedCrossJob());
+    const box = document.getElementById('crossJobFilesBox');
+    if (box) box.style.display = 'none';
+    return _origRenderDownloadDetails(task);
+};
+
+const _origToggleDownloadUnit = toggleDownloadUnit;
+toggleDownloadUnit = function() {
+    _origToggleDownloadUnit();
+    if (window.parent && window.parent !== window) {
+        try {
+            window.parent.postMessage({ type: 'omnipulse-cross-unit-sync', unit: downloadUnit }, window.location.origin);
+        } catch {}
+    }
+    if (currentTransferTab === 'cross') {
+        renderCrossTransferQueue();
+        renderCrossTransferDetails(selectedCrossJob());
+    }
+};
+
+const _origShowBrowserPage = showBrowserPage;
+showBrowserPage = function(force = false, opts = {}) {
+    _origShowBrowserPage(force, opts);
+    requestCrossTransfersSync(false);
+};
+
 function setTransferTab(tab) {
     if (tab === 'remote') tab = 'upload';
-    if (tab === 'cross') {
-        openCrossDriveCenterFromEmbed();
-        return;
-    }
-    currentTransferTab = tab === 'download' ? 'download' : 'upload';
+    currentTransferTab = ['upload', 'download', 'cross'].includes(tab) ? tab : 'upload';
     [
         ['transferTabUpload', 'upload'],
         ['transferTabDownload', 'download'],
+        ['transferTabCross', 'cross'],
     ].forEach(([id, value]) => {
         const el = document.getElementById(id);
         if (!el) return;
@@ -9401,25 +9847,38 @@ function setTransferTab(tab) {
     });
     const uploadBox = document.getElementById('uploadActionBox');
     const downloadBox = document.getElementById('downloadActionBox');
+    const crossBox = document.getElementById('crossActionBox');
     if (uploadBox) uploadBox.style.display = currentTransferTab === 'upload' ? 'block' : 'none';
     if (downloadBox) downloadBox.style.display = currentTransferTab === 'download' ? 'block' : 'none';
+    if (crossBox) crossBox.style.display = currentTransferTab === 'cross' ? 'block' : 'none';
+
+    const trashFilterBtn = document.getElementById('transferFilterTrash');
+    if (trashFilterBtn) trashFilterBtn.style.display = currentTransferTab === 'cross' ? 'none' : '';
+    if (currentTransferTab === 'cross' && currentTransferFilter === 'trash') {
+        setTransferFilter('all');
+    }
+
     const title = document.querySelector('.download-list-title');
     if (title) title.textContent = `${transferTabText()}任务`;
+
+    if (currentTransferTab === 'cross') {
+        requestCrossTransfersSync(true);
+        if (!visibleCrossJobs().some(j => j.id === selectedCrossJobId)) {
+            selectedCrossJobId = visibleCrossJobs()[0]?.id || '';
+        }
+        renderCrossTransferQueue();
+        renderCrossTransferDetails(selectedCrossJob());
+        return;
+    }
+
+    requestCrossTransfersSync(false);
+    const box = document.getElementById('crossJobFilesBox');
+    if (box) box.style.display = 'none';
     if (!visibleTransferTasks().some(t => t.id === selectedDownloadId)) {
         selectedDownloadId = visibleTransferTasks()[0]?.id || '';
     }
     renderDownloadQueue();
     renderDownloadDetails(selectedDownloadTask());
-}
-
-function openCrossDriveCenterFromEmbed() {
-    if (window.parent && window.parent !== window) {
-        try {
-            window.parent.postMessage({ type: 'omnipulse-open-transfer-center' }, window.location.origin);
-            return;
-        } catch {}
-    }
-    toast('跨盘传输中心仅在 OmniPulse 多机网盘控制台可用', 'info');
 }
 
 async function startRemoteDownload() {
@@ -9448,6 +9907,10 @@ async function startRemoteDownload() {
 }
 
 async function clearFinishedDownloads() {
+    if (currentTransferTab === 'cross') {
+        crossTransferAction('', 'clear_finished');
+        return;
+    }
     const items = downloadTasks.filter(t => {
         const k = taskKind(t);
         const inTab = currentTransferTab === 'upload' ? (k === 'upload' || k === 'remote') : (k === currentTransferTab);
@@ -9525,6 +9988,14 @@ function notifyParentDriveState() {
 const _origUpdateTransferBadge = updateTransferBadge;
 updateTransferBadge = function() {
     _origUpdateTransferBadge();
+    const badge = document.getElementById('transferBadge');
+    if (badge) {
+        const localActive = downloadTasks.filter(t => !t.trashed && (t.status === 'downloading' || t.status === 'queued' || t.status === 'paused')).length;
+        const crossActive = crossTransferJobs.filter(j => j.status === 'running' || j.status === 'paused').length;
+        const total = localActive + crossActive;
+        badge.textContent = String(total);
+        badge.classList.toggle('show', total > 0);
+    }
     notifyParentDriveState();
 };
 
@@ -9537,6 +10008,7 @@ Object.assign(window.__OP_FM, {
     openLinksPage: () => openLinksPage(),
     openFileTrashPage: () => openFileTrashPage(),
     showBrowserPage: () => showBrowserPage(),
+    onCrossTransfersSync: (jobs, unit) => onCrossTransfersSync(jobs, unit),
     getLocalTransfers: () => downloadTasks.filter(t => !t.trashed).map(t => ({
         id: t.id, kind: t.kind || 'download', name: t.name, status: t.status,
         loaded: t.loaded || 0, size: t.size || 0, lastBps: t.lastBps || 0,
@@ -9550,12 +10022,12 @@ document.addEventListener('DOMContentLoaded', () => {
             if (e.target === pv || e.target.id === 'previewStage') closeMediaPreview();
         });
     }
-    const sel = document.getElementById('sortSelect');
-    if (sel) sel.value = `${sortBy}:${sortOrder}`;
     // Hide cross-drive tab if running standalone outside OmniPulse
     const crossTab = document.getElementById('transferTabCross');
     if (crossTab && !(window.parent && window.parent !== window)) {
         crossTab.style.display = 'none';
+    } else {
+        requestCrossTransfersSync(false);
     }
 });
 </script>

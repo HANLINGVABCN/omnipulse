@@ -8,7 +8,7 @@ import {
   registerDriveDockHooks,
   setDriveShelfVisible,
   updateDriveDockMounts,
-} from '../drive-shelf.js?v=97';
+} from '../drive-shelf.js?v=98';
 
 let driveContainer = null;
 let driveMounts = [];
@@ -1096,32 +1096,32 @@ function openExternalMountModal(existing) {
 // ==================== 3. Seamless Opened Drive View (Unified webdav-filemanager for Nodes & Cloud) ====================
 
 function renderQuickDriveRailHTML(currentMount) {
-  const activeXfr = getActiveTransferCount();
   return `
     <div class="drive-quick-rail" id="driveQuickRail">
       <a class="dqr-pill home" data-nav href="/drive" title="返回全部存储根目录">🏠 全部</a>
-      <div class="dqr-scroll">
-        ${driveMounts.map((item) => {
-          const active = currentMount && item.id === currentMount.id;
-          const st = driveStatusInfo(item);
-          const km = kindMeta(item.kind);
-          return `
-            <button type="button"
-              class="dqr-pill ${active ? 'active' : ''}"
-              data-switch-mount="${esc(item.mount_name)}"
-              data-mount-id="${esc(item.id)}"
-              data-mount-name="${esc(item.mount_name)}"
-              title="点击切换到「${esc(item.mount_name)}」（也支持从中转篮直接拖文件到此盘！）">
-              <span class="drive-dot ${st.led === 'online' ? 'on' : (st.led === 'offline' ? 'err' : 'off')}"></span>
-              <span class="dqr-name">${esc(item.mount_name)}</span>
-              <span class="dqr-kind">${esc(km.short)}</span>
-            </button>
-          `;
-        }).join('')}
+      <div class="dqr-scroll-wrap">
+        <button type="button" class="dqr-arrow left" id="dqrScrollLeft" title="向左滚动驱动器列表">‹</button>
+        <div class="dqr-scroll" id="dqrScrollTrack">
+          ${driveMounts.map((item) => {
+            const active = currentMount && item.id === currentMount.id;
+            const st = driveStatusInfo(item);
+            const km = kindMeta(item.kind);
+            return `
+              <button type="button"
+                class="dqr-pill ${active ? 'active' : ''}"
+                data-switch-mount="${esc(item.mount_name)}"
+                data-mount-id="${esc(item.id)}"
+                data-mount-name="${esc(item.mount_name)}"
+                title="点击切换到「${esc(item.mount_name)}」（也支持从中转篮直接拖文件到此盘！）">
+                <span class="drive-dot ${st.led === 'online' ? 'on' : (st.led === 'offline' ? 'err' : 'off')}"></span>
+                <span class="dqr-name">${esc(item.mount_name)}</span>
+                <span class="dqr-kind">${esc(km.short)}</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+        <button type="button" class="dqr-arrow right" id="dqrScrollRight" title="向右滚动驱动器列表">›</button>
       </div>
-      <button type="button" class="dqr-pill xfr" id="dqrTransferBtn" title="打开跨盘传输中心">
-        ⇅ 传输<span class="opfm-xfr-badge ${activeXfr > 0 ? 'show' : ''}">${activeXfr}</span>
-      </button>
     </div>
   `;
 }
@@ -1134,8 +1134,42 @@ function bindQuickDriveRailEvents() {
       if (target) navigateTo(`drive/${encodeURIComponent(target)}`);
     };
   });
-  const xfrBtn = driveContainer.querySelector('#dqrTransferBtn');
-  if (xfrBtn) xfrBtn.onclick = () => openTransferCenterModal();
+
+  const track = driveContainer.querySelector('#dqrScrollTrack');
+  const leftBtn = driveContainer.querySelector('#dqrScrollLeft');
+  const rightBtn = driveContainer.querySelector('#dqrScrollRight');
+  if (!track) return;
+
+  const syncArrows = () => {
+    const overflow = track.scrollWidth > track.clientWidth + 2;
+    if (leftBtn) leftBtn.classList.toggle('show', overflow && track.scrollLeft > 2);
+    if (rightBtn) rightBtn.classList.toggle('show', overflow && (track.scrollLeft + track.clientWidth < track.scrollWidth - 2));
+  };
+
+  // Allow mouse wheel to scroll the drive rail horizontally effortlessly
+  track.addEventListener('wheel', (e) => {
+    if (track.scrollWidth <= track.clientWidth + 1) return;
+    if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+      e.preventDefault();
+      track.scrollLeft += e.deltaY;
+      syncArrows();
+    }
+  }, { passive: false });
+
+  track.addEventListener('scroll', syncArrows, { passive: true });
+  if (leftBtn) leftBtn.onclick = () => { track.scrollBy({ left: -240, behavior: 'smooth' }); };
+  if (rightBtn) rightBtn.onclick = () => { track.scrollBy({ left: 240, behavior: 'smooth' }); };
+
+  // Ensure active drive pill is visible on initial mount
+  const activePill = track.querySelector('.dqr-pill.active');
+  if (activePill) {
+    try { activePill.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch {}
+  }
+  requestAnimationFrame(syncArrows);
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(syncArrows);
+    ro.observe(track);
+  }
 }
 
 function mountFullDriveIframe(m, iframeKey, iframeSrc) {
