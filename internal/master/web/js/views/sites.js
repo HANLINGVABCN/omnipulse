@@ -577,7 +577,7 @@ function renderSitesNodeDetail(container, nv) {
   const missingStrictPorts = [];
   if (nv.strict_whitelist && hasActiveWork) {
     if (!isStrictPortOpen(httpPort)) missingStrictPorts.push(httpPort);
-    const needHTTPS = st.custom_caddyfile_mode || activeSites.some(s => s.custom_block_mode || getEffectiveTLSMode(s) !== 'off');
+    const needHTTPS = st.custom_caddyfile_mode || activeSites.some(s => getEffectiveTLSMode(s) !== 'off');
     if (needHTTPS && httpsPort !== httpPort && !isStrictPortOpen(httpsPort)) missingStrictPorts.push(httpsPort);
   }
 
@@ -625,7 +625,7 @@ function renderSitesNodeDetail(container, nv) {
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
       ${caddyBadge}
       ${fwBadge}
-      ${st.custom_caddyfile_mode ? `<span class="badge warn">📝 当前由全局总配置接管</span>` : ''}
+      ${st.custom_caddyfile_mode ? `<span class="badge warn">📝 存在待同步的旧版总配置</span>` : ''}
       ${nv.public_ipv4 ? `<span class="badge mono" style="cursor:pointer" id="btnCopyNodeIP" title="点击复制此机器公网 IP">📌 此机器 IP: ${esc(nv.public_ipv4)} 📋</span>` : ''}
     </div>
 
@@ -649,7 +649,7 @@ function renderSitesNodeDetail(container, nv) {
 
     <div class="sub-tabs" style="margin-bottom:10px">
       <button class="tab-btn ${sitesViewTab === 'list' ? 'active' : ''}" data-sv-tab="list">📋 站点列表 (${sitesList.length})</button>
-      <button class="tab-btn ${sitesViewTab === 'caddyfile' ? 'active' : ''}" data-sv-tab="caddyfile">📝 全局总配置 (Caddyfile)${st.custom_caddyfile_mode ? ' · 接管中' : ''}</button>
+      <button class="tab-btn ${sitesViewTab === 'caddyfile' ? 'active' : ''}" data-sv-tab="caddyfile">📝 全局总配置 (Caddyfile)${st.custom_caddyfile_mode ? ' · 待同步' : ''}</button>
       <button class="tab-btn ${sitesViewTab === 'certs' ? 'active' : ''}" data-sv-tab="certs">🔐 证书管理 (CF / 泛域名 · ${cachedCerts.length})</button>
       ${caddyInstalled ? `<button class="tab-btn ${sitesViewTab === 'settings' ? 'active' : ''}" data-sv-tab="settings">⚙️ 引擎设置</button>` : ''}
       ${caddyInstalled ? `<button class="tab-btn ${sitesViewTab === 'logs' ? 'active' : ''}" data-sv-tab="logs">📋 访问日志</button>` : ''}
@@ -749,7 +749,7 @@ function paintSitesListPane(host, nv, rootContainer, openNewSite, onReload) {
   host.innerHTML = `
     ${st.custom_caddyfile_mode ? `
       <div class="callout-warn" style="margin-bottom:10px;font-size:12px">
-        📝 当前机器处于<strong>「全局总配置接管模式」</strong>，站点列表的变更暂不会覆盖全局总配置。如需切回由各站点自动汇总，请前往上方「📝 全局总配置」页点击切回。
+        📝 检测到旧版独立总配置：请前往上方「📝 全局总配置」点击「🚀 保存并生效」，即可自动拆解并同步到站点列表与引擎设置。
       </div>` : ''}
     <div class="compact-panel">
       <div class="table-wrap"><table class="table">
@@ -957,6 +957,8 @@ function renderSingleSiteEditorPage(container, nv, onReloadAll) {
       s.basic_auth_user = seBody.querySelector('#sfAuthUser')?.value.trim() || '';
       s.basic_auth_pass = seBody.querySelector('#sfAuthPass')?.value || '';
     }
+    const extraEl = seBody.querySelector('#sfExtra');
+    if (extraEl) s.extra_directives = extraEl.value;
   };
 
   const collectConfigIntoState = () => {
@@ -996,7 +998,12 @@ function renderSingleSiteEditorPage(container, nv, onReloadAll) {
         if (r.site) {
           const prevCert = s.custom_cert_pem || '';
           const prevKey = s.custom_key_pem || '';
-          Object.assign(s, r.site, { basic_auth_pass: '' });
+          Object.assign(s, {
+            upstream: '', root_dir: '', cert_id: '', cert_name: '',
+            basic_auth_user: '', extra_directives: '', remark: '',
+            max_body_mb: 0, upstream_insecure: false, spa_fallback: false, dir_browse: false,
+            has_basic_auth: false, has_custom_cert: false,
+          }, r.site, { basic_auth_pass: '' });
           if (s.tls_mode === 'custom') {
             if (!s.custom_cert_pem && prevCert) s.custom_cert_pem = prevCert;
             if (!s.custom_key_pem && prevKey) s.custom_key_pem = prevKey;
@@ -1217,14 +1224,19 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
             </div>
           </div>
 
+          <details ${s.extra_directives ? 'open' : ''}>
+            <summary style="cursor:pointer;font-size:12px;color:var(--ui-text-2)">🔧 附加 Caddyfile 指令（与「📄 配置文件」双向同步，可快速增改 <code>header</code> / <code>request_header</code> / 路径 <code>redir</code> 等指令）</summary>
+            <textarea id="sfExtra" class="input mono" rows="3" spellcheck="false" style="margin-top:6px;font-size:11.5px;white-space:pre" placeholder="例如：&#10;header X-Robots-Tag noindex&#10;redir / /management.html permanent">${esc(s.extra_directives || '')}</textarea>
+          </details>
+
           ${caps.has_advanced ? `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;background:var(--ui-surface-2);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);font-size:12px">
-              <span>✨ 配置文件还包含自定义指令：<strong>${esc(advItems.join('、'))}</strong>（修改上方表单不会覆盖它们）</span>
-              <button class="btn sm" id="sfOpenConfigAdv" type="button">📄 查看 / 编辑源码</button>
+              <span>✨ 配置文件含高级指令：<strong>${esc(advItems.join('、'))}</strong>（表单修改仅更新对应字段，不覆盖手写配置）</span>
+              <button class="btn sm" id="sfOpenConfigAdv" type="button">📄 查看 / 编辑完整源码</button>
             </div>
           ` : `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px">
-              <span class="muted">需要自定义 header、路径分流等高级指令？直接切换到上方「📄 配置文件」编写即可，表单不会覆盖。</span>
+              <span class="muted">复杂的多路径分流或 <code>reverse_proxy</code> 子指令也可以直接去「📄 配置文件」编写，表单不会覆盖。</span>
               <button class="btn sm" id="sfOpenConfigAdv" type="button">📄 切换到配置文件</button>
             </div>
           `}
@@ -1489,7 +1501,7 @@ function paintSingleSiteConfigTab(host, nv, es, onReloadAll, rerenderSelf) {
 }
 
 // =========================================================================
-// Tab 2: Global Caddyfile Pane (with Clear Priority + Reset from Sites)
+// Tab 2: Global Caddyfile Pane (Editable & Bidirectionally Synced)
 // =========================================================================
 function paintGlobalCaddyfilePane(host, nv, onReload) {
   const st = nv.settings || {};
@@ -1501,16 +1513,14 @@ function paintGlobalCaddyfilePane(host, nv, onReload) {
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 12px;background:var(--ui-surface-2);border-radius:var(--ui-radius-sm);border:1px solid ${st.custom_caddyfile_mode ? 'rgba(245,158,11,0.45)' : 'var(--ui-border)'}">
         <div>
           ${st.custom_caddyfile_mode
-            ? `<span class="badge warn">📝 当前生效：以全局总配置文件为准（整机接管，忽略站点列表）</span>`
-            : `<span class="badge ok">📋 当前生效：由站点列表自动汇总生成（含各站独立配置块）</span>`}
+            ? `<span class="badge warn">📝 检测到旧版独立总配置：点击「🚀 保存并生效」将自动拆解同步到站点列表与引擎设置</span>`
+            : `<span class="badge ok">🔗 与「📋 站点列表」及「⚙️ 引擎设置」实时双向同步（以配置文件为标准）</span>`}
         </div>
-        ${st.custom_caddyfile_mode ? `<button class="btn sm" id="cfSwitchAuto" type="button">🔄 切回由站点列表自动汇总</button>` : ''}
       </div>
 
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
         <div class="btn-row" style="flex-wrap:wrap">
-          <button class="btn sm primary" id="cfApplyGlobal" type="button">⚡ 以当前总配置为准并生效</button>
-          <button class="btn sm" id="cfResetFromSites" type="button" title="根据当前全部站点重新生成干净的总 Caddyfile 填回编辑器">🔄 根据各站点重新生成总配置</button>
+          <button class="btn sm primary" id="cfSaveSync" type="button">🚀 保存并生效</button>
           <button class="btn sm" id="cfValidate" type="button" ${!nv.online ? 'disabled' : ''}>🧪 校验语法 (caddy validate)</button>
         </div>
         <div class="btn-row" style="flex-wrap:wrap">
@@ -1519,7 +1529,11 @@ function paintGlobalCaddyfilePane(host, nv, onReload) {
         </div>
       </div>
 
-      <textarea id="cfEditor" class="code-box" spellcheck="false" style="width:100%;min-height:400px;resize:vertical;line-height:1.55;font-size:12px;white-space:pre;word-break:normal">${esc(initText)}</textarea>
+      <div class="muted" style="font-size:12px">
+        可直接编辑或让 AI 修改后粘贴保存：全局块（端口、邮箱、HTTP/3、附加全局指令）会自动同步回「⚙️ 引擎设置」，各个站点块会自动同步回「📋 站点列表」及各站表单；已停用站点不会出现在此处且会被保留。
+      </div>
+
+      <textarea id="cfEditor" class="code-box" spellcheck="false" style="width:100%;min-height:420px;resize:vertical;line-height:1.55;font-size:12px;white-space:pre;word-break:normal">${esc(initText)}</textarea>
       <div id="cfOut" style="display:none;padding:8px 12px;border-radius:var(--ui-radius-sm);font-size:12px;white-space:pre-wrap"></div>
     </div>
   `;
@@ -1549,29 +1563,6 @@ function paintGlobalCaddyfilePane(host, nv, onReload) {
     copyText(prompt);
   };
 
-  host.querySelector('#cfResetFromSites').onclick = () => {
-    editor.value = generatedAll;
-    showOut(true, '✓ 已根据当前全部站点重新生成总 Caddyfile 填入编辑器！（如需切回由站点自动汇总，点上方「🔄 切回由站点列表自动汇总」）');
-  };
-
-  const swAuto = host.querySelector('#cfSwitchAuto');
-  if (swAuto) {
-    swAuto.onclick = async () => {
-      swAuto.disabled = true;
-      try {
-        await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/settings`, {
-          method: 'POST',
-          json: { ...st, enabled: true, custom_caddyfile_mode: false, custom_caddyfile: editor.value },
-        });
-        toast('已切回由站点列表自动汇总生成！', 'ok');
-        onReload();
-      } catch (err) {
-        swAuto.disabled = false;
-        showOut(false, '✕ ' + err.message);
-      }
-    };
-  }
-
   host.querySelector('#cfValidate').onclick = async () => {
     showOut(true, `正在 ${nv.alias || nv.node_id} 上执行 caddy validate 校验语法...`);
     try {
@@ -1584,19 +1575,23 @@ function paintGlobalCaddyfilePane(host, nv, onReload) {
     }
   };
 
-  host.querySelector('#cfApplyGlobal').onclick = async (e) => {
+  host.querySelector('#cfSaveSync').onclick = async (e) => {
     const btn = e.currentTarget;
-    btn.disabled = true; btn.textContent = '校验并生效中...';
+    btn.disabled = true; btn.textContent = '校验并同步生效中...';
     try {
-      const res = await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/settings`, {
+      const res = await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/global-sync`, {
         method: 'POST',
-        json: { ...st, enabled: true, custom_caddyfile_mode: true, custom_caddyfile: editor.value },
+        json: { caddyfile: editor.value },
       });
-      showOut(true, res.warn ? ('已保存（节点提示：' + res.warn + '）') : '✓ 已以当前全局总配置为准校验并热重载！');
-      toast('全局总配置已生效', 'ok');
-      onReload();
+      const summary = `共同步 ${res.sites_count ?? 0} 个启用站点`
+        + (res.deleted_count ? `，移除 ${res.deleted_count} 个` : '')
+        + (res.kept_disabled_count ? `，保留 ${res.kept_disabled_count} 个已停用站点` : '');
+      showOut(true, res.warn ? (`已同步保存（${summary}；节点提示：${res.warn}）`) : `✓ 已校验并双向同步生效（${summary}）！`);
+      toast(`全局总配置已校验并同步（${summary}）`, 'ok');
+      await onReload();
+      scheduleFollowUpRefresh('sites-global-sync', onReload, [1800, 4500, 9000]);
     } catch (err) {
-      btn.disabled = false; btn.textContent = '⚡ 以当前总配置为准并生效';
+      btn.disabled = false; btn.textContent = '🚀 保存并生效';
       showOut(false, '✕ ' + err.message);
     }
   };
@@ -1765,7 +1760,7 @@ function paintSiteSettingsPane(host, nv, onSaved) {
       <div class="card-head">
         <div>
           <div class="card-title">⚙️ Caddy 引擎设置</div>
-          <div class="muted" style="font-size:11.5px;margin-top:2px">以下全局端口、协议与默认代理策略仅作用于机器 <strong>${esc(targetLabel)}</strong>，无需切入全局总配置接管</div>
+          <div class="muted" style="font-size:11.5px;margin-top:2px">以下全局端口、协议与默认代理策略仅作用于机器 <strong>${esc(targetLabel)}</strong>，与「📝 全局总配置」双向同步</div>
         </div>
         <div class="btn-row" style="flex-wrap:wrap">
           <span class="badge accent mono">HTTP :${st.http_port || 80} / HTTPS :${st.https_port || 443}</span>

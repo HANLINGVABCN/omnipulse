@@ -598,16 +598,26 @@ func (s *Server) handleSitesPatchBlock(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		NodeID        string              `json:"node_id"`
-		ExistingBlock string              `json:"existing_block"`
-		Site          protocol.SiteRecord `json:"site"`
+		NodeID        string `json:"node_id"`
+		ExistingBlock string `json:"existing_block"`
+		Site          struct {
+			protocol.SiteRecord
+			ExtraDirectives *string `json:"extra_directives"`
+		} `json:"site"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
 		return
 	}
 	st, _ := s.store.GetSiteNodeSettings(req.NodeID)
-	rec := req.Site
+	rec := req.Site.SiteRecord
+	if req.Site.ExtraDirectives != nil {
+		rec.ExtraDirectives = *req.Site.ExtraDirectives
+	} else if strings.TrimSpace(req.ExistingBlock) != "" {
+		if baseParsed, _, _, err := sites.InspectSingleSiteBlock(req.ExistingBlock, rec); err == nil {
+			rec.ExtraDirectives = baseParsed.ExtraDirectives
+		}
+	}
 	if rec.ID != "" && req.NodeID != "" {
 		if existing, err := s.store.GetSite(req.NodeID, rec.ID); err == nil {
 			if rec.BasicAuthUser != "" && rec.BasicAuthHash == "" {
@@ -855,6 +865,110 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		}
 
+	case "global-sync":
+		if r.Method != http.MethodPost && r.Method != http.MethodPut {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+		var req struct {
+			Caddyfile string `json:"caddyfile"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+			return
+		}
+		curSt, _ := s.store.GetSiteNodeSettings(nodeID)
+		curSites, _ := s.store.ListSites(nodeID)
+		syncRes, err := sites.ParseGlobalCaddyfile(req.Caddyfile, curSt, curSites)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		// Ensure all referenced shared certs exist and assign IDs to brand-new sites
+		for i := range syncRes.Sites {
+			rec := &syncRes.Sites[i]
+			if rec.TLSMode == "cert_ref" && rec.CertID != "" {
+				if _, cErr := s.store.GetSiteCert(rec.CertID); cErr != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": fmt.Sprintf("站点 %s 引用的证书库记录 %s 不存在，请检查 tls 路径", rec.Domain, rec.CertID)})
+					return
+				}
+			}
+			if strings.TrimSpace(rec.ID) == "" {
+				hexID, _ := security.GenerateSecretHex(6)
+				rec.ID = "site-" + hexID
+			}
+		}
+		if len(syncRes.Sites) > 0 || curSt.Enabled {
+			syncRes.Settings.Enabled = true
+		}
+		syncRes.Settings.CustomCaddyfileMode = false
+		syncRes.Settings.CustomCaddyfile = ""
+
+		candSites := make([]protocol.SiteRecord, 0, len(syncRes.Sites)+len(syncRes.KeptDisabled))
+		candSites = append(candSites, syncRes.Sites...)
+		candSites = append(candSites, syncRes.KeptDisabled...)
+		candHydrated := s.hub.hydrateSiteCertRefs(candSites)
+		candCfg := protocol.SiteAgentConfig{
+			Enabled:          syncRes.Settings.Enabled,
+			HTTPPort:         syncRes.Settings.HTTPPort,
+			HTTPSPort:        syncRes.Settings.HTTPSPort,
+			ACMEEmail:        syncRes.Settings.ACMEEmail,
+			AutoFail2ban:     syncRes.Settings.AutoFail2ban,
+			DisableHTTP3:     syncRes.Settings.DisableHTTP3,
+			PassRealIP:       syncRes.Settings.PassRealIP,
+			GlobalDirectives: syncRes.Settings.GlobalDirectives,
+			Sites:            candHydrated,
+		}
+		rendered := sites.RenderCaddyfile(candCfg, "/var/lib/omnipulse", sites.DefaultAccessLogPath)
+
+		if s.hub.IsNodeOnline(nodeID) {
+			snap := s.hub.NodeRuntime(nodeID)
+			if snap.Sites != nil && snap.Sites.CaddyInstalled {
+				vCtx, vCancel := context.WithTimeout(r.Context(), 25*time.Second)
+				_, vErr := s.callNodeJSONRPC(vCtx, nodeID, "sites", "validate", map[string]any{
+					"caddyfile":  rendered,
+					"temp_certs": s.collectTempCertsForValidation(candSites),
+				})
+				vCancel()
+				if vErr != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": vErr.Error()})
+					return
+				}
+			}
+		}
+
+		if err := s.store.UpsertSiteNodeSettings(syncRes.Settings); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		for _, rec := range syncRes.Sites {
+			if err := s.store.UpsertSite(rec); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		for _, delID := range syncRes.DeletedSiteIDs {
+			if err := s.store.DeleteSite(nodeID, delID); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		pushErr := s.hub.SyncSiteAndFirewall(nodeID)
+		resp := map[string]any{
+			"ok":                  true,
+			"settings":            syncRes.Settings,
+			"sites_count":         len(syncRes.Sites),
+			"deleted_count":       len(syncRes.DeletedSiteIDs),
+			"kept_disabled_count": len(syncRes.KeptDisabled),
+			"rendered_caddyfile":  rendered,
+			"warnings":            syncRes.Warnings,
+		}
+		if pushErr != nil {
+			resp["warn"] = pushErr.Error()
+		}
+		writeJSON(w, http.StatusOK, resp)
+
 	case "sites":
 		switch r.Method {
 		case http.MethodGet:
@@ -869,13 +983,17 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 			var reqBody struct {
 				protocol.SiteRecord
-				PatchFromForm bool `json:"patch_from_form"`
+				PatchFromForm   bool    `json:"patch_from_form"`
+				ExtraDirectives *string `json:"extra_directives"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
 				return
 			}
 			req := reqBody.SiteRecord
+			if reqBody.ExtraDirectives != nil {
+				req.ExtraDirectives = *reqBody.ExtraDirectives
+			}
 			req.NodeID = nodeID
 			if strings.TrimSpace(req.Type) == "" {
 				req.Type = "proxy"
@@ -977,6 +1095,9 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 					if !caps.BasicAuthLocked && req.BasicAuthUser != "" && req.BasicAuthPass == "" && req.BasicAuthHash == "" && baseParsed.BasicAuthHash != "" {
 						req.BasicAuthHash = baseParsed.BasicAuthHash
 					}
+					if reqBody.ExtraDirectives == nil {
+						req.ExtraDirectives = baseParsed.ExtraDirectives
+					}
 					valRec := req
 					valRec.CustomBlockMode = false
 					if caps.RoutingLocked {
@@ -1038,6 +1159,7 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 				req.DirBrowse = parsed.DirBrowse
 				req.BasicAuthUser = parsed.BasicAuthUser
 				req.BasicAuthHash = parsed.BasicAuthHash
+				req.ExtraDirectives = parsed.ExtraDirectives
 				if strings.TrimSpace(req.Remark) == "" && strings.TrimSpace(parsed.Remark) != "" {
 					req.Remark = parsed.Remark
 				}

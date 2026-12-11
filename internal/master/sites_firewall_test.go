@@ -346,4 +346,104 @@ func TestSitesUnifiedSyncAPIEndpoints(t *testing.T) {
 	if !stSaved.DisableHTTP3 || !stSaved.PassRealIP || !strings.Contains(stSaved.GlobalDirectives, "trusted_proxies") {
 		t.Fatalf("unexpected saved engine settings: %+v", stSaved)
 	}
+
+	// 5. Form extra_directives add & clear sync via /api/sites/patch-block and /sites
+	code, body = apiDo(t, ts, token, http.MethodPost, "/api/sites/patch-block", map[string]any{
+		"node_id":        nodeID,
+		"existing_block": rawBlock,
+		"site": map[string]any{
+			"id":               "site-svc",
+			"domain":           "svc.example.com",
+			"type":             "proxy",
+			"upstream":         "10.66.0.3:5000",
+			"basic_auth_user":  "ops",
+			"extra_directives": "redir / /app permanent\nheader X-Robots-Tag noindex",
+		},
+	})
+	if code != http.StatusOK || !strings.Contains(string(body), "header X-Robots-Tag noindex") || !strings.Contains(string(body), "header_up X-Foo bar") {
+		t.Fatalf("patch-block with extra_directives failed: %d %s", code, body)
+	}
+	// Explicitly clear extra_directives ("") -> removes extra directives while preserving header_up
+	code, body = apiDo(t, ts, token, http.MethodPost, "/api/sites/patch-block", map[string]any{
+		"node_id":        nodeID,
+		"existing_block": rawBlock,
+		"site": map[string]any{
+			"id":               "site-svc",
+			"domain":           "svc.example.com",
+			"type":             "proxy",
+			"upstream":         "10.66.0.3:5000",
+			"basic_auth_user":  "ops",
+			"extra_directives": "",
+		},
+	})
+	if code != http.StatusOK || strings.Contains(string(body), "redir / /app") || !strings.Contains(string(body), "header_up X-Foo bar") {
+		t.Fatalf("patch-block clearing extra_directives failed: %d %s", code, body)
+	}
+
+	// 6. Global Caddyfile bidirectional sync (/api/sites/nodes/{id}/global-sync)
+	// Seed a disabled site first to verify disabled sites are preserved
+	_ = srv.store.UpsertSite(protocol.SiteRecord{
+		ID: "site-paused", NodeID: nodeID, Domain: "paused.example.com", Type: "static", RootDir: "/var/www/p", Enabled: false, TLSMode: "off",
+	})
+	globalCF := strings.Join([]string{
+		"{",
+		"\tadmin unix//var/lib/omnipulse/caddy/admin.sock",
+		"\thttp_port 8080",
+		"\thttps_port 8443",
+		"\temail ops@example.com",
+		"\tservers {",
+		"\t\tprotocols h1 h2",
+		"\t\ttrusted_proxies static 10.66.0.0/16",
+		"\t}",
+		"}",
+		"",
+		"multi-updated.example.com {",
+		"\ttls /var/lib/omnipulse/caddy/certs/cert_cert-wild.crt /var/lib/omnipulse/caddy/certs/cert_cert-wild.key",
+		"\tencode zstd gzip",
+		"\theader X-Global-Edit 1",
+		"\thandle /api/* {",
+		"\t\treverse_proxy 127.0.0.1:9001",
+		"\t}",
+		"\thandle {",
+		"\t\troot * /var/www/ui",
+		"\t\tfile_server",
+		"\t}",
+		"\trequest_header X-Real-IP {client_ip}",
+		"}",
+		"",
+		"brandnew.example.com {",
+		"\ttls /var/lib/omnipulse/caddy/certs/cert_cert-wild.crt /var/lib/omnipulse/caddy/certs/cert_cert-wild.key",
+		"\treverse_proxy 127.0.0.1:4321",
+		"\trequest_header X-Real-IP {client_ip}",
+		"}",
+		"",
+	}, "\n")
+	code, body = apiDo(t, ts, token, http.MethodPost, "/api/sites/nodes/"+nodeID+"/global-sync", map[string]any{
+		"caddyfile": globalCF,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("global-sync status=%d body=%s", code, body)
+	}
+	stAfter, _ := srv.store.GetSiteNodeSettings(nodeID)
+	if stAfter.HTTPPort != 8080 || stAfter.HTTPSPort != 8443 || stAfter.ACMEEmail != "ops@example.com" || !stAfter.DisableHTTP3 || !stAfter.PassRealIP || stAfter.CustomCaddyfileMode {
+		t.Fatalf("global-sync settings mismatch: %+v", stAfter)
+	}
+	allAfter, _ := srv.store.ListSites(nodeID)
+	if len(allAfter) != 3 { // multi-updated + brandnew + preserved site-paused
+		t.Fatalf("expected 3 sites after global-sync (2 enabled + 1 preserved disabled), got %d: %+v", len(allAfter), allAfter)
+	}
+	var foundNew, foundPaused, foundMulti bool
+	for _, item := range allAfter {
+		switch item.Domain {
+		case "brandnew.example.com":
+			foundNew = item.Enabled && item.Upstream == "127.0.0.1:4321" && item.CertID == "cert-wild"
+		case "paused.example.com":
+			foundPaused = !item.Enabled && item.ID == "site-paused"
+		case "multi-updated.example.com":
+			foundMulti = item.ID == "site-multi" && strings.Contains(item.CustomBlock, "127.0.0.1:9001") && item.ExtraDirectives == "header X-Global-Edit 1"
+		}
+	}
+	if !foundNew || !foundPaused || !foundMulti {
+		t.Fatalf("global-sync site assertions failed: new=%v paused=%v multi=%v sites=%+v", foundNew, foundPaused, foundMulti, allAfter)
+	}
 }

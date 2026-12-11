@@ -239,6 +239,9 @@ func RenderCaddyfile(cfg protocol.SiteAgentConfig, dataDir, accessLogPath string
 			if cfg.PassRealIP {
 				blk = InjectRealIPHeaderIfNeeded(blk)
 			}
+			if cfg.DisableHTTP3 {
+				blk = InjectClearAltSvcIfNeeded(blk)
+			}
 			sb.WriteString(blk)
 			sb.WriteString("\n")
 		}

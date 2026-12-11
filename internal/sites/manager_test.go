@@ -279,6 +279,7 @@ func TestRenderCaddyfileGlobalEngineSettings(t *testing.T) {
 		"\tgrace_period 5s",
 		"\trequest_header X-Real-IP {client_ip}",
 		"\trequest_header X-Real-IP {http.request.header.CF-Connecting-IP}",
+		"\theader Alt-Svc \"clear\"",
 	} {
 		if !strings.Contains(out1, want) {
 			t.Fatalf("out1 missing %q:\n%s", want, out1)

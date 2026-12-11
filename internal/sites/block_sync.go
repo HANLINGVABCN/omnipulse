@@ -597,6 +597,110 @@ func isSPAFallbackTryFiles(it blockItem) bool {
 	return strings.Contains(code, "/index.html")
 }
 
+// isExtraDirectiveItem reports whether a top-level statement inside a site block belongs to the
+// standalone extra-directives bucket (editable in the form's "附加 Caddyfile 指令" box and synced
+// bidirectionally with the single-site Caddyfile, distinct from managed fields & locked routing/tls/auth).
+func isExtraDirectiveItem(it blockItem) bool {
+	if it.kind != "stmt" {
+		return false
+	}
+	switch it.directive {
+	case "tls", "basic_auth", "basicauth":
+		return false
+	case "encode":
+		return !isManagedEncodeItem(it)
+	case "log":
+		return !isManagedLogItem(it)
+	case "request_body":
+		if !isManagedRequestBodyItem(it) {
+			return true
+		}
+		return !maxSizeMBRe.MatchString(strings.Join(it.rawLines, "\n"))
+	case "reverse_proxy", "root", "file_server", "handle", "handle_path", "route", "respond", "php_fastcgi":
+		return false
+	case "try_files":
+		return !isSPAFallbackTryFiles(it)
+	case "redir":
+		_, full := isFullSiteRedir(it)
+		return !full
+	default:
+		return true
+	}
+}
+
+func dedentBlockLines(lines []string, indent string) []string {
+	out := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		switch {
+		case indent != "" && strings.HasPrefix(ln, indent):
+			out = append(out, strings.TrimPrefix(ln, indent))
+		case strings.HasPrefix(ln, "\t"):
+			out = append(out, strings.TrimPrefix(ln, "\t"))
+		case strings.HasPrefix(ln, "    "):
+			out = append(out, strings.TrimPrefix(ln, "    "))
+		case strings.HasPrefix(ln, "  "):
+			out = append(out, strings.TrimPrefix(ln, "  "))
+		default:
+			out = append(out, ln)
+		}
+	}
+	return out
+}
+
+func extractExtraDirectives(items []blockItem, indent string) string {
+	var parts []string
+	for _, it := range items {
+		if !isExtraDirectiveItem(it) {
+			continue
+		}
+		parts = append(parts, strings.Join(dedentBlockLines(it.rawLines, indent), "\n"))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func normalizeExtraBlock(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	lines := strings.Split(s, "\n")
+	start := 0
+	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
+		start++
+	}
+	end := len(lines)
+	for end > start && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if start >= end {
+		return ""
+	}
+	out := make([]string, 0, end-start)
+	for _, ln := range lines[start:end] {
+		out = append(out, strings.TrimRight(ln, " \t"))
+	}
+	return strings.Join(out, "\n")
+}
+
+func buildExtraDirectiveItems(extraText, indent string) []blockItem {
+	norm := normalizeExtraBlock(extraText)
+	if norm == "" {
+		return nil
+	}
+	lines := strings.Split(norm, "\n")
+	indented := make([]string, 0, len(lines))
+	for _, ln := range lines {
+		if strings.TrimSpace(ln) == "" {
+			indented = append(indented, "")
+		} else {
+			indented = append(indented, indent+ln)
+		}
+	}
+	return []blockItem{{
+		kind:      "stmt",
+		directive: "_extra",
+		rawLines:  indented,
+		indent:    indent,
+	}}
+}
+
 // InspectSingleSiteBlock parses a single-site Caddyfile block into structured basic form fields
 // plus capability metadata describing which fields are safe to edit in the form without conflicting
 // with complex hand-written rules.
@@ -905,7 +1009,7 @@ func InspectSingleSiteBlock(block string, base protocol.SiteRecord) (parsed prot
 
 	caps.AdvancedItems = advItems
 	caps.HasAdvanced = len(advItems) > 0
-	parsed.ExtraDirectives = strings.Join(extras, "\n")
+	parsed.ExtraDirectives = extractExtraDirectives(doc.items, doc.detectIndent())
 	if len(extras) > 0 {
 		warnings = append(warnings, fmt.Sprintf("有 %d 段表单未涵盖的高级指令将在配置文件中原样保留，修改表单不会覆盖它们。", len(extras)))
 	}
@@ -1242,6 +1346,48 @@ func PatchSingleSiteBlockFromForm(existingBlock string, form protocol.SiteRecord
 		}
 	}
 
+	// 9. Patch standalone extra directives (e.g. header / request_header / path redir) ONLY if changed
+	existingExtra := normalizeExtraBlock(extractExtraDirectives(doc.items, indent))
+	desiredExtra := normalizeExtraBlock(form.ExtraDirectives)
+	if desiredExtra != existingExtra {
+		if desiredExtra != "" {
+			ed := 0
+			for i, ln := range strings.Split(desiredExtra, "\n") {
+				ed += countBlockBraces(ln)
+				if ed < 0 {
+					return "", fmt.Errorf("附加 Caddyfile 指令第 %d 行多出了 `}`，大括号不配对", i+1)
+				}
+			}
+			if ed != 0 {
+				return "", fmt.Errorf("附加 Caddyfile 指令的大括号 `{}` 未闭合")
+			}
+		}
+		firstPos := -1
+		var kept []blockItem
+		for _, it := range doc.items {
+			if isExtraDirectiveItem(it) {
+				if firstPos < 0 {
+					firstPos = len(kept)
+				}
+				continue
+			}
+			kept = append(kept, it)
+		}
+		doc.items = kept
+		if desiredExtra != "" {
+			extraItems := buildExtraDirectiveItems(desiredExtra, indent)
+			if firstPos < 0 || firstPos > len(doc.items) {
+				doc.items = append(doc.items, extraItems...)
+			} else {
+				next := make([]blockItem, 0, len(doc.items)+len(extraItems))
+				next = append(next, doc.items[:firstPos]...)
+				next = append(next, extraItems...)
+				next = append(next, doc.items[firstPos:]...)
+				doc.items = next
+			}
+		}
+	}
+
 	return doc.render(), nil
 }
 
@@ -1463,6 +1609,10 @@ func stripEmptySubBlock(lines []string, kw0, kw1 string) []string {
 // (e.g. Cloudflare / upstream CDN ranges) when the user configures them.
 const RealIPHeaderDirective = "request_header X-Real-IP {client_ip}"
 
+// ClearAltSvcHeaderDirective is auto-injected into HTTPS site blocks when "disable HTTP/3" is enabled
+// so browsers with a persisted `Alt-Svc: h3=":443"` entry immediately clear their H3 cache (RFC 7838).
+const ClearAltSvcHeaderDirective = `header Alt-Svc "clear"`
+
 // InjectRealIPHeaderIfNeeded ensures every top-level site block in blk that contains a reverse_proxy
 // directive sets RealIPHeaderDirective unless the block already configures X-Real-IP.
 func InjectRealIPHeaderIfNeeded(blk string) string {
@@ -1521,6 +1671,85 @@ func InjectRealIPHeaderIfNeeded(blk string) string {
 		if hasProxy && !hasRealIP && len(blockLines) >= 2 {
 			out = append(out, blockLines[:len(blockLines)-1]...)
 			out = append(out, indent+RealIPHeaderDirective)
+			out = append(out, blockLines[len(blockLines)-1])
+		} else {
+			out = append(out, blockLines...)
+		}
+	}
+
+	res := strings.Join(out, "\n")
+	if hadTrailingNL {
+		res += "\n"
+	}
+	return res
+}
+
+// InjectClearAltSvcIfNeeded injects `header Alt-Svc "clear"` into every top-level HTTPS site block
+// unless the block already sets an Alt-Svc header, prompting browsers to flush cached HTTP/3 entries.
+func InjectClearAltSvcIfNeeded(blk string) string {
+	text := strings.ReplaceAll(blk, "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	hadTrailingNL := strings.HasSuffix(text, "\n")
+	if hadTrailingNL && len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+
+	var out []string
+	i := 0
+	for i < len(lines) {
+		code, _ := splitCodeAndComment(lines[i])
+		tr := strings.TrimSpace(code)
+		if !strings.HasSuffix(tr, "{") || tr == "{" || strings.HasPrefix(tr, "(") {
+			out = append(out, lines[i])
+			i++
+			continue
+		}
+		start := i
+		depth := countBlockBraces(lines[i])
+		for depth > 0 && i+1 < len(lines) {
+			i++
+			depth += countBlockBraces(lines[i])
+		}
+		end := i
+		i++
+
+		blockLines := lines[start : end+1]
+		hdr := strings.TrimSpace(strings.TrimSuffix(tr, "{"))
+		addrs := protocol.SplitSiteDomains(hdr)
+		isHTTPS := false
+		for _, a := range addrs {
+			low := strings.ToLower(strings.TrimSpace(a))
+			if low != "" && !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, ":") {
+				isHTTPS = true
+				break
+			}
+		}
+		if !isHTTPS || len(blockLines) < 2 {
+			out = append(out, blockLines...)
+			continue
+		}
+		hasAltSvc := false
+		indent := "\t"
+		indentDetected := false
+		for k := 1; k < len(blockLines)-1; k++ {
+			c, _ := splitCodeAndComment(blockLines[k])
+			tc := strings.TrimSpace(c)
+			if tc == "" {
+				continue
+			}
+			if !indentDetected {
+				if ind := leadingIndent(blockLines[k]); ind != "" {
+					indent = ind
+				}
+				indentDetected = true
+			}
+			if strings.Contains(strings.ToLower(tc), "alt-svc") {
+				hasAltSvc = true
+			}
+		}
+		if !hasAltSvc {
+			out = append(out, blockLines[:len(blockLines)-1]...)
+			out = append(out, indent+ClearAltSvcHeaderDirective)
 			out = append(out, blockLines[len(blockLines)-1])
 		} else {
 			out = append(out, blockLines...)

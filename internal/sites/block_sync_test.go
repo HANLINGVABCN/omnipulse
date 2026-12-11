@@ -309,3 +309,65 @@ func TestInjectRealIPHeaderIfNeeded(t *testing.T) {
 		t.Fatalf("expected static block unchanged, got:\n%s", got)
 	}
 }
+
+func TestExtraDirectivesBidirectionalSync(t *testing.T) {
+	orig := strings.Join([]string{
+		"app.example.com {",
+		"\tencode zstd gzip",
+		"\tredir / /dashboard permanent",
+		"\treverse_proxy 127.0.0.1:8080 {",
+		"\t\theader_up X-Foo bar",
+		"\t}",
+		"\theader X-Frame-Options SAMEORIGIN",
+		"\t# user note",
+		"}",
+		"",
+	}, "\n")
+
+	parsed, _, _, err := InspectSingleSiteBlock(orig, protocol.SiteRecord{ID: "s-extra"})
+	if err != nil {
+		t.Fatalf("InspectSingleSiteBlock: %v", err)
+	}
+	wantExtra := "redir / /dashboard permanent\nheader X-Frame-Options SAMEORIGIN"
+	if parsed.ExtraDirectives != wantExtra {
+		t.Fatalf("expected clean dedented ExtraDirectives=%q, got %q", wantExtra, parsed.ExtraDirectives)
+	}
+
+	// 1. Add a directive in ExtraDirectives -> reflected in block while reverse_proxy subdirectives & comment survive
+	form := parsed
+	form.ExtraDirectives = parsed.ExtraDirectives + "\nheader X-Robots-Tag noindex"
+	patched, err := PatchSingleSiteBlockFromForm(orig, form, false, "/var/lib/omnipulse", DefaultAccessLogPath)
+	if err != nil {
+		t.Fatalf("PatchSingleSiteBlockFromForm add extra: %v", err)
+	}
+	for _, want := range []string{
+		"\tredir / /dashboard permanent",
+		"\theader X-Frame-Options SAMEORIGIN",
+		"\theader X-Robots-Tag noindex",
+		"\t\theader_up X-Foo bar",
+		"\t# user note",
+	} {
+		if !strings.Contains(patched, want) {
+			t.Fatalf("patched missing %q:\n%s", want, patched)
+		}
+	}
+
+	// 2. Clear ExtraDirectives -> removes only extra directives, keeps reverse_proxy & header_up & comment
+	form.ExtraDirectives = ""
+	cleared, err := PatchSingleSiteBlockFromForm(patched, form, false, "/var/lib/omnipulse", DefaultAccessLogPath)
+	if err != nil {
+		t.Fatalf("PatchSingleSiteBlockFromForm clear extra: %v", err)
+	}
+	if strings.Contains(cleared, "X-Robots-Tag") || strings.Contains(cleared, "X-Frame-Options") || strings.Contains(cleared, "/dashboard") {
+		t.Fatalf("expected extra directives cleared:\n%s", cleared)
+	}
+	if !strings.Contains(cleared, "header_up X-Foo bar") || !strings.Contains(cleared, "# user note") {
+		t.Fatalf("clearing extra directives must keep reverse_proxy subdirectives & comments:\n%s", cleared)
+	}
+
+	// 3. Unbalanced braces in ExtraDirectives must be rejected cleanly
+	form.ExtraDirectives = "handle_errors {\n\trespond \"err\""
+	if _, err := PatchSingleSiteBlockFromForm(cleared, form, false, "/var/lib/omnipulse", DefaultAccessLogPath); err == nil {
+		t.Fatalf("expected error for unclosed brace in ExtraDirectives")
+	}
+}
