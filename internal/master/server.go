@@ -196,21 +196,37 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 			return
 		}
 		var exp *time.Time
-		var ttlSec int64
 		if !permanent && ttlMin > 0 {
 			t := time.Now().UTC().Add(time.Duration(ttlMin) * time.Minute)
 			exp = &t
-			ttlSec = int64(ttlMin) * 60
 		}
-		if ver, err := s.store.UpsertFirewallBlacklist(ip, reason, "master-guard", exp); err == nil {
+		var (
+			ver    int64
+			effExp *time.Time
+			uErr   error
+		)
+		if isManual {
+			ver, uErr = s.store.UpsertFirewallBlacklist(ip, reason, "master-guard", exp)
+			effExp = exp
+		} else {
+			ver, effExp, uErr = s.store.UpsertFirewallBlacklistNoDowngrade(ip, reason, "master-guard", exp)
+		}
+		if uErr == nil {
+			var ttlSec int64
+			if effExp != nil {
+				ttlSec = int64(time.Until(*effExp).Seconds())
+				if ttlSec < 1 {
+					ttlSec = 1
+				}
+			}
 			diff := protocol.BlacklistDiffPayload{
 				Version: ver,
-				Add:     []protocol.BlacklistEntry{{CIDR: ip, TTLSec: ttlSec, ExpiresAt: exp, Reason: reason}},
+				Add:     []protocol.BlacklistEntry{{CIDR: ip, TTLSec: ttlSec, ExpiresAt: effExp, Reason: reason}},
 			}
 			if isManual {
 				s.hub.BroadcastBlacklistDiff(diff)
 			} else {
-				s.hub.EnqueueBlacklistDiff(diff)
+				s.hub.EnqueueUrgentBlacklistDiff(diff)
 			}
 			s.refreshGuardFirewallMemory()
 		}
@@ -227,6 +243,7 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 		} else {
 			if remark == "" { remark = "网站安全白名单同步" }
 			_ = s.store.AddFirewallWhitelist("global", cidr, remark, true)
+			s.purgeConflictingBlacklistForCIDRs([]string{cidr})
 		}
 		s.hub.BroadcastMeshWhitelist()
 	})
@@ -1920,6 +1937,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	s.rtMu.Lock()
 	s.runCtx = ctx
 	s.hub.StartThreatFeedLoop(ctx)
+	s.startExpiredBlacklistReaper(ctx)
 	s.rtMu.Unlock()
 
 	// Auto-detect host public IPv4 in background so Bot `/add` works without ever asking for public_url.

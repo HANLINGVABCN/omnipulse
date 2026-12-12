@@ -775,9 +775,20 @@ type FirewallBlacklistRecord struct {
 }
 
 func (s *Store) UpsertFirewallBlacklist(cidr, reason, sourceNode string, expiresAt *time.Time) (int64, error) {
+	ver, _, err := s.upsertFirewallBlacklistInternal(cidr, reason, sourceNode, expiresAt, false)
+	return ver, err
+}
+
+// UpsertFirewallBlacklistNoDowngrade inserts or updates a blacklist entry without ever
+// shortening an active longer ban or downgrading an existing permanent ban to temporary.
+func (s *Store) UpsertFirewallBlacklistNoDowngrade(cidr, reason, sourceNode string, expiresAt *time.Time) (int64, *time.Time, error) {
+	return s.upsertFirewallBlacklistInternal(cidr, reason, sourceNode, expiresAt, true)
+}
+
+func (s *Store) upsertFirewallBlacklistInternal(cidr, reason, sourceNode string, expiresAt *time.Time, noDowngrade bool) (int64, *time.Time, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -787,7 +798,8 @@ func (s *Store) UpsertFirewallBlacklist(cidr, reason, sourceNode string, expires
 
 	var existingID int64
 	var srcRaw string
-	err = tx.QueryRow(`SELECT id, source_nodes_json FROM firewall_blacklist WHERE cidr=?`, cidr).Scan(&existingID, &srcRaw)
+	var existingExp sql.NullTime
+	err = tx.QueryRow(`SELECT id, source_nodes_json, expires_at FROM firewall_blacklist WHERE cidr=?`, cidr).Scan(&existingID, &srcRaw, &existingExp)
 	var sources []string
 	if err == nil {
 		_ = json.Unmarshal([]byte(srcRaw), &sources)
@@ -808,9 +820,24 @@ func (s *Store) UpsertFirewallBlacklist(cidr, reason, sourceNode string, expires
 		sources = []string{}
 	}
 	newSrcRaw, _ := json.Marshal(sources)
+
+	effectiveExp := expiresAt
+	if noDowngrade && existingID > 0 {
+		now := time.Now().UTC()
+		if !existingExp.Valid {
+			// Existing ban is permanent: never downgrade to temporary.
+			effectiveExp = nil
+		} else if existingExp.Time.UTC().After(now) && effectiveExp != nil && existingExp.Time.UTC().After(effectiveExp.UTC()) {
+			t := existingExp.Time.UTC()
+			effectiveExp = &t
+		}
+	}
+
 	var expVal any
-	if expiresAt != nil {
-		expVal = expiresAt.UTC()
+	if effectiveExp != nil {
+		t := effectiveExp.UTC()
+		effectiveExp = &t
+		expVal = t
 	}
 
 	if existingID > 0 {
@@ -823,12 +850,12 @@ func (s *Store) UpsertFirewallBlacklist(cidr, reason, sourceNode string, expires
 			VALUES (?, ?, ?, 1, ?, ?)`, cidr, reason, string(newSrcRaw), nextVer, expVal)
 	}
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return nextVer, nil
+	return nextVer, effectiveExp, nil
 }
 
 func (s *Store) RemoveFirewallBlacklist(cidr string) (int64, error) {
@@ -1649,18 +1676,107 @@ func (s *Store) RemoveFirewallBlacklistMatching(targetCIDR string) ([]string, in
 	return toDelete, maxVer.Int64 + 1, nil
 }
 
+// manualBlacklistWhereSQL defines the exact, mutually-exclusive predicate for user/manual bans
+// (single manual bans, batch imports, and custom-tagged master imports). Everything outside it
+// is classified under the "auto" category (correlator sensors, custom jails, threat feeds, web guard auto-bans).
+const manualBlacklistWhereSQL = `(
+	reason IN ('manual', 'master_manual_ban', '管理员手动封禁', '防火墙手动拉黑：manual', 'batch_import')
+	OR (
+		source_nodes_json LIKE '%"master"%'
+		AND reason NOT IN ('honeypot_hit', 'port_scan', 'cblock_auto', 'ssh_brute', 'web_probe', 'strict_drop', 'cross_node', 'custom_jail', 'web_security')
+		AND reason NOT LIKE 'feed:%'
+		AND reason NOT LIKE 'jail:%'
+		AND reason NOT LIKE '防火墙联防联动：%'
+	)
+)`
+
+type BlacklistGroupStats struct {
+	Total     int            `json:"total"`
+	Permanent int            `json:"permanent"`
+	Temp      int            `json:"temp"`
+	ByReason  map[string]int `json:"by_reason"`
+}
+
+type BlacklistGroupedStats struct {
+	Total     int                 `json:"total"`
+	Permanent int                 `json:"permanent"`
+	Temp      int                 `json:"temp"`
+	ByReason  map[string]int      `json:"by_reason"`
+	Auto      BlacklistGroupStats `json:"auto"`
+	Manual    BlacklistGroupStats `json:"manual"`
+}
+
+func isAutoBlacklistReason(reason string) bool {
+	r := strings.TrimSpace(reason)
+	switch r {
+	case "honeypot_hit", "port_scan", "cblock_auto", "ssh_brute", "web_probe", "strict_drop", "cross_node", "custom_jail", "web_security":
+		return true
+	}
+	return strings.HasPrefix(r, "feed:") || strings.HasPrefix(r, "jail:") || strings.HasPrefix(r, "防火墙联防联动：")
+}
+
+func isManualBlacklistRow(reason, sourceNodesJSON string) bool {
+	r := strings.TrimSpace(reason)
+	switch r {
+	case "manual", "master_manual_ban", "管理员手动封禁", "防火墙手动拉黑：manual", "batch_import":
+		return true
+	}
+	if strings.Contains(sourceNodesJSON, `"master"`) {
+		return !isAutoBlacklistReason(r)
+	}
+	return false
+}
+
+func normalizeBlacklistStatReason(r, sourceNodesJSON string, isManual bool) string {
+	clean := strings.TrimSpace(r)
+	for _, pfx := range []string{"防火墙联防联动：", "防火墙手动拉黑：", "防火墙联动："} {
+		if strings.HasPrefix(clean, pfx) {
+			clean = strings.TrimSpace(strings.TrimPrefix(clean, pfx))
+		}
+	}
+	if isManual {
+		if clean == "" || clean == "master_manual_ban" || clean == "管理员手动封禁" {
+			return "manual"
+		}
+		return clean
+	}
+	if strings.HasPrefix(clean, "feed:") {
+		return "feed"
+	}
+	if strings.HasPrefix(clean, "jail:") || clean == "custom_jail" {
+		return "jail"
+	}
+	switch clean {
+	case "honeypot_hit", "port_scan", "cblock_auto", "ssh_brute", "web_probe", "strict_drop", "cross_node", "web_security":
+		return clean
+	}
+	if strings.Contains(sourceNodesJSON, `"master-guard"`) {
+		return "web_security"
+	}
+	if clean == "" {
+		return "other"
+	}
+	return clean
+}
+
 func (s *Store) CountFirewallBlacklist(activeOnly bool) (int, int64, error) {
 	q := `SELECT COUNT(*), COALESCE(MAX(version), 0) FROM firewall_blacklist`
+	var args []any
 	if activeOnly {
-		q += ` WHERE expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP`
+		q += ` WHERE expires_at IS NULL OR expires_at > ?`
+		args = append(args, time.Now().UTC())
 	}
 	var cnt int
 	var maxVer int64
-	err := s.db.QueryRow(q).Scan(&cnt, &maxVer)
+	err := s.db.QueryRow(q, args...).Scan(&cnt, &maxVer)
 	return cnt, maxVer, err
 }
 
 func (s *Store) QueryFirewallBlacklist(q, reason string, page, pageSize int, activeOnly bool) ([]FirewallBlacklistRecord, int, int64, error) {
+	return s.QueryFirewallBlacklistGrouped(q, "", reason, page, pageSize, activeOnly)
+}
+
+func (s *Store) QueryFirewallBlacklistGrouped(q, group, reason string, page, pageSize int, activeOnly bool) ([]FirewallBlacklistRecord, int, int64, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -1670,7 +1786,7 @@ func (s *Store) QueryFirewallBlacklist(q, reason string, page, pageSize int, act
 	if pageSize > 500 {
 		pageSize = 500
 	}
-	whereSQL, args := buildBlacklistFilterWhere(q, reason, activeOnly)
+	whereSQL, args := buildBlacklistFilterWhere(q, group, reason, activeOnly)
 	var total int
 	var maxVer int64
 	if err := s.db.QueryRow(`SELECT COUNT(*), COALESCE(MAX(version), 0) FROM firewall_blacklist`+whereSQL, args...).Scan(&total, &maxVer); err != nil {
@@ -1703,51 +1819,73 @@ func (s *Store) QueryFirewallBlacklist(q, reason string, page, pageSize int, act
 	return out, total, maxVer, nil
 }
 
-
 func (s *Store) FirewallBlacklistStats(activeOnly bool) (int, int, map[string]int, error) {
-	where := ""
-	if activeOnly {
-		where = ` WHERE (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)`
-	}
-	rows, err := s.db.Query(`SELECT reason, COUNT(*), SUM(CASE WHEN expires_at IS NULL THEN 1 ELSE 0 END) FROM firewall_blacklist` + where + ` GROUP BY reason`)
+	st, err := s.FirewallBlacklistGroupedStats(activeOnly)
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	total, perm := 0, 0
-	byReason := make(map[string]int)
-	for rows.Next() {
-		var r string
-		var cnt, pcnt int
-		if err := rows.Scan(&r, &cnt, &pcnt); err != nil {
-			return total, perm, byReason, err
-		}
-		total += cnt
-		perm += pcnt
-		if strings.HasPrefix(r, "feed:") {
-			byReason["feed"] += cnt
-		} else if r != "" {
-			clean := r
-			for _, pfx := range []string{"防火墙联防联动：", "防火墙手动拉黑：", "防火墙联动："} {
-				if strings.HasPrefix(clean, pfx) {
-					clean = strings.TrimSpace(strings.TrimPrefix(clean, pfx))
-				}
-			}
-			if clean == "master_manual_ban" || clean == "管理员手动封禁" {
-				clean = "manual"
-			}
-			byReason[clean] += cnt
-		}
-	}
-	return total, perm, byReason, rows.Err()
+	return st.Total, st.Permanent, st.ByReason, nil
 }
 
+func (s *Store) FirewallBlacklistGroupedStats(activeOnly bool) (*BlacklistGroupedStats, error) {
+	where := ""
+	var args []any
+	if activeOnly {
+		where = ` WHERE (expires_at IS NULL OR expires_at > ?)`
+		args = append(args, time.Now().UTC())
+	}
+	rows, err := s.db.Query(`SELECT reason, source_nodes_json, COUNT(*), SUM(CASE WHEN expires_at IS NULL THEN 1 ELSE 0 END) FROM firewall_blacklist`+where+` GROUP BY reason, source_nodes_json`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	st := &BlacklistGroupedStats{
+		ByReason: make(map[string]int),
+		Auto:     BlacklistGroupStats{ByReason: make(map[string]int)},
+		Manual:   BlacklistGroupStats{ByReason: make(map[string]int)},
+	}
+	for rows.Next() {
+		var r, srcRaw string
+		var cnt, pcnt int
+		if err := rows.Scan(&r, &srcRaw, &cnt, &pcnt); err != nil {
+			return st, err
+		}
+		tcnt := cnt - pcnt
+		isMan := isManualBlacklistRow(r, srcRaw)
+		normR := normalizeBlacklistStatReason(r, srcRaw, isMan)
 
-func buildBlacklistFilterWhere(q, reason string, activeOnly bool) (string, []any) {
+		st.Total += cnt
+		st.Permanent += pcnt
+		st.Temp += tcnt
+		st.ByReason[normR] += cnt
+
+		if isMan {
+			st.Manual.Total += cnt
+			st.Manual.Permanent += pcnt
+			st.Manual.Temp += tcnt
+			st.Manual.ByReason[normR] += cnt
+		} else {
+			st.Auto.Total += cnt
+			st.Auto.Permanent += pcnt
+			st.Auto.Temp += tcnt
+			st.Auto.ByReason[normR] += cnt
+		}
+	}
+	return st, rows.Err()
+}
+
+func buildBlacklistFilterWhere(q, group, reason string, activeOnly bool) (string, []any) {
 	var where []string
 	var args []any
 	if activeOnly {
-		where = append(where, `(expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)`)
+		where = append(where, `(expires_at IS NULL OR expires_at > ?)`)
+		args = append(args, time.Now().UTC())
+	}
+	switch strings.ToLower(strings.TrimSpace(group)) {
+	case "manual":
+		where = append(where, manualBlacklistWhereSQL)
+	case "auto":
+		where = append(where, `(NOT `+manualBlacklistWhereSQL+`)`)
 	}
 	if s := strings.TrimSpace(q); s != "" {
 		where = append(where, `(cidr LIKE ? OR reason LIKE ?)`)
@@ -1769,6 +1907,10 @@ func buildBlacklistFilterWhere(q, reason string, activeOnly bool) (string, []any
 				wantTemp = true
 			case "feed":
 				srcConds = append(srcConds, `reason LIKE 'feed:%'`)
+			case "jail":
+				srcConds = append(srcConds, `(reason LIKE 'jail:%' OR reason = 'custom_jail')`)
+			case "web_security":
+				srcConds = append(srcConds, `(reason = 'web_security' OR reason = '防火墙联防联动：web_security' OR (source_nodes_json LIKE '%"master-guard"%' AND reason NOT IN ('manual', 'master_manual_ban', '管理员手动封禁', '防火墙手动拉黑：manual', 'honeypot_hit', 'port_scan', 'cblock_auto', 'ssh_brute', 'web_probe', 'strict_drop', 'cross_node', 'custom_jail') AND reason NOT LIKE 'feed:%' AND reason NOT LIKE 'jail:%'))`)
 			case "manual":
 				srcConds = append(srcConds, `reason IN ('manual', 'master_manual_ban', '管理员手动封禁', '防火墙手动拉黑：manual')`)
 			default:
@@ -1792,17 +1934,110 @@ func buildBlacklistFilterWhere(q, reason string, activeOnly bool) (string, []any
 }
 
 func (s *Store) BatchSetFirewallBlacklistPermanentByFilter(q, reason string) (int, int64, error) {
-	whereSQL, args := buildBlacklistFilterWhere(q, reason, true)
+	return s.BatchUpdateFirewallBlacklistByFilter(q, "", reason, true, nil, "")
+}
+
+// BatchUpdateFirewallBlacklistByFilter updates expires_at (when updateExpiry=true, nil=permanent)
+// and/or reason (when newReason != "") for all active blacklist rows matching (q, group, reason).
+// Setting newReason="manual" or "batch_import" cleanly moves entries into the Manual category.
+func (s *Store) BatchUpdateFirewallBlacklistByFilter(q, group, reason string, updateExpiry bool, expiresAt *time.Time, newReason string) (int, int64, error) {
+	newReason = strings.TrimSpace(newReason)
+	if !updateExpiry && newReason == "" {
+		_, ver, err := s.CountFirewallBlacklist(false)
+		return 0, ver, err
+	}
+	whereSQL, args := buildBlacklistFilterWhere(q, group, reason, true)
 	var maxVer int64
 	_ = s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM firewall_blacklist`).Scan(&maxVer)
 	nextVer := maxVer + 1
-	uArgs := append([]any{nextVer}, args...)
-	res, err := s.db.Exec(`UPDATE firewall_blacklist SET expires_at = NULL, version = ?`+whereSQL, uArgs...)
+
+	var sets []string
+	var uArgs []any
+	if updateExpiry {
+		var expVal any
+		if expiresAt != nil {
+			expVal = expiresAt.UTC()
+		}
+		sets = append(sets, `expires_at = ?`)
+		uArgs = append(uArgs, expVal)
+	}
+	if newReason != "" {
+		sets = append(sets, `reason = ?`)
+		uArgs = append(uArgs, newReason)
+		if !isAutoBlacklistReason(newReason) {
+			sets = append(sets, `source_nodes_json = '["master"]'`)
+		}
+	}
+	sets = append(sets, `version = ?`)
+	uArgs = append(uArgs, nextVer)
+	uArgs = append(uArgs, args...)
+
+	res, err := s.db.Exec(`UPDATE firewall_blacklist SET `+strings.Join(sets, ", ")+whereSQL, uArgs...)
 	if err != nil {
 		return 0, maxVer, err
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nextVer, nil
+}
+
+// BatchUpdateFirewallBlacklistByCIDRs updates expires_at and/or reason for specific existing CIDRs.
+func (s *Store) BatchUpdateFirewallBlacklistByCIDRs(cidrs []string, updateExpiry bool, expiresAt *time.Time, newReason string) (int, int64, error) {
+	newReason = strings.TrimSpace(newReason)
+	if len(cidrs) == 0 || (!updateExpiry && newReason == "") {
+		_, ver, err := s.CountFirewallBlacklist(false)
+		return 0, ver, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var maxVer int64
+	_ = tx.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM firewall_blacklist`).Scan(&maxVer)
+	nextVer := maxVer + 1
+
+	var sets []string
+	var baseArgs []any
+	if updateExpiry {
+		var expVal any
+		if expiresAt != nil {
+			expVal = expiresAt.UTC()
+		}
+		sets = append(sets, `expires_at = ?`)
+		baseArgs = append(baseArgs, expVal)
+	}
+	if newReason != "" {
+		sets = append(sets, `reason = ?`)
+		baseArgs = append(baseArgs, newReason)
+		if !isAutoBlacklistReason(newReason) {
+			sets = append(sets, `source_nodes_json = '["master"]'`)
+		}
+	}
+	sets = append(sets, `version = ?`)
+	baseArgs = append(baseArgs, nextVer)
+
+	stmt, err := tx.Prepare(`UPDATE firewall_blacklist SET ` + strings.Join(sets, ", ") + ` WHERE cidr = ?`)
+	if err != nil {
+		return 0, maxVer, err
+	}
+	defer func() { _ = stmt.Close() }()
+	updated := 0
+	for _, c := range cidrs {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		execArgs := append(append([]any{}, baseArgs...), c)
+		if res, e := stmt.Exec(execArgs...); e == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				updated += int(n)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, maxVer, err
+	}
+	return updated, nextVer, nil
 }
 
 // NormalizeFirewallBlacklistReasons cleans legacy prefixed/aliased reason strings so stats and filters stay consistent.
@@ -1813,7 +2048,11 @@ func (s *Store) NormalizeFirewallBlacklistReasons() {
 }
 
 func (s *Store) BatchDeleteFirewallBlacklistByFilter(q, reason string) (int, int64, error) {
-	whereSQL, args := buildBlacklistFilterWhere(q, reason, true)
+	return s.BatchDeleteFirewallBlacklistByFilterGrouped(q, "", reason)
+}
+
+func (s *Store) BatchDeleteFirewallBlacklistByFilterGrouped(q, group, reason string) (int, int64, error) {
+	whereSQL, args := buildBlacklistFilterWhere(q, group, reason, true)
 	var maxVer int64
 	_ = s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM firewall_blacklist`).Scan(&maxVer)
 	res, err := s.db.Exec(`DELETE FROM firewall_blacklist`+whereSQL, args...)
@@ -2036,7 +2275,7 @@ func (s *Store) BatchDeleteFirewallBlacklist(cidrs []string) (int, int64, error)
 }
 
 func (s *Store) PurgeExpiredFirewallBlacklist() (int, error) {
-	res, err := s.db.Exec(`DELETE FROM firewall_blacklist WHERE expires_at IS NOT NULL AND expires_at <= CURRENT_TIMESTAMP`)
+	res, err := s.db.Exec(`DELETE FROM firewall_blacklist WHERE expires_at IS NOT NULL AND expires_at <= ?`, time.Now().UTC())
 	if err != nil {
 		return 0, err
 	}

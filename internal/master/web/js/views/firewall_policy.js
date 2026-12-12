@@ -12,7 +12,7 @@ export const BAN_POLICY_PRESETS = {
     strict_drop_ban_enabled: false, strict_drop_threshold: 10,
     cblock_enabled: true, cblock_window_min: 30, cblock_unique_ips: 5, cblock_ban_hours: 24,
     cross_node_enabled: true, cross_node_window_min: 30, cross_node_min_nodes: 2, cross_node_ban_hours: 72,
-    base_ban_hours: 12, repeat_ban_enabled: true, repeat_second_hours: 72, repeat_perm_at: 4,
+    base_ban_hours: 12, repeat_ban_enabled: true, repeat_second_hours: 72, repeat_perm_at: 0,
   },
   standard: {
     enabled: true, port_scan_enabled: true, port_scan_window_sec: 300, port_scan_distinct_ports: 4, port_scan_single_port_hits: 12,
@@ -22,17 +22,17 @@ export const BAN_POLICY_PRESETS = {
     strict_drop_ban_enabled: true, strict_drop_threshold: 6,
     cblock_enabled: true, cblock_window_min: 30, cblock_unique_ips: 3, cblock_ban_hours: 72,
     cross_node_enabled: true, cross_node_window_min: 30, cross_node_min_nodes: 2, cross_node_ban_hours: 168,
-    base_ban_hours: 24, repeat_ban_enabled: true, repeat_second_hours: 168, repeat_perm_at: 3,
+    base_ban_hours: 24, repeat_ban_enabled: true, repeat_second_hours: 168, repeat_perm_at: 0,
   },
   strict: {
-    enabled: true, port_scan_enabled: true, port_scan_window_sec: 300, port_scan_distinct_ports: 2, port_scan_single_port_hits: 5,
-    honeypot_enabled: true, honeypot_ports: [23, 135, 139, 445, 1433, 3306, 3389, 5432, 5900, 6379, 27017], honeypot_hits: 1,
-    ssh_brute_enabled: true, ssh_brute_window_sec: 300, ssh_brute_threshold: 3,
-    web_probe_enabled: true, web_probe_threshold: 2,
-    strict_drop_ban_enabled: true, strict_drop_threshold: 3,
+    enabled: true, port_scan_enabled: true, port_scan_window_sec: 600, port_scan_distinct_ports: 2, port_scan_single_port_hits: 3,
+    honeypot_enabled: true, honeypot_ports: [21, 22, 23, 135, 139, 445, 1433, 3306, 3389, 5432, 5900, 6379, 27017], honeypot_hits: 1,
+    ssh_brute_enabled: true, ssh_brute_window_sec: 600, ssh_brute_threshold: 2,
+    web_probe_enabled: true, web_probe_threshold: 1,
+    strict_drop_ban_enabled: true, strict_drop_threshold: 2,
     cblock_enabled: true, cblock_window_min: 60, cblock_unique_ips: 2, cblock_ban_hours: 168,
     cross_node_enabled: true, cross_node_window_min: 60, cross_node_min_nodes: 2, cross_node_ban_hours: 720,
-    base_ban_hours: 72, repeat_ban_enabled: true, repeat_second_hours: 720, repeat_perm_at: 2,
+    base_ban_hours: 168, repeat_ban_enabled: true, repeat_second_hours: 720, repeat_perm_at: 0,
   },
   perm_all: {
     enabled: true, port_scan_enabled: true, port_scan_window_sec: 600, port_scan_distinct_ports: 2, port_scan_single_port_hits: 3,
@@ -45,6 +45,58 @@ export const BAN_POLICY_PRESETS = {
     base_ban_hours: 0, repeat_ban_enabled: true, repeat_second_hours: 0, repeat_perm_at: 1,
   },
 };
+
+const BAN_PRESET_META = {
+  relaxed:  { label: '🟢 宽松·纯临时', badgeCls: 'ok', toneCls: 'tone-ok' },
+  standard: { label: '🔵 标准·纯临时', badgeCls: 'accent', toneCls: 'tone-accent' },
+  strict:   { label: '🟠 零容忍·临时长封', badgeCls: 'warn', toneCls: 'tone-warn' },
+  perm_all: { label: '⛔ 极端·全永久(0)', badgeCls: 'danger', toneCls: 'tone-danger' },
+  custom:   { label: '🛠️ 自定义', badgeCls: '', toneCls: '' },
+};
+
+const BAN_PRESET_COMPARE_KEYS = [
+  'enabled', 'port_scan_enabled', 'port_scan_window_sec', 'port_scan_distinct_ports', 'port_scan_single_port_hits',
+  'honeypot_enabled', 'honeypot_hits',
+  'ssh_brute_enabled', 'ssh_brute_window_sec', 'ssh_brute_threshold',
+  'web_probe_enabled', 'web_probe_threshold',
+  'strict_drop_ban_enabled', 'strict_drop_threshold',
+  'cblock_enabled', 'cblock_window_min', 'cblock_unique_ips', 'cblock_ban_hours',
+  'cross_node_enabled', 'cross_node_window_min', 'cross_node_min_nodes', 'cross_node_ban_hours',
+  'base_ban_hours', 'repeat_ban_enabled', 'repeat_second_hours', 'repeat_perm_at',
+];
+
+function normPortsList(arr) {
+  const seen = new Set();
+  const out = [];
+  for (const x of (Array.isArray(arr) ? arr : [])) {
+    const n = parseInt(x, 10);
+    if (n > 0 && n <= 65535 && !seen.has(n)) {
+      seen.add(n);
+      out.push(n);
+    }
+  }
+  out.sort((a, b) => a - b);
+  return out.join(',');
+}
+
+function sameBanPolicyCore(a, b) {
+  if (!a || !b) return false;
+  for (const k of BAN_PRESET_COMPARE_KEYS) {
+    if (typeof b[k] === 'boolean') {
+      if (Boolean(a[k]) !== Boolean(b[k])) return false;
+    } else if (Number(a[k] ?? 0) !== Number(b[k] ?? 0)) {
+      return false;
+    }
+  }
+  return normPortsList(a.honeypot_ports) === normPortsList(b.honeypot_ports);
+}
+
+function detectBanPolicyPreset(cur) {
+  for (const [key, preset] of Object.entries(BAN_POLICY_PRESETS)) {
+    if (sameBanPolicyCore(cur, preset)) return key;
+  }
+  return 'custom';
+}
 
 const CUSTOM_JAIL_TEMPLATES = {
   nginx_probe: {
@@ -260,29 +312,47 @@ export function renderBanPolicyRuleList(host, p, onSaved) {
           </div>
         `).join('');
 
+    const initPreset = detectBanPolicyPreset(p);
+    const initMeta = BAN_PRESET_META[initPreset] || BAN_PRESET_META.custom;
+    const presetBtnCls = (k) => {
+      if (k !== initPreset) return 'btn sm bp-preset';
+      const m = BAN_PRESET_META[k];
+      return `btn sm bp-preset bp-preset-active ${m ? m.toneCls : ''}`;
+    };
+
     host.innerHTML = `
       ${renderModeBar()}
       <div class="rule-list">
         <div class="compact-toolbar" style="flex-wrap:wrap;gap:8px">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
               <input type="checkbox" id="bpEnabled" ${p.enabled ? 'checked' : ''}><strong>启用全网自动封禁规则引擎</strong>
             </label>
-            <span class="badge ok" style="font-size:11px">🛡️ 永不封禁保护池强制豁免 · 0=永久</span>
+            <span id="bpPresetBadge" class="badge ${initMeta.badgeCls}" style="font-size:11px">当前：${initMeta.label}</span>
+            <span id="bpDirtyBadge" class="badge warn hidden" style="font-size:11px">● 有未保存修改</span>
+            <span class="badge ok" style="font-size:11px" title="白名单 / DDNS / 节点 IP 自动豁免；自动封禁遵循就长不就短原则；高危事件 2 秒内极速广播全网">🛡️ 白名单/DDNS 豁免 · 就长不就短 · 0=永久</span>
           </div>
           <div class="btn-row" style="flex-wrap:wrap">
-            <button class="btn sm bp-preset" data-preset="relaxed">🟢 宽松</button>
-            <button class="btn sm bp-preset" data-preset="standard">🔵 标准</button>
-            <button class="btn sm bp-preset" data-preset="strict">🟠 高敏严防</button>
-            <button class="btn sm danger bp-preset" data-preset="perm_all">⛔ 零容忍·全永久(0)</button>
-            <button class="btn sm primary" id="btnSaveBanPolicyTop">💾 保存并下发全网</button>
+            <button type="button" class="${presetBtnCls('relaxed')}" data-preset="relaxed" title="温和阈值 · 首次12h/累犯72h · 不自动转永久">🟢 宽松·纯临时</button>
+            <button type="button" class="${presetBtnCls('standard')}" data-preset="standard" title="均衡阈值 · 首次24h/累犯7天 · 不自动转永久（推荐）">🔵 标准·纯临时</button>
+            <button type="button" class="${presetBtnCls('strict')}" data-preset="strict" title="零容忍最严触发阈值 · 首次7天/累犯30天 · 到期自动瘦身不无限膨胀（主力推荐）">🟠 零容忍·临时长封</button>
+            <button type="button" class="${presetBtnCls('perm_all')}" data-preset="perm_all" title="零容忍最严阈值 + 全部永久封禁（黑名单会持续增长，慎选）">⛔ 极端·全永久(0)</button>
+            <button type="button" class="btn sm hidden" id="btnResetBanPolicy" title="放弃当前未保存改动并恢复为已生效策略">↺ 还原</button>
+            <button type="button" class="btn sm primary" id="btnSaveBanPolicyTop">💾 保存并下发全网</button>
           </div>
+        </div>
+
+        <div class="bp-ip-check-bar">
+          <span class="muted" style="font-size:12px;font-weight:600">🔍 IP 策略自检</span>
+          <input id="bpIpCheckInput" class="input sm mono" placeholder="输入 IPv4 / IPv6 检查豁免、封禁与累犯惩罚..." autocomplete="off">
+          <button type="button" class="btn sm" id="btnBpIpCheck">检测</button>
+          <div id="bpIpCheckOut" class="bp-ip-check-out muted">输入任意公网 IP，一键查看是否受白名单/DDNS保护、当前封禁及累犯惩罚阶梯</div>
         </div>
 
         <div class="rule-row">
           <div>
             <div class="rule-meta-title"><input type="checkbox" id="bpPortScan" ${p.port_scan_enabled ? 'checked' : ''}> 🔍 1. 未开放端口扫描 & 单端口高频撞击</div>
-            <div class="rule-meta-desc">窗口内扫描不同未开放端口数或单端口连续撞击次数达阈值即全网封禁。</div>
+            <div class="rule-meta-desc">窗口内扫描不同未开放端口数或单端口连续撞击次数达阈值即全网封禁（低危扫描与高危事件独立限流）。</div>
           </div>
           <div class="rule-controls">
             <span class="inline-field">窗口 <input id="bpPSWin" type="number" class="input mono" value="${p.port_scan_window_sec || 300}">秒</span>
@@ -294,7 +364,7 @@ export function renderBanPolicyRuleList(host, p, onSaved) {
         <div class="rule-row">
           <div>
             <div class="rule-meta-title"><input type="checkbox" id="bpHoneypot" ${p.honeypot_enabled ? 'checked' : ''}> 🍯 2. 高危诱饵端口（触碰即秒封）</div>
-            <div class="rule-meta-desc">外部 IP 探测下列未开放高危端口（Telnet/SMB/RDP/Redis/MongoDB 等）立即拉黑。</div>
+            <div class="rule-meta-desc">外部 IP 探测下列未开放高危端口（Telnet/SMB/RDP/Redis/MongoDB 等）2 秒内极速全网拉黑。</div>
           </div>
           <div class="rule-controls">
             <span class="inline-field">命中 <input id="bpHPHits" type="number" class="input mono" value="${p.honeypot_hits || 1}">次</span>
@@ -305,7 +375,7 @@ export function renderBanPolicyRuleList(host, p, onSaved) {
         <div class="rule-row">
           <div>
             <div class="rule-meta-title"><input type="checkbox" id="bpSSH" ${p.ssh_brute_enabled ? 'checked' : ''}> 🔑 3. SSH 密码爆破 & 内置 Web 探测</div>
-            <div class="rule-meta-desc">采集 systemd-journald / auth.log 的 SSH 失败与默认 Nginx/Caddy 敏感路径扫描。</div>
+            <div class="rule-meta-desc">检测 SSH 失败/preauth 爆破与无识别串扫描；自动追踪本机 Nginx/OpenResty/Caddy/Apache 敏感路径扫描。</div>
           </div>
           <div class="rule-controls">
             <span class="inline-field">SSH窗口 <input id="bpSSHWin" type="number" class="input mono" value="${p.ssh_brute_window_sec || 300}">秒</span>
@@ -327,27 +397,27 @@ export function renderBanPolicyRuleList(host, p, onSaved) {
 
         <div class="rule-row">
           <div>
-            <div class="rule-meta-title"><input type="checkbox" id="bpCBlock" ${p.cblock_enabled ? 'checked' : ''}> 🕸️ 5. 分布式 /24 C段集群聚合 & 跨节点漫游联防</div>
-            <div class="rule-meta-desc">同 /24 内多台肉鸡轮流扫端口直接封整段（自动避开白名单段）；跨节点扫多台机器自动重封。</div>
+            <div class="rule-meta-title"><input type="checkbox" id="bpCBlock" ${p.cblock_enabled ? 'checked' : ''}> 🕸️ 5. 双栈网段聚合 (IPv4 /24 · IPv6 /64) & 跨节点漫游联防</div>
+            <div class="rule-meta-desc">同 /24 或 IPv6 /64 内多台肉鸡轮流扫端口直接封整段（自动避开白名单/DDNS/节点段）；跨节点扫多台机器自动重封。</div>
           </div>
           <div class="rule-controls">
-            <span class="inline-field">/24窗口 <input id="bpCBWin" type="number" class="input mono" value="${p.cblock_window_min || 30}">分</span>
+            <span class="inline-field">段窗口 <input id="bpCBWin" type="number" class="input mono" value="${p.cblock_window_min || 30}">分</span>
             <span class="inline-field">不同IP <input id="bpCBIPs" type="number" class="input mono" value="${p.cblock_unique_ips || 3}">个</span>
-            <span class="inline-field">封 <input id="bpCBHours" type="number" class="input mono" value="${p.cblock_ban_hours ?? 72}">h${(p.cblock_ban_hours ?? 72) === 0 ? '<span class="badge danger" style="font-size:10px;padding:0 4px">♾️永久</span>' : ''}</span>
+            <span class="inline-field">封 <input id="bpCBHours" data-perm-badge="bpCBPerm" type="number" min="0" class="input mono" value="${p.cblock_ban_hours ?? 72}">h<span id="bpCBPerm" class="badge danger ${(p.cblock_ban_hours ?? 72) === 0 ? '' : 'hidden'}" style="font-size:10px;padding:0 4px">♾️永久</span></span>
             <label class="inline-field" style="cursor:pointer"><input type="checkbox" id="bpCross" ${p.cross_node_enabled ? 'checked' : ''}> 跨节点</label>
-            <span class="inline-field">≥<input id="bpCNNodes" type="number" class="input mono" value="${p.cross_node_min_nodes || 2}">机封<input id="bpCNHours" type="number" class="input mono" value="${p.cross_node_ban_hours ?? 168}">h${(p.cross_node_ban_hours ?? 168) === 0 ? '<span class="badge danger" style="font-size:10px;padding:0 4px">♾️永久</span>' : ''}</span>
+            <span class="inline-field"><input id="bpCNWin" type="number" min="5" class="input mono" value="${p.cross_node_window_min || 30}">分≥<input id="bpCNNodes" type="number" min="2" class="input mono" value="${p.cross_node_min_nodes || 2}">机封<input id="bpCNHours" data-perm-badge="bpCNPerm" type="number" min="0" class="input mono" value="${p.cross_node_ban_hours ?? 168}">h<span id="bpCNPerm" class="badge danger ${(p.cross_node_ban_hours ?? 168) === 0 ? '' : 'hidden'}" style="font-size:10px;padding:0 4px">♾️永久</span></span>
           </div>
         </div>
 
         <div class="rule-row">
           <div>
             <div class="rule-meta-title"><input type="checkbox" id="bpRepeat" ${p.repeat_ban_enabled ? 'checked' : ''}> 📈 6. 基础封禁时长与累犯递增惩罚</div>
-            <div class="rule-meta-desc">对反复骚扰的惯犯自动升级惩罚：首次短封 → 二次重封 → 达标直接转永久（0=禁用）。</div>
+            <div class="rule-meta-desc">首次短封 → 二次重封 → 达标转永久（0=禁用）；自动封禁遵循「就长不就短」，已永久/更长封禁不会被短规则降级。</div>
           </div>
           <div class="rule-controls">
-            <span class="inline-field">首次 <input id="bpBaseH" type="number" class="input mono" value="${p.base_ban_hours ?? 24}">h${(p.base_ban_hours ?? 24) === 0 ? '<span class="badge danger" style="font-size:10px;padding:0 4px">♾️永久</span>' : ''}</span>
-            <span class="inline-field">二次 <input id="bpRep2H" type="number" class="input mono" value="${p.repeat_second_hours ?? 168}">h</span>
-            <span class="inline-field">第 <input id="bpRepPerm" type="number" class="input mono" value="${p.repeat_perm_at ?? 3}">次转永久</span>
+            <span class="inline-field">首次 <input id="bpBaseH" data-perm-badge="bpBasePerm" type="number" min="0" class="input mono" value="${p.base_ban_hours ?? 24}">h<span id="bpBasePerm" class="badge danger ${(p.base_ban_hours ?? 24) === 0 ? '' : 'hidden'}" style="font-size:10px;padding:0 4px">♾️永久</span></span>
+            <span class="inline-field">二次 <input id="bpRep2H" data-perm-badge="bpRep2Perm" type="number" min="0" class="input mono" value="${p.repeat_second_hours ?? 168}">h<span id="bpRep2Perm" class="badge danger ${(p.repeat_second_hours ?? 168) === 0 ? '' : 'hidden'}" style="font-size:10px;padding:0 4px">♾️永久</span></span>
+            <span class="inline-field">第 <input id="bpRepPerm" type="number" min="0" class="input mono" value="${p.repeat_perm_at ?? 3}">次转永久</span>
           </div>
         </div>
 
@@ -369,45 +439,154 @@ export function renderBanPolicyRuleList(host, p, onSaved) {
         </div>
 
         <div class="compact-toolbar" style="border-bottom:0;border-top:1px solid var(--ui-border);justify-content:flex-end">
-          <button class="btn sm primary" id="btnSaveBanPolicy">💾 保存全部封禁策略并下发全网</button>
+          <button type="button" class="btn sm primary" id="btnSaveBanPolicy">💾 保存全部封禁策略并下发全网</button>
         </div>
       </div>
     `;
 
     bindModeButtons();
+    const numVal = (sel, def) => {
+      const raw = String(host.querySelector(sel)?.value ?? '').trim();
+      if (raw === '') return def;
+      const n = Number(raw);
+      return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : def;
+    };
     const collectFormPayload = () => {
       const hpPorts = host.querySelector('#bpHPPorts').value.split(/[,\s]+/).map(s => parseInt(s, 10)).filter(n => n > 0 && n <= 65535);
       return {
         enabled: host.querySelector('#bpEnabled').checked,
         port_scan_enabled: host.querySelector('#bpPortScan').checked,
-        port_scan_window_sec: Number(host.querySelector('#bpPSWin').value) || 300,
-        port_scan_distinct_ports: Number(host.querySelector('#bpPSPorts').value) || 4,
-        port_scan_single_port_hits: Number(host.querySelector('#bpPSHits').value) || 12,
+        port_scan_window_sec: numVal('#bpPSWin', 300) || 300,
+        port_scan_distinct_ports: numVal('#bpPSPorts', 4) || 4,
+        port_scan_single_port_hits: numVal('#bpPSHits', 12) || 12,
         honeypot_enabled: host.querySelector('#bpHoneypot').checked,
         honeypot_ports: hpPorts,
-        honeypot_hits: Number(host.querySelector('#bpHPHits').value) || 1,
+        honeypot_hits: numVal('#bpHPHits', 1) || 1,
         ssh_brute_enabled: host.querySelector('#bpSSH').checked,
-        ssh_brute_window_sec: Number(host.querySelector('#bpSSHWin').value) || 300,
-        ssh_brute_threshold: Number(host.querySelector('#bpSSHThr').value) || 5,
+        ssh_brute_window_sec: numVal('#bpSSHWin', 300) || 300,
+        ssh_brute_threshold: numVal('#bpSSHThr', 5) || 5,
         web_probe_enabled: host.querySelector('#bpWeb').checked,
-        web_probe_threshold: Number(host.querySelector('#bpWebThr').value) || 3,
+        web_probe_threshold: numVal('#bpWebThr', 3) || 3,
         strict_drop_ban_enabled: host.querySelector('#bpStrictDrop').checked,
-        strict_drop_threshold: Number(host.querySelector('#bpStrictThr').value) || 6,
+        strict_drop_threshold: numVal('#bpStrictThr', 6) || 6,
         cblock_enabled: host.querySelector('#bpCBlock').checked,
-        cblock_window_min: Number(host.querySelector('#bpCBWin').value) || 30,
-        cblock_unique_ips: Number(host.querySelector('#bpCBIPs').value) || 3,
-        cblock_ban_hours: Math.max(0, Number(host.querySelector('#bpCBHours').value) || 0),
+        cblock_window_min: numVal('#bpCBWin', 30) || 30,
+        cblock_unique_ips: numVal('#bpCBIPs', 3) || 3,
+        cblock_ban_hours: numVal('#bpCBHours', 72),
         cross_node_enabled: host.querySelector('#bpCross').checked,
-        cross_node_window_min: 60,
-        cross_node_min_nodes: Number(host.querySelector('#bpCNNodes').value) || 2,
-        cross_node_ban_hours: Math.max(0, Number(host.querySelector('#bpCNHours').value) || 0),
-        base_ban_hours: Math.max(0, Number(host.querySelector('#bpBaseH').value) || 0),
+        cross_node_window_min: numVal('#bpCNWin', 30) || 30,
+        cross_node_min_nodes: numVal('#bpCNNodes', 2) || 2,
+        cross_node_ban_hours: numVal('#bpCNHours', 168),
+        base_ban_hours: numVal('#bpBaseH', 24),
         repeat_ban_enabled: host.querySelector('#bpRepeat').checked,
-        repeat_second_hours: Math.max(0, Number(host.querySelector('#bpRep2H').value) || 0),
-        repeat_perm_at: Math.max(0, Number(host.querySelector('#bpRepPerm').value) || 0),
+        repeat_second_hours: numVal('#bpRep2H', 168),
+        repeat_perm_at: numVal('#bpRepPerm', 3),
         custom_jails: workingJails,
       };
     };
+
+    const syncFormStateUI = () => {
+      const cur = collectFormPayload();
+      const matched = detectBanPolicyPreset(cur);
+      const meta = BAN_PRESET_META[matched] || BAN_PRESET_META.custom;
+      const badge = host.querySelector('#bpPresetBadge');
+      if (badge) {
+        badge.className = `badge ${meta.badgeCls}`.trim();
+        badge.textContent = `当前：${meta.label}`;
+      }
+      host.querySelectorAll('.bp-preset').forEach(b => {
+        const k = b.dataset.preset;
+        const m = BAN_PRESET_META[k];
+        b.className = k === matched
+          ? `btn sm bp-preset bp-preset-active ${m ? m.toneCls : ''}`
+          : 'btn sm bp-preset';
+      });
+      host.querySelectorAll('input[data-perm-badge]').forEach(inp => {
+        const pb = host.querySelector('#' + inp.dataset.permBadge);
+        if (pb) pb.classList.toggle('hidden', String(inp.value).trim() !== '0');
+      });
+      const dirty = !sameBanPolicyCore(cur, p);
+      const dirtyBadge = host.querySelector('#bpDirtyBadge');
+      const resetBtn = host.querySelector('#btnResetBanPolicy');
+      const saveTop = host.querySelector('#btnSaveBanPolicyTop');
+      const saveBot = host.querySelector('#btnSaveBanPolicy');
+      if (dirtyBadge) dirtyBadge.classList.toggle('hidden', !dirty);
+      if (resetBtn) resetBtn.classList.toggle('hidden', !dirty);
+      if (saveTop) saveTop.classList.toggle('bp-save-dirty', dirty);
+      if (saveBot) saveBot.classList.toggle('bp-save-dirty', dirty);
+    };
+
+    const fillFormFromPolicy = (src) => {
+      const setC = (sel, v) => { const el = host.querySelector(sel); if (el) el.checked = !!v; };
+      const setV = (sel, v) => { const el = host.querySelector(sel); if (el) el.value = String(v ?? ''); };
+      setC('#bpEnabled', src.enabled);
+      setC('#bpPortScan', src.port_scan_enabled);
+      setV('#bpPSWin', src.port_scan_window_sec || 300);
+      setV('#bpPSPorts', src.port_scan_distinct_ports || 4);
+      setV('#bpPSHits', src.port_scan_single_port_hits || 12);
+      setC('#bpHoneypot', src.honeypot_enabled);
+      setV('#bpHPHits', src.honeypot_hits || 1);
+      setV('#bpHPPorts', (Array.isArray(src.honeypot_ports) ? src.honeypot_ports : []).join(', '));
+      setC('#bpSSH', src.ssh_brute_enabled);
+      setV('#bpSSHWin', src.ssh_brute_window_sec || 300);
+      setV('#bpSSHThr', src.ssh_brute_threshold || 5);
+      setC('#bpWeb', src.web_probe_enabled);
+      setV('#bpWebThr', src.web_probe_threshold || 3);
+      setC('#bpStrictDrop', src.strict_drop_ban_enabled);
+      setV('#bpStrictThr', src.strict_drop_threshold || 6);
+      setC('#bpCBlock', src.cblock_enabled);
+      setV('#bpCBWin', src.cblock_window_min || 30);
+      setV('#bpCBIPs', src.cblock_unique_ips || 3);
+      setV('#bpCBHours', src.cblock_ban_hours ?? 72);
+      setC('#bpCross', src.cross_node_enabled);
+      setV('#bpCNWin', src.cross_node_window_min || 30);
+      setV('#bpCNNodes', src.cross_node_min_nodes || 2);
+      setV('#bpCNHours', src.cross_node_ban_hours ?? 168);
+      setV('#bpBaseH', src.base_ban_hours ?? 24);
+      setC('#bpRepeat', src.repeat_ban_enabled);
+      setV('#bpRep2H', src.repeat_second_hours ?? 168);
+      setV('#bpRepPerm', src.repeat_perm_at ?? 3);
+      syncFormStateUI();
+    };
+
+    host.querySelectorAll('.rule-list input').forEach(el => {
+      if (el.id === 'bpIpCheckInput') return;
+      el.addEventListener('input', syncFormStateUI);
+      el.addEventListener('change', syncFormStateUI);
+    });
+
+    const runIpCheck = async () => {
+      const inp = host.querySelector('#bpIpCheckInput');
+      const out = host.querySelector('#bpIpCheckOut');
+      const ip = (inp?.value || '').trim();
+      if (!ip) {
+        toast('请输入要检测的 IP 或 CIDR', 'err');
+        return;
+      }
+      out.innerHTML = `<span class="muted">检测中...</span>`;
+      try {
+        const r = await api(`/api/firewall/ip-check?ip=${encodeURIComponent(ip)}`);
+        const chips = [];
+        if (r.protected) {
+          chips.push(`<span class="badge ok">🛡️ 永不误封保护${r.whitelist_source ? ' · ' + esc(r.whitelist_source) : '（保护池/节点 IP）'}</span>`);
+        } else {
+          chips.push(`<span class="badge">常规公网 IP</span>`);
+        }
+        if (r.banned) {
+          const expTxt = r.ban_permanent ? '♾️ 永久' : (r.ban_expires_at ? `到期 ${new Date(r.ban_expires_at).toLocaleString()}` : '临时');
+          chips.push(`<span class="badge danger">⛔ 当前封禁中（${esc(r.ban_reason || 'blacklist')}${r.ban_cidr && r.ban_cidr !== r.ip ? ' · 命中 ' + esc(r.ban_cidr) : ''} · ${esc(expTxt)}）</span>`);
+        } else {
+          chips.push(`<span class="badge ok">✓ 当前未被封禁</span>`);
+        }
+        const nextTxt = r.next_ban_permanent ? '♾️ 永久封禁' : `${r.next_ban_hours}h`;
+        chips.push(`<span class="badge accent">历史累犯 ${Number(r.offense_count || 0)} 次 · 再触发将处以 ${nextTxt}</span>`);
+        out.innerHTML = chips.join('');
+      } catch (err) {
+        out.innerHTML = `<span class="badge danger">✕ ${esc(err.message)}</span>`;
+      }
+    };
+    host.querySelector('#btnBpIpCheck').onclick = runIpCheck;
+    host.querySelector('#bpIpCheckInput').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runIpCheck(); } };
 
     const savePolicy = async (payload) => {
       try {
@@ -421,10 +600,18 @@ export function renderBanPolicyRuleList(host, p, onSaved) {
 
     host.querySelectorAll('.bp-preset').forEach(btn => {
       btn.onclick = () => {
-        const pre = BAN_POLICY_PRESETS[btn.dataset.preset];
-        if (pre) savePolicy({ ...pre, custom_jails: workingJails });
+        const key = btn.dataset.preset;
+        const pre = BAN_POLICY_PRESETS[key];
+        if (!pre) return;
+        fillFormFromPolicy(pre);
+        const meta = BAN_PRESET_META[key] || { label: key };
+        toast(`已载入「${meta.label}」预设，核对参数后点击「保存并下发全网」生效`, 'ok');
       };
     });
+    host.querySelector('#btnResetBanPolicy').onclick = () => {
+      fillFormFromPolicy(p);
+      toast('已还原为当前生效策略', 'ok');
+    };
     host.querySelector('#btnSaveBanPolicyTop').onclick = () => savePolicy(collectFormPayload());
     host.querySelector('#btnSaveBanPolicy').onclick = () => savePolicy(collectFormPayload());
 

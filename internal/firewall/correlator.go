@@ -23,12 +23,14 @@ type roamSighting struct {
 type Correlator struct {
 	store           *storage.Store
 	cfg             config.FirewallConfig
+	tenantID        string
 	mu              sync.Mutex
 	policy          protocol.FirewallBanPolicy
 	roam            map[string][]roamSighting
 	cblockSightings map[string]map[string]time.Time
 	cblockLastBan   map[string]time.Time
-	nodeEventRate   map[string][]time.Time
+	nodeHighRate    map[string][]time.Time
+	nodeWatchRate   map[string][]time.Time
 }
 
 func NewCorrelator(store *storage.Store, cfg config.FirewallConfig) *Correlator {
@@ -49,12 +51,22 @@ func NewCorrelator(store *storage.Store, cfg config.FirewallConfig) *Correlator 
 	return &Correlator{
 		store:           store,
 		cfg:             cfg,
+		tenantID:        "default",
 		policy:          pol.Normalized(),
 		roam:            make(map[string][]roamSighting),
 		cblockSightings: make(map[string]map[string]time.Time),
 		cblockLastBan:   make(map[string]time.Time),
-		nodeEventRate:   make(map[string][]time.Time),
+		nodeHighRate:    make(map[string][]time.Time),
+		nodeWatchRate:   make(map[string][]time.Time),
 	}
+}
+
+func (c *Correlator) SetTenantID(tenantID string) {
+	c.mu.Lock()
+	if strings.TrimSpace(tenantID) != "" {
+		c.tenantID = strings.TrimSpace(tenantID)
+	}
+	c.mu.Unlock()
 }
 
 func (c *Correlator) SetPolicy(pol protocol.FirewallBanPolicy) {
@@ -70,7 +82,8 @@ func (c *Correlator) Policy() protocol.FirewallBanPolicy {
 }
 
 // IsProtected checks the Never-Ban Guard: private/loopback/mesh CIDRs, Master/node IPs,
-// and user-marked is_protected=1 whitelist entries can NEVER be banned (nor any /24 overlapping them).
+// and all active firewall whitelist entries (static CIDRs, resolved DDNS IPs, and non-expired
+// 2FA knock entries) can NEVER be auto-banned (nor any /24 or /64 overlapping them).
 func (c *Correlator) IsProtected(cidr string, extraProtected []string) bool {
 	candAddr, addrErr := netip.ParseAddr(strings.TrimSpace(cidr))
 	var candPref netip.Prefix
@@ -86,8 +99,8 @@ func (c *Correlator) IsProtected(cidr string, extraProtected []string) bool {
 			return true
 		}
 		candPref = p.Masked()
-		a := candPref.Addr()
-		if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() {
+		a := candPref.Addr().Unmap()
+		if a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsMulticast() || a.IsUnspecified() {
 			return true
 		}
 	}
@@ -120,13 +133,19 @@ func (c *Correlator) IsProtected(cidr string, extraProtected []string) bool {
 		}
 	}
 	if wl, err := c.store.ListFirewallWhitelist(""); err == nil {
-		for _, w := range wl {
-			if w.IsProtected && checkAgainst(w.CIDR) {
+		for _, expanded := range storage.ExpandWhitelistCIDRs(wl, time.Now().UTC()) {
+			if checkAgainst(expanded) {
 				return true
 			}
 		}
 	}
-	if nodes, err := c.store.ListNodes("default", ""); err == nil {
+	c.mu.Lock()
+	tenantID := c.tenantID
+	c.mu.Unlock()
+	if tenantID == "" {
+		tenantID = "default"
+	}
+	if nodes, err := c.store.ListNodes(tenantID, ""); err == nil {
 		for _, n := range nodes {
 			if checkAgainst(n.PublicIPv4) || checkAgainst(n.PublicIPv6) {
 				return true
@@ -139,6 +158,57 @@ func (c *Correlator) IsProtected(cidr string, extraProtected []string) bool {
 		}
 	}
 	return false
+}
+
+// PredictNextBan returns the current offense count and what duration/permanence
+// the next single-IP ban under the current policy would apply.
+func (c *Correlator) PredictNextBan(ip string) (offenseCount int, nextHours int, nextPermanent bool) {
+	pol := c.Policy()
+	offenseCount = c.store.GetBlacklistOffenseCount(strings.TrimSpace(ip))
+	offenseNum := offenseCount + 1
+	banHours := pol.BaseBanHours
+	permanent := banHours <= 0
+	if pol.RepeatBanEnabled {
+		if pol.RepeatPermAt > 0 && offenseNum >= pol.RepeatPermAt {
+			permanent = true
+		} else if offenseNum >= 2 {
+			if pol.RepeatSecondHours <= 0 {
+				permanent = true
+			} else if pol.RepeatSecondHours > banHours {
+				banHours = pol.RepeatSecondHours
+			}
+		}
+	}
+	if permanent {
+		return offenseCount, 0, true
+	}
+	return offenseCount, banHours, false
+}
+
+func subnetAggregationPrefix(rawIP string) (cidr string, label string, ok bool) {
+	addr, err := netip.ParseAddr(strings.TrimSpace(rawIP))
+	if err != nil {
+		return "", "", false
+	}
+	addr = addr.Unmap()
+	if addr.Is4() {
+		return netip.PrefixFrom(addr, 24).Masked().String(), "/24", true
+	}
+	if addr.Is6() {
+		return netip.PrefixFrom(addr, 64).Masked().String(), "/64", true
+	}
+	return "", "", false
+}
+
+func isHighSeverityThreat(ev protocol.ThreatEventPayload, pol protocol.FirewallBanPolicy) bool {
+	switch ev.Category {
+	case "honeypot_hit", "ssh_brute", "custom_jail", "web_probe", "strict_drop":
+		return true
+	case "port_scan":
+		return ev.Count >= pol.PortScanDistinctPorts || ev.Hits >= pol.PortScanSinglePortHits
+	default:
+		return false
+	}
 }
 
 // ProcessThreatEvent evaluates an incoming agent threat report, persists it, and if warranted
@@ -163,18 +233,25 @@ func (c *Correlator) ProcessThreatEvent(ev protocol.ThreatEventPayload, extraPro
 	pol := c.policy
 	now := time.Now().UTC()
 	rateCut := now.Add(-60 * time.Second)
+	highSev := isHighSeverityThreat(ev, pol)
+	rateMap := c.nodeWatchRate
+	rateCap := 60
+	if highSev {
+		rateMap = c.nodeHighRate
+		rateCap = 120
+	}
 	var recent []time.Time
-	for _, t := range c.nodeEventRate[ev.NodeID] {
+	for _, t := range rateMap[ev.NodeID] {
 		if t.After(rateCut) {
 			recent = append(recent, t)
 		}
 	}
-	if len(recent) >= 60 {
-		c.nodeEventRate[ev.NodeID] = recent
+	if len(recent) >= rateCap {
+		rateMap[ev.NodeID] = recent
 		c.mu.Unlock()
 		return nil, "rate_limited"
 	}
-	c.nodeEventRate[ev.NodeID] = append(recent, now)
+	rateMap[ev.NodeID] = append(recent, now)
 
 	// Cross-node roaming check
 	roamCut := ev.OccurredAt.Add(-time.Duration(pol.CrossNodeWindowMin) * time.Minute)
@@ -197,12 +274,14 @@ func (c *Correlator) ProcessThreatEvent(ev protocol.ThreatEventPayload, extraPro
 	c.roam[ev.SourceIP] = kept
 	isRoaming := pol.CrossNodeEnabled && len(distinct) >= pol.CrossNodeMinNodes
 
-	// Distributed /24 C-block sighting tracker (tracks both watching & banned unique IPs)
+	// Dual-stack distributed subnet sighting tracker (IPv4 /24 & IPv6 /64)
 	cblockCandidate := ""
+	cblockLabel := "/24"
 	cblockCount := 0
 	if pol.Enabled && pol.CBlockEnabled {
-		if addr, err := netip.ParseAddr(strings.TrimSpace(ev.SourceIP)); err == nil && addr.Unmap().Is4() {
-			pref24 := netip.PrefixFrom(addr.Unmap(), 24).Masked().String()
+		if prefStr, pLabel, ok := subnetAggregationPrefix(ev.SourceIP); ok {
+			addr, _ := netip.ParseAddr(strings.TrimSpace(ev.SourceIP))
+			normIP := addr.Unmap().String()
 			cbCut := now.Add(-time.Duration(pol.CBlockWindowMin) * time.Minute)
 			if len(c.cblockSightings) > 2048 {
 				for k, m := range c.cblockSightings {
@@ -216,19 +295,28 @@ func (c *Correlator) ProcessThreatEvent(ev protocol.ThreatEventPayload, extraPro
 					}
 				}
 			}
-			if c.cblockSightings[pref24] == nil {
-				c.cblockSightings[pref24] = make(map[string]time.Time)
-			}
-			for ipk, ts := range c.cblockSightings[pref24] {
-				if ts.Before(cbCut) {
-					delete(c.cblockSightings[pref24], ipk)
+			if len(c.cblockLastBan) > 2048 {
+				lastCut := now.Add(-30 * time.Minute)
+				for k, ts := range c.cblockLastBan {
+					if ts.Before(lastCut) {
+						delete(c.cblockLastBan, k)
+					}
 				}
 			}
-			c.cblockSightings[pref24][addr.Unmap().String()] = now
-			if len(c.cblockSightings[pref24]) >= pol.CBlockUniqueIPs {
-				if last, ok := c.cblockLastBan[pref24]; !ok || now.Sub(last) >= 10*time.Minute {
-					cblockCandidate = pref24
-					cblockCount = len(c.cblockSightings[pref24])
+			if c.cblockSightings[prefStr] == nil {
+				c.cblockSightings[prefStr] = make(map[string]time.Time)
+			}
+			for ipk, ts := range c.cblockSightings[prefStr] {
+				if ts.Before(cbCut) {
+					delete(c.cblockSightings[prefStr], ipk)
+				}
+			}
+			c.cblockSightings[prefStr][normIP] = now
+			if len(c.cblockSightings[prefStr]) >= pol.CBlockUniqueIPs {
+				if last, ok := c.cblockLastBan[prefStr]; !ok || now.Sub(last) >= 10*time.Minute {
+					cblockCandidate = prefStr
+					cblockLabel = pLabel
+					cblockCount = len(c.cblockSightings[prefStr])
 				}
 			}
 		}
@@ -291,24 +379,29 @@ func (c *Correlator) ProcessThreatEvent(ev protocol.ThreatEventPayload, extraPro
 
 	if cblockTriggered {
 		var cbExp *time.Time
-		var cbTTL int64
 		if pol.CBlockBanHours > 0 {
 			t := now.Add(time.Duration(pol.CBlockBanHours) * time.Hour)
 			cbExp = &t
-			cbTTL = int64(time.Until(t).Seconds())
 		}
 		removed, _ := c.store.DeleteFirewallBlacklistCoveredBy(cblockCandidate)
 		removes = append(removes, removed...)
-		v, err := c.store.UpsertFirewallBlacklist(cblockCandidate, "cblock_auto", ev.NodeID, cbExp)
+		v, effExp, err := c.store.UpsertFirewallBlacklistNoDowngrade(cblockCandidate, "cblock_auto", ev.NodeID, cbExp)
 		if err == nil {
 			ver = v
+			var cbTTL int64
+			if effExp != nil {
+				cbTTL = int64(time.Until(*effExp).Seconds())
+				if cbTTL < 1 {
+					cbTTL = 1
+				}
+			}
 			adds = append(adds, protocol.BlacklistEntry{
 				CIDR:      cblockCandidate,
 				TTLSec:    cbTTL,
-				ExpiresAt: cbExp,
+				ExpiresAt: effExp,
 				Reason:    "cblock_auto",
 			})
-			if cbExp == nil {
+			if effExp == nil {
 				action = "global_ban_cblock_permanent"
 			} else {
 				action = fmt.Sprintf("global_ban_cblock_%dh", pol.CBlockBanHours)
@@ -317,7 +410,7 @@ func (c *Correlator) ProcessThreatEvent(ev protocol.ThreatEventPayload, extraPro
 				NodeID:      ev.NodeID,
 				SourceIP:    cblockCandidate,
 				Category:    "cblock_auto",
-				Detail:      fmt.Sprintf("同 /24 段 %d 分钟内出现 %d 个异常 IP（触发源 %s），自动聚合封禁整段", pol.CBlockWindowMin, cblockCount, ev.SourceIP),
+				Detail:      fmt.Sprintf("同 %s 段 %d 分钟内出现 %d 个异常 IP（触发源 %s），自动聚合封禁整段", cblockLabel, pol.CBlockWindowMin, cblockCount, ev.SourceIP),
 				ActionTaken: action,
 				OccurredAt:  ev.OccurredAt,
 			})
@@ -334,7 +427,7 @@ func (c *Correlator) ProcessThreatEvent(ev protocol.ThreatEventPayload, extraPro
 		}
 	}
 
-	// If single IP also warrants a ban AND isn't already covered by the /24 we just banned, ban it with repeat escalation!
+	// If single IP also warrants a ban AND isn't already covered by the subnet we just banned, ban it with repeat escalation (never downgrading existing longer/permanent bans)!
 	if shouldBan && !cblockTriggered {
 		offenseNum := c.store.GetBlacklistOffenseCount(ev.SourceIP) + 1
 		banHours := pol.BaseBanHours
@@ -361,29 +454,38 @@ func (c *Correlator) ProcessThreatEvent(ev protocol.ThreatEventPayload, extraPro
 				}
 			}
 		}
-		var exp *time.Time
-		var ttl int64
-		if permanent {
-			action = "global_ban_permanent"
-		} else {
+		var reqExp *time.Time
+		if !permanent {
 			t := now.Add(time.Duration(banHours) * time.Hour)
-			exp = &t
-			ttl = int64(time.Until(t).Seconds())
-			if offenseNum >= 2 && pol.RepeatBanEnabled {
-				action = fmt.Sprintf("global_ban_%dh_r%d", banHours, offenseNum)
-			} else {
-				action = fmt.Sprintf("global_ban_%dh", banHours)
-			}
+			reqExp = &t
 		}
-		v, err := c.store.UpsertFirewallBlacklist(ev.SourceIP, reason, ev.NodeID, exp)
+		v, effExp, err := c.store.UpsertFirewallBlacklistNoDowngrade(ev.SourceIP, reason, ev.NodeID, reqExp)
 		if err != nil {
 			return nil, "error"
 		}
 		ver = v
+		var ttl int64
+		if effExp == nil {
+			action = "global_ban_permanent"
+		} else {
+			ttl = int64(time.Until(*effExp).Seconds())
+			if ttl < 1 {
+				ttl = 1
+			}
+			effHours := int(time.Until(*effExp).Hours() + 0.5)
+			if effHours < banHours {
+				effHours = banHours
+			}
+			if offenseNum >= 2 && pol.RepeatBanEnabled {
+				action = fmt.Sprintf("global_ban_%dh_r%d", effHours, offenseNum)
+			} else {
+				action = fmt.Sprintf("global_ban_%dh", effHours)
+			}
+		}
 		adds = append(adds, protocol.BlacklistEntry{
 			CIDR:      ev.SourceIP,
 			TTLSec:    ttl,
-			ExpiresAt: exp,
+			ExpiresAt: effExp,
 			Reason:    reason,
 		})
 		_ = c.store.SaveFirewallEvent(storage.FirewallEventRecord{

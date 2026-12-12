@@ -1,5 +1,5 @@
 import { api, closeModal, esc, navigateTo, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=79';
-import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from './firewall_policy.js?v=79';
+import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from './firewall_policy.js?v=104';
 
 let fwViewMode = 'overview'; // 'overview' | 'whitelist' | 'blacklist' | 'node'
 let fwNodeID = '';
@@ -853,6 +853,7 @@ async function renderGlobalWhitelistPage(container) {
 
 let blPage = 1;
 let blQuery = '';
+let blGroup = 'auto'; // 'auto' | 'manual' | ''
 let blReasons = new Set();
 
 function ipv4ToCBlock(ip) {
@@ -982,9 +983,9 @@ function fmtBLReasonShort(r) {
   if (r.startsWith('feed:')) return `订阅:${r.slice(5)}`;
   if (r.startsWith('jail:')) return `规则:${r.slice(5)}`;
   const m = {
-    port_scan: '扫端口', honeypot_hit: '诱饵', cblock_auto: 'C段',
+    port_scan: '扫端口', honeypot_hit: '诱饵', cblock_auto: '网段聚合',
     ssh_brute: 'SSH爆破', web_probe: 'Web探测', strict_drop: '严格撞击',
-    cross_node: '跨节点', batch_import: '批量导入', manual: '手动', web_security: '网站同步',
+    cross_node: '跨节点', batch_import: '批量导入', manual: '单个拉黑', web_security: 'Web安全联动', jail: '自定义规则', feed: '威胁订阅',
   };
   return m[r] || r;
 }
@@ -1186,73 +1187,232 @@ async function renderBlacklistPage(container) {
   await reloadActive();
 }
 
+function openBlacklistModifyModal({ title, scopeDesc, initialTTL = 168, initialReason = '', showKeepTTL = true, onSubmit }) {
+  const card = showModal(`
+    <h3>✏️ ${esc(title || '修改封禁记录')}</h3>
+    <div class="muted" style="font-size:12px;margin-bottom:10px">${scopeDesc}</div>
+    <div class="form-row">
+      <label>封禁时长调整</label>
+      <select id="blModTTLMode" class="input">
+        ${showKeepTTL ? '<option value="keep">保持原封禁时长不变</option>' : ''}
+        <option value="24" ${initialTTL === 24 ? 'selected' : ''}>⏱️ 临时 · 24 小时 (1 天)</option>
+        <option value="72" ${initialTTL === 72 ? 'selected' : ''}>⏱️ 临时 · 72 小时 (3 天)</option>
+        <option value="168" ${initialTTL === 168 ? 'selected' : ''}>⏱️ 临时 · 168 小时 (7 天 · 推荐瘦身)</option>
+        <option value="720" ${initialTTL === 720 ? 'selected' : ''}>⏱️ 临时 · 720 小时 (30 天)</option>
+        <option value="custom">⏱️ 自定义小时数...</option>
+        <option value="0" ${initialTTL === 0 ? 'selected' : ''}>♾️ 设为永久封禁</option>
+      </select>
+    </div>
+    <div class="form-row hidden" id="blModCustomRow">
+      <label>自定义临时封禁小时数（1 ~ 8760）</label>
+      <input id="blModCustomH" type="number" min="1" max="8760" class="input mono" value="168" placeholder="例如 48 或 360">
+    </div>
+    <div class="form-row">
+      <label>分类 / 来源标签调整（可选）</label>
+      <select id="blModReasonMode" class="input">
+        <option value="">保持原分类标签不变</option>
+        <option value="manual" ${initialReason === 'manual' ? 'selected' : ''}>✍️ 归入「手动封禁 · 单个拉黑」</option>
+        <option value="batch_import" ${initialReason === 'batch_import' ? 'selected' : ''}>📥 归入「手动封禁 · 批量导入」</option>
+        <option value="custom">🏷️ 设为自定义手动标签...</option>
+      </select>
+    </div>
+    <div class="form-row hidden" id="blModReasonCustomRow">
+      <label>自定义手动标签（将自动归入「手动封禁」大类）</label>
+      <input id="blModReasonCustom" class="input mono" placeholder="如 vip_block / abuse_list">
+    </div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:12px">
+      <button type="button" class="btn" id="blModCancel">取消</button>
+      <button type="button" class="btn primary" id="blModRun">确认修改并同步全网</button>
+    </div>
+  `);
+  const ttlSel = card.querySelector('#blModTTLMode');
+  const customRow = card.querySelector('#blModCustomRow');
+  const rsnSel = card.querySelector('#blModReasonMode');
+  const rsnRow = card.querySelector('#blModReasonCustomRow');
+  ttlSel.onchange = () => customRow.classList.toggle('hidden', ttlSel.value !== 'custom');
+  rsnSel.onchange = () => rsnRow.classList.toggle('hidden', rsnSel.value !== 'custom');
+  card.querySelector('#blModCancel').onclick = closeModal;
+  card.querySelector('#blModRun').onclick = async () => {
+    let updateExpiry = ttlSel.value !== 'keep';
+    let ttlHours = 0;
+    if (updateExpiry) {
+      if (ttlSel.value === 'custom') {
+        ttlHours = parseInt(card.querySelector('#blModCustomH').value, 10);
+        if (!Number.isFinite(ttlHours) || ttlHours < 1 || ttlHours > 8760) {
+          toast('请输入 1 ~ 8760 之间的有效小时数', 'err');
+          return;
+        }
+      } else {
+        ttlHours = parseInt(ttlSel.value, 10) || 0;
+      }
+    }
+    let newReason = rsnSel.value;
+    if (newReason === 'custom') {
+      newReason = card.querySelector('#blModReasonCustom').value.trim();
+      if (!newReason) {
+        toast('请输入自定义标签名', 'err');
+        return;
+      }
+    }
+    if (!updateExpiry && !newReason) {
+      toast('请至少选择一项要修改的内容（时长或分类标签）', 'err');
+      return;
+    }
+    const btn = card.querySelector('#blModRun');
+    btn.disabled = true;
+    btn.textContent = '正在更新并同步全网...';
+    try {
+      await onSubmit({ updateExpiry, ttlHours, newReason });
+      closeModal();
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '确认修改并同步全网';
+      toast(err.message, 'err');
+    }
+  };
+}
+
 async function renderBLPoolPane(host) {
   const reasonParam = Array.from(blReasons).join(',');
-  const qs = new URLSearchParams({ q: blQuery, reason: reasonParam, page: String(blPage), page_size: String(blPageSize) });
+  const qs = new URLSearchParams({ q: blQuery, group: blGroup, reason: reasonParam, page: String(blPage), page_size: String(blPageSize) });
   const blRes = await api(`/api/firewall/blacklist?${qs.toString()}`);
   const items = Array.isArray(blRes.items) ? blRes.items : [];
   let total = Number(blRes.total) || 0;
   const totalPages = Math.max(1, Math.ceil(total / blPageSize));
   if (blPage > totalPages) { blPage = totalPages; return renderBLPoolPane(host); }
-  const st = blRes.stats || { total, permanent: 0, temp: total, by_reason: {} };
-  const byR = st.by_reason || {};
+  const st = blRes.stats || { total, permanent: 0, temp: total, by_reason: {}, auto: { total: 0, permanent: 0, temp: 0, by_reason: {} }, manual: { total: 0, permanent: 0, temp: 0, by_reason: {} } };
+  const autoSt = st.auto || { total: 0, permanent: 0, temp: 0, by_reason: {} };
+  const manualSt = st.manual || { total: 0, permanent: 0, temp: 0, by_reason: {} };
+  const curGroupSt = blGroup === 'auto' ? autoSt : (blGroup === 'manual' ? manualSt : st);
+  const byR = curGroupSt.by_reason || {};
   const tabCntEl = document.getElementById('blTabPoolCnt');
   if (tabCntEl) tabCntEl.textContent = `(${(st.total ?? total).toLocaleString()})`;
 
-  const pills = [
-    { key: '', label: '全部', cnt: st.total ?? total },
-    { key: 'permanent', label: '永久', cnt: st.permanent || 0 },
-    { key: 'temp', label: '临时', cnt: st.temp || 0 },
-    { key: 'honeypot_hit', label: '高危诱饵', cnt: byR.honeypot_hit || 0 },
-    { key: 'port_scan', label: '高频扫端口', cnt: byR.port_scan || 0 },
-    { key: 'cblock_auto', label: 'C段扫段', cnt: byR.cblock_auto || 0 },
-    { key: 'ssh_brute', label: 'SSH爆破', cnt: byR.ssh_brute || 0 },
-    { key: 'strict_drop', label: '严格撞击', cnt: byR.strict_drop || 0 },
-    { key: 'batch_import', label: '批量导入', cnt: byR.batch_import || 0 },
-    { key: 'feed', label: '威胁订阅', cnt: byR.feed || 0 },
-    { key: 'manual', label: '手动', cnt: byR.manual || 0 },
-  ].filter(p => p.key === '' || p.key === 'permanent' || p.key === 'temp' || p.cnt > 0 || blReasons.has(p.key));
+  const exportLink = document.querySelector('a[href^="/api/firewall/blacklist/export"]');
+  if (exportLink) {
+    const expQs = new URLSearchParams();
+    if (blGroup) expQs.set('group', blGroup);
+    if (reasonParam) expQs.set('reason', reasonParam);
+    if (blQuery) expQs.set('q', blQuery);
+    exportLink.href = `/api/firewall/blacklist/export${expQs.toString() ? '?' + expQs.toString() : ''}`;
+  }
 
-  const singleReason = blReasons.size === 1 ? Array.from(blReasons)[0] : '';
-  const canClearReason = singleReason && !['permanent', 'temp', 'feed'].includes(singleReason);
+  let sourcePills = [];
+  if (blGroup === 'auto') {
+    sourcePills = [
+      { key: 'honeypot_hit', label: '🍯 高危诱饵', cnt: byR.honeypot_hit || 0 },
+      { key: 'port_scan', label: '🔍 高频扫端口', cnt: byR.port_scan || 0 },
+      { key: 'cblock_auto', label: '🕸️ 网段聚合', cnt: byR.cblock_auto || 0 },
+      { key: 'ssh_brute', label: '🔑 SSH爆破', cnt: byR.ssh_brute || 0 },
+      { key: 'web_probe', label: '🌐 Web探测', cnt: byR.web_probe || 0 },
+      { key: 'strict_drop', label: '🛡️ 严格撞击', cnt: byR.strict_drop || 0 },
+      { key: 'cross_node', label: '🔁 跨节点', cnt: byR.cross_node || 0 },
+      { key: 'jail', label: '🧩 自定义规则', cnt: byR.jail || 0 },
+      { key: 'feed', label: '📡 威胁订阅', cnt: byR.feed || 0 },
+      { key: 'web_security', label: '🔐 Web安全联动', cnt: byR.web_security || 0 },
+    ].filter(p => p.cnt > 0 || blReasons.has(p.key));
+  } else if (blGroup === 'manual') {
+    const knownManual = new Set(['manual', 'batch_import']);
+    sourcePills = [
+      { key: 'manual', label: '✍️ 单个拉黑', cnt: byR.manual || 0 },
+      { key: 'batch_import', label: '📥 批量导入', cnt: byR.batch_import || 0 },
+    ];
+    for (const [k, v] of Object.entries(byR)) {
+      if (!knownManual.has(k) && v > 0) {
+        sourcePills.push({ key: k, label: `🏷️ ${k}`, cnt: v });
+      }
+    }
+    sourcePills = sourcePills.filter(p => p.key === 'manual' || p.key === 'batch_import' || p.cnt > 0 || blReasons.has(p.key));
+  } else {
+    sourcePills = [
+      { key: 'honeypot_hit', label: '高危诱饵', cnt: byR.honeypot_hit || 0 },
+      { key: 'port_scan', label: '高频扫端口', cnt: byR.port_scan || 0 },
+      { key: 'cblock_auto', label: '网段聚合', cnt: byR.cblock_auto || 0 },
+      { key: 'ssh_brute', label: 'SSH爆破', cnt: byR.ssh_brute || 0 },
+      { key: 'web_probe', label: 'Web探测', cnt: byR.web_probe || 0 },
+      { key: 'strict_drop', label: '严格撞击', cnt: byR.strict_drop || 0 },
+      { key: 'cross_node', label: '跨节点', cnt: byR.cross_node || 0 },
+      { key: 'jail', label: '自定义规则', cnt: byR.jail || 0 },
+      { key: 'feed', label: '威胁订阅', cnt: byR.feed || 0 },
+      { key: 'web_security', label: 'Web安全联动', cnt: byR.web_security || 0 },
+      { key: 'manual', label: '单个拉黑', cnt: byR.manual || 0 },
+      { key: 'batch_import', label: '批量导入', cnt: byR.batch_import || 0 },
+    ].filter(p => p.cnt > 0 || blReasons.has(p.key));
+  }
+
+  const pills = [
+    { key: '', label: '本类全部', cnt: curGroupSt.total ?? 0 },
+    { key: 'permanent', label: '♾️ 永久', cnt: curGroupSt.permanent || 0 },
+    { key: 'temp', label: '⏱️ 临时', cnt: curGroupSt.temp || 0 },
+    ...sourcePills,
+  ];
+
+  const groupLabel = blGroup === 'auto' ? '🤖 自动封禁' : (blGroup === 'manual' ? '✍️ 手动封禁' : '🌐 全部黑名单');
+  const filterDescParts = [groupLabel];
+  if (blReasons.size > 0) filterDescParts.push(Array.from(blReasons).map(k => (k === 'permanent' ? '永久' : (k === 'temp' ? '临时' : fmtBLReasonShort(k)))).join(' + '));
+  if (blQuery) filterDescParts.push(`搜索 "${blQuery}"`);
+  const filterSummary = filterDescParts.join(' · ');
 
   host.innerHTML = `
     <div class="compact-panel">
-      <div class="bl-filter-pills" id="blPills" title="点击标签可多选组合筛选（如：临时 + 高频扫端口 + 高危诱饵）">
+      <div class="bl-group-bar" id="blGroupBar">
+        <div class="bl-group-tabs">
+          <button type="button" class="bl-group-tab ${blGroup === 'auto' ? 'active' : ''}" data-bl-group="auto">
+            <span>🤖 自动封禁</span>
+            <strong class="mono">${(autoSt.total || 0).toLocaleString()}</strong>
+            <span class="bl-group-sub">永久 ${(autoSt.permanent || 0).toLocaleString()} · 临时 ${(autoSt.temp || 0).toLocaleString()}</span>
+          </button>
+          <button type="button" class="bl-group-tab ${blGroup === 'manual' ? 'active' : ''}" data-bl-group="manual">
+            <span>✍️ 手动封禁</span>
+            <strong class="mono">${(manualSt.total || 0).toLocaleString()}</strong>
+            <span class="bl-group-sub">永久 ${(manualSt.permanent || 0).toLocaleString()} · 临时 ${(manualSt.temp || 0).toLocaleString()}</span>
+          </button>
+          <button type="button" class="bl-group-tab compact ${blGroup === '' ? 'active' : ''}" data-bl-group="">
+            <span>🌐 全部</span>
+            <strong class="mono">${(st.total ?? total).toLocaleString()}</strong>
+          </button>
+        </div>
+        ${total > 0 ? `
+        <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+          <button type="button" id="btnBLModifyFiltered" class="btn sm primary" title="对当前筛选出的全部记录批量调整封禁时长（如把自动永久改为 7天/30天临时）或修改归类">✏️ 修改当前筛选 (${total.toLocaleString()} 条)</button>
+          ${(blGroup || blReasons.size > 0 || blQuery) ? `<button type="button" id="btnBLDeleteFiltered" class="btn sm danger" title="一键解封当前筛选出的全部记录">🗑️ 解封当前筛选</button>` : ''}
+        </div>` : ''}
+      </div>
+      <div class="bl-filter-pills" id="blPills" title="点击标签可多选组合筛选（如：永久 + 高频扫端口 + 高危诱饵）">
         ${pills.map(p => {
           const isAct = p.key === '' ? blReasons.size === 0 : blReasons.has(p.key);
-          return `<button class="bl-pill ${isAct ? 'active' : ''}" data-reason="${esc(p.key)}">${esc(p.label)} <span class="cnt" data-pill-cnt="${esc(p.key)}">${p.cnt.toLocaleString()}</span></button>`;
+          return `<button type="button" class="bl-pill ${isAct ? 'active' : ''}" data-reason="${esc(p.key)}">${esc(p.label)} <span class="cnt" data-pill-cnt="${esc(p.key)}">${p.cnt.toLocaleString()}</span></button>`;
         }).join('')}
-        <span class="muted" style="font-size:11px;align-self:center;margin-left:auto">支持多选筛选</span>
+        <span class="muted" style="font-size:11px;align-self:center;margin-left:auto">支持多选筛选，筛选后可直接批量改期或解封</span>
       </div>
       <div class="compact-toolbar" style="flex-wrap:wrap;gap:6px;padding:8px 12px">
         <div class="btn-row" style="flex-wrap:wrap;gap:6px">
-          <input id="blSearchInp" class="input mono" style="width:190px;padding:4px 8px;font-size:12px" value="${esc(blQuery)}" placeholder="搜索 IP / CIDR (回车)...">
-          <button id="btnBLSearch" class="btn sm">查</button>
-          ${blQuery || blReasons.size > 0 ? `<button id="btnBLReset" class="btn sm">重置</button>` : ''}
-          ${canClearReason ? `<button id="btnBLClearReason" class="btn sm danger">🗑️ 清空此分类</button>` : ''}
+          <input id="blSearchInp" class="input mono" style="width:195px;padding:4px 8px;font-size:12px" value="${esc(blQuery)}" placeholder="搜索 IP / CIDR / 标签 (回车)...">
+          <button type="button" id="btnBLSearch" class="btn sm">查</button>
+          ${blQuery || blReasons.size > 0 ? `<button type="button" id="btnBLReset" class="btn sm">重置筛选</button>` : ''}
         </div>
         <div class="btn-row" style="flex-wrap:wrap;gap:6px">
-          <label class="inline-field" style="font-size:12px;cursor:pointer;font-weight:600"><input type="checkbox" id="blCheckAll"> 全选 <span class="mono muted">(全部 ${total.toLocaleString()} 条)</span></label>
+          <label class="inline-field" style="font-size:12px;cursor:pointer;font-weight:600"><input type="checkbox" id="blCheckAll"> 全选 <span class="mono muted">(当前筛选 ${total.toLocaleString()} 条)</span></label>
           <select id="blPageSizeSel" class="input" style="width:88px;padding:3px 6px;font-size:11.5px">
             <option value="60" ${blPageSize === 60 ? 'selected' : ''}>60/页</option>
             <option value="120" ${blPageSize === 120 ? 'selected' : ''}>120/页</option>
             <option value="240" ${blPageSize === 240 ? 'selected' : ''}>240/页</option>
           </select>
-          <button id="btnBLViewGrid" class="btn sm ${blViewMode === 'grid' ? 'primary' : ''}" title="多列紧凑网格">⊞ 网格</button>
-          <button id="btnBLViewTable" class="btn sm ${blViewMode === 'table' ? 'primary' : ''}" title="紧凑列表">☰ 列表</button>
+          <button type="button" id="btnBLViewGrid" class="btn sm ${blViewMode === 'grid' ? 'primary' : ''}" title="多列紧凑网格">⊞ 网格</button>
+          <button type="button" id="btnBLViewTable" class="btn sm ${blViewMode === 'table' ? 'primary' : ''}" title="紧凑列表">☰ 列表</button>
         </div>
       </div>
       <div class="bl-batch-bar hidden" id="blBatchBar">
-        <span>已勾选 <strong id="blSelCount" class="mono">0</strong> 个 IP / 网段 <button id="btnBLSelectAllFilt" class="btn sm hidden" style="margin-left:6px"></button></span>
+        <span>已勾选 <strong id="blSelCount" class="mono">0</strong> 个 IP / 网段 <button type="button" id="btnBLSelectAllFilt" class="btn sm hidden" style="margin-left:6px"></button></span>
         <div class="btn-row">
-          <button id="btnBatchPerm" class="btn sm primary">批量设为永久</button>
-          <button id="btnBatchDel" class="btn sm danger">批量解封</button>
-          <button id="btnBatchClearSel" class="btn sm">取消</button>
+          <button type="button" id="btnBatchEdit" class="btn sm primary">✏️ 改时长 / 归类</button>
+          <button type="button" id="btnBatchPerm" class="btn sm">♾️ 设为永久</button>
+          <button type="button" id="btnBatchDel" class="btn sm danger">🔓 批量解封</button>
+          <button type="button" id="btnBatchClearSel" class="btn sm">取消</button>
         </div>
       </div>
       <div class="bl-scroll-box" id="blScrollBox">
-        ${items.length === 0 ? `<div class="muted" style="text-align:center;padding:36px 12px">${blQuery || blReasons.size > 0 ? '当前筛选条件下没有匹配的黑名单记录' : '当前黑名单池为空'}</div>` : (blViewMode === 'grid' ? `
+        ${items.length === 0 ? `<div class="muted" style="text-align:center;padding:36px 12px">${blQuery || blReasons.size > 0 ? `在「${esc(filterSummary)}」下没有匹配的黑名单记录` : `当前「${esc(groupLabel)}」分类下暂无黑名单记录`}</div>` : (blViewMode === 'grid' ? `
           <div class="bl-grid" id="blItemsWrap">
             ${items.map(b => `
               <div class="bl-chip" data-cidr="${esc(b.cidr)}" data-reason="${esc(b.reason || 'manual')}" data-perm="${b.expires_at ? '0' : '1'}">
@@ -1267,8 +1427,9 @@ async function renderBLPoolPane(host) {
                   </div>
                 </div>
                 <div class="bl-chip-acts">
-                  ${b.expires_at ? `<button class="bl-mini-btn bl-perm" title="升级为永久封禁">永</button>` : ''}
-                  <button class="bl-mini-btn danger bl-del" title="立即解封">✕</button>
+                  <button type="button" class="bl-mini-btn bl-edit" title="修改封禁时长或归类">改</button>
+                  ${b.expires_at ? `<button type="button" class="bl-mini-btn bl-perm" title="升级为永久封禁">永</button>` : ''}
+                  <button type="button" class="bl-mini-btn danger bl-del" title="立即解封">✕</button>
                 </div>
               </div>`).join('')}
           </div>` : `
@@ -1282,23 +1443,24 @@ async function renderBLPoolPane(host) {
                 <td class="mono">${b.hit_count || 1}</td>
                 <td class="bl-exp-txt">${fmtExpiryShort(b.expires_at)}</td>
                 <td><div class="btn-row">
-                  ${b.expires_at ? `<button class="bl-mini-btn bl-perm">永久</button>` : ''}
-                  <button class="bl-mini-btn danger bl-del">解封</button>
+                  <button type="button" class="bl-mini-btn bl-edit">改期</button>
+                  ${b.expires_at ? `<button type="button" class="bl-mini-btn bl-perm">永久</button>` : ''}
+                  <button type="button" class="bl-mini-btn danger bl-del">解封</button>
                 </div></td>
               </tr>`).join('')}
             </tbody>
           </table>`)}
       </div>
       <div class="compact-toolbar" style="border-top:1px solid var(--ui-border);border-bottom:none;padding:7px 12px;flex-wrap:wrap;gap:6px">
-        <span class="muted" style="font-size:11.5px">当前筛选 <strong id="blShownTotal" class="mono">${total.toLocaleString()}</strong> 条 · 版本 v${blRes.version || 0}</span>
+        <span class="muted" style="font-size:11.5px">${esc(filterSummary)}：共 <strong id="blShownTotal" class="mono">${total.toLocaleString()}</strong> 条 · 版本 v${blRes.version || 0}</span>
         <div class="btn-row" style="gap:4px">
-          <button id="btnBLFirst" class="btn sm" ${blPage <= 1 ? 'disabled' : ''}>首页</button>
-          <button id="btnBLPrev" class="btn sm" ${blPage <= 1 ? 'disabled' : ''}>‹ 上一页</button>
+          <button type="button" id="btnBLFirst" class="btn sm" ${blPage <= 1 ? 'disabled' : ''}>首页</button>
+          <button type="button" id="btnBLPrev" class="btn sm" ${blPage <= 1 ? 'disabled' : ''}>‹ 上一页</button>
           <span class="muted" style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px">
             第 <input id="blPageJump" class="input mono" type="number" min="1" max="${totalPages}" value="${blPage}" style="width:54px;padding:2px 5px;font-size:11.5px;text-align:center"> / ${totalPages} 页
           </span>
-          <button id="btnBLNext" class="btn sm" ${blPage >= totalPages ? 'disabled' : ''}>下一页 ›</button>
-          <button id="btnBLLast" class="btn sm" ${blPage >= totalPages ? 'disabled' : ''}>末页</button>
+          <button type="button" id="btnBLNext" class="btn sm" ${blPage >= totalPages ? 'disabled' : ''}>下一页 ›</button>
+          <button type="button" id="btnBLLast" class="btn sm" ${blPage >= totalPages ? 'disabled' : ''}>末页</button>
         </div>
       </div>
     </div>
@@ -1317,7 +1479,6 @@ async function renderBLPoolPane(host) {
     if (!el) return;
     const cur = parseInt(el.textContent.replace(/,/g, ''), 10) || 0;
     el.textContent = Math.max(0, cur + delta).toLocaleString();
-    if (key === '' && tabCntEl) tabCntEl.textContent = `(${Math.max(0, cur + delta).toLocaleString()})`;
   };
   const syncSelUI = () => {
     const cnt = selectAllFiltered ? total : selected.size;
@@ -1358,9 +1519,62 @@ async function renderBLPoolPane(host) {
     adjustPillCnt('', -1);
     adjustPillCnt(isPerm ? 'permanent' : 'temp', -1);
     if (rsn.startsWith('feed:')) adjustPillCnt('feed', -1);
+    else if (rsn.startsWith('jail:') || rsn === 'custom_jail') adjustPillCnt('jail', -1);
+    else if (rsn === 'web_security' || rsn === 'master-guard') adjustPillCnt('web_security', -1);
     else if (rsn) adjustPillCnt(rsn, -1);
     syncSelUI();
   };
+
+  host.querySelectorAll('[data-bl-group]').forEach(btn => {
+    btn.onclick = () => {
+      const next = btn.dataset.blGroup || '';
+      if (next === blGroup) return;
+      blGroup = next;
+      blReasons.clear();
+      blPage = 1;
+      renderBLPoolPane(host);
+    };
+  });
+
+  const btnModFilt = host.querySelector('#btnBLModifyFiltered');
+  if (btnModFilt) {
+    btnModFilt.onclick = () => {
+      const defaultTTL = blReasons.has('permanent') ? 168 : (blGroup === 'manual' ? 0 : 168);
+      openBlacklistModifyModal({
+        title: `批量修改当前筛选（${total.toLocaleString()} 条）`,
+        scopeDesc: `作用范围：<strong>${esc(filterSummary)}</strong>（共 <strong class="mono">${total.toLocaleString()}</strong> 条活跃封禁）。修改后会立即同步至全网节点防火墙。`,
+        initialTTL: defaultTTL,
+        showKeepTTL: true,
+        onSubmit: async ({ updateExpiry, ttlHours, newReason }) => {
+          const res = await api('/api/firewall/blacklist/batch', {
+            method: 'POST',
+            json: { mode: 'update_filter', q: blQuery, group: blGroup, reason: reasonParam, update_expiry: updateExpiry, ttl_hours: ttlHours, new_reason: newReason },
+          });
+          toast(`已批量修改 ${res.updated || 0} 条黑名单并同步全网`, 'ok');
+          renderBLPoolPane(host);
+        },
+      });
+    };
+  }
+  const btnDelFilt = host.querySelector('#btnBLDeleteFiltered');
+  if (btnDelFilt) {
+    btnDelFilt.onclick = async () => {
+      if (!confirm(`⚠️ 确认一键解封「${filterSummary}」筛选下的全部 ${total.toLocaleString()} 条黑名单并同步全网？`)) return;
+      btnDelFilt.disabled = true;
+      try {
+        const res = await api('/api/firewall/blacklist/batch', {
+          method: 'POST',
+          json: { mode: 'delete_filter', q: blQuery, group: blGroup, reason: reasonParam },
+        });
+        toast(`已解封 ${res.deleted || 0} 条记录`, 'ok');
+        blPage = 1;
+        renderBLPoolPane(host);
+      } catch (err) {
+        btnDelFilt.disabled = false;
+        toast(err.message, 'err');
+      }
+    };
+  }
 
   host.querySelectorAll('.bl-pill').forEach(btn => {
     btn.onclick = () => {
@@ -1381,13 +1595,6 @@ async function renderBLPoolPane(host) {
   document.getElementById('blSearchInp').onkeydown = (e) => { if (e.key === 'Enter') runSearch(); };
   const btnReset = document.getElementById('btnBLReset');
   if (btnReset) btnReset.onclick = () => { blQuery = ''; blReasons.clear(); blPage = 1; renderBLPoolPane(host); };
-  const btnClearR = document.getElementById('btnBLClearReason');
-  if (btnClearR) btnClearR.onclick = async () => {
-    if (!confirm(`确认清空「${fmtBLReasonShort(singleReason)}」分类下的全部黑名单并同步全网？`)) return;
-    const res = await api('/api/firewall/blacklist/batch', { method: 'POST', json: { mode: 'clear_reason', reason: singleReason } });
-    toast(`已清空 ${res.deleted || 0} 条记录`, 'ok');
-    blReasons.clear(); blPage = 1; renderBLPoolPane(host);
-  };
   document.getElementById('blPageSizeSel').onchange = (e) => { blPageSize = Number(e.target.value) || 60; blPage = 1; renderBLPoolPane(host); };
   document.getElementById('btnBLViewGrid').onclick = () => { if (blViewMode !== 'grid') { blViewMode = 'grid'; renderBLPoolPane(host); } };
   document.getElementById('btnBLViewTable').onclick = () => { if (blViewMode !== 'table') { blViewMode = 'table'; renderBLPoolPane(host); } };
@@ -1419,12 +1626,43 @@ async function renderBLPoolPane(host) {
     syncSelUI();
   };
   host.querySelector('#btnBatchClearSel').onclick = () => { selectAllFiltered = false; chkAll.checked = false; chkAll.onchange(); };
+  host.querySelector('#btnBatchEdit').onclick = () => {
+    const cnt = selectAllFiltered ? total : selected.size;
+    if (!cnt) return;
+    openBlacklistModifyModal({
+      title: selectAllFiltered ? `批量修改当前筛选全部 ${total.toLocaleString()} 条` : `批量修改已勾选的 ${selected.size} 条`,
+      scopeDesc: selectAllFiltered
+        ? `作用范围：<strong>${esc(filterSummary)}</strong> 全部 <strong class="mono">${total.toLocaleString()}</strong> 条记录。`
+        : `作用范围：本页已勾选的 <strong class="mono">${selected.size}</strong> 个 IP / 网段。`,
+      initialTTL: 168,
+      showKeepTTL: true,
+      onSubmit: async ({ updateExpiry, ttlHours, newReason }) => {
+        if (selectAllFiltered) {
+          const res = await api('/api/firewall/blacklist/batch', {
+            method: 'POST',
+            json: { mode: 'update_filter', q: blQuery, group: blGroup, reason: reasonParam, update_expiry: updateExpiry, ttl_hours: ttlHours, new_reason: newReason },
+          });
+          toast(`已批量修改 ${res.updated || 0} 条记录并同步全网`, 'ok');
+          selectAllFiltered = false;
+          renderBLPoolPane(host);
+          return;
+        }
+        const cidrs = Array.from(selected);
+        const res = await api('/api/firewall/blacklist/batch', {
+          method: 'POST',
+          json: { mode: 'update_cidrs', cidrs, update_expiry: updateExpiry, ttl_hours: ttlHours, new_reason: newReason },
+        });
+        toast(`已修改 ${res.updated || cidrs.length} 条记录并同步全网`, 'ok');
+        renderBLPoolPane(host);
+      },
+    });
+  };
   host.querySelector('#btnBatchPerm').onclick = async () => {
     const btn = host.querySelector('#btnBatchPerm'); btn.disabled = true;
     try {
       if (selectAllFiltered) {
-        if (!confirm(`确认将当前筛选全部 ${total.toLocaleString()} 条设为永久封禁？`)) return;
-        const res = await api('/api/firewall/blacklist/batch', { method: 'POST', json: { mode: 'set_permanent_filter', q: blQuery, reason: reasonParam } });
+        if (!confirm(`确认将「${filterSummary}」全部 ${total.toLocaleString()} 条设为永久封禁？`)) return;
+        const res = await api('/api/firewall/blacklist/batch', { method: 'POST', json: { mode: 'set_permanent_filter', q: blQuery, group: blGroup, reason: reasonParam } });
         toast(`已将筛选全部 ${res.updated || 0} 条设为永久封禁`, 'ok');
         selectAllFiltered = false; renderBLPoolPane(host); return;
       }
@@ -1439,8 +1677,8 @@ async function renderBLPoolPane(host) {
     const btn = host.querySelector('#btnBatchDel'); btn.disabled = true;
     try {
       if (selectAllFiltered) {
-        if (!confirm(`⚠️ 确认批量解封当前筛选全部 ${total.toLocaleString()} 条？`)) return;
-        const res = await api('/api/firewall/blacklist/batch', { method: 'POST', json: { mode: 'delete_filter', q: blQuery, reason: reasonParam } });
+        if (!confirm(`⚠️ 确认批量解封「${filterSummary}」全部 ${total.toLocaleString()} 条？`)) return;
+        const res = await api('/api/firewall/blacklist/batch', { method: 'POST', json: { mode: 'delete_filter', q: blQuery, group: blGroup, reason: reasonParam } });
         toast(`已批量解封 ${res.deleted || 0} 条`, 'ok');
         selectAllFiltered = false; blPage = 1; renderBLPoolPane(host); return;
       }
@@ -1452,6 +1690,30 @@ async function renderBLPoolPane(host) {
     } catch (err) { toast(err.message, 'err'); } finally { btn.disabled = false; }
   };
 
+  // Single-item edit (expiry / category)
+  host.querySelectorAll('.bl-edit').forEach(b => {
+    b.onclick = () => {
+      const row = b.closest('[data-cidr]');
+      if (!row) return;
+      const cidr = row.dataset.cidr;
+      const isPerm = row.dataset.perm === '1';
+      openBlacklistModifyModal({
+        title: `修改封禁 · ${cidr}`,
+        scopeDesc: `当前来源：<strong>${esc(fmtBLReasonShort(row.dataset.reason || 'manual'))}</strong> · 当前状态：<strong>${isPerm ? '永久封禁' : '临时封禁'}</strong>`,
+        initialTTL: isPerm ? 168 : 0,
+        showKeepTTL: true,
+        onSubmit: async ({ updateExpiry, ttlHours, newReason }) => {
+          await api('/api/firewall/blacklist/batch', {
+            method: 'POST',
+            json: { mode: 'update_cidrs', cidrs: [cidr], update_expiry: updateExpiry, ttl_hours: ttlHours, new_reason: newReason },
+          });
+          toast(`已更新 ${cidr} 并同步全网`, 'ok');
+          renderBLPoolPane(host);
+        },
+      });
+    };
+  });
+
   // Single-item ZERO-RELOAD in-place Permanent & Unban
   host.querySelectorAll('.bl-perm').forEach(b => {
     b.onclick = async () => {
@@ -1459,7 +1721,7 @@ async function renderBLPoolPane(host) {
       if (!row || b.disabled) return;
       b.disabled = true; b.textContent = '...';
       try {
-        await api('/api/firewall/blacklist', { method: 'POST', json: { cidr: row.dataset.cidr, ttl_hours: 0, reason: row.dataset.reason || 'manual' } });
+        await api('/api/firewall/blacklist/batch', { method: 'POST', json: { mode: 'set_permanent', cidrs: [row.dataset.cidr] } });
         markNodePermanent(row);
         toast(`已设为永久：${row.dataset.cidr}`, 'ok');
       } catch (err) { b.disabled = false; b.textContent = blViewMode === 'grid' ? '永' : '永久'; toast(err.message, 'err'); }

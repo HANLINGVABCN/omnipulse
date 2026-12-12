@@ -50,6 +50,7 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/firewall/ban-policy", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBanPolicy)))
 	s.mux.HandleFunc("/api/firewall/ban-policy/config", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBanPolicyConfig)))
 	s.mux.HandleFunc("/api/firewall/ban-policy/test-jail", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBanPolicyTestJail)))
+	s.mux.HandleFunc("/api/firewall/ip-check", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallIPCheck)))
 	s.mux.HandleFunc("/api/firewall/blacklist/batch", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBlacklistBatch)))
 	s.mux.HandleFunc("/api/firewall/blacklist/export", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBlacklistExport)))
 	s.mux.HandleFunc("/api/firewall/feeds", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallFeeds)))
@@ -1339,8 +1340,6 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 			}
 			// Immediately resolve the newly added DDNS domain so it takes effect right away
 			s.ResolveWhitelistDDNSNow(r.Context())
-			s.refreshGuardDynamicWhitelist()
-			s.hub.BroadcastMeshWhitelist()
 			wl, _ := s.store.ListFirewallWhitelist("")
 			var resolvedIPs []string
 			var lastErr string
@@ -1351,6 +1350,11 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 					break
 				}
 			}
+			if len(resolvedIPs) > 0 && (req.Scope == "" || req.Scope == "global") {
+				s.purgeConflictingBlacklistForCIDRs(resolvedIPs)
+			}
+			s.refreshGuardDynamicWhitelist()
+			s.hub.BroadcastMeshWhitelist()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":           true,
 				"entry_type":   "ddns",
@@ -1369,8 +1373,11 @@ func (s *Server) handleFirewallWhitelist(w http.ResponseWriter, r *http.Request)
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if (req.Scope == "" || req.Scope == "global") && s.guard != nil {
-			s.guard.SyncWhitelistFromFirewall("add", norm, req.Remark)
+		if req.Scope == "" || req.Scope == "global" {
+			s.purgeConflictingBlacklistForCIDRs([]string{norm})
+			if s.guard != nil {
+				s.guard.SyncWhitelistFromFirewall("add", norm, req.Remark)
+			}
 		}
 		s.hub.BroadcastMeshWhitelist()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "entry_type": "static", "cidr": norm})
@@ -1480,6 +1487,7 @@ func (s *Server) handleFirewallBlacklist(w http.ResponseWriter, r *http.Request)
 	switch r.Method {
 	case http.MethodGet:
 		q := strings.TrimSpace(r.URL.Query().Get("q"))
+		group := strings.TrimSpace(r.URL.Query().Get("group"))
 		reason := strings.TrimSpace(r.URL.Query().Get("reason"))
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
@@ -1489,15 +1497,22 @@ func (s *Server) handleFirewallBlacklist(w http.ResponseWriter, r *http.Request)
 		if pageSize <= 0 {
 			pageSize = 50
 		}
-		bl, total, ver, err := s.store.QueryFirewallBlacklist(q, reason, page, pageSize, true)
+		bl, total, ver, err := s.store.QueryFirewallBlacklistGrouped(q, group, reason, page, pageSize, true)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		allTotal, permCnt, byReason, _ := s.store.FirewallBlacklistStats(true)
+		gst, _ := s.store.FirewallBlacklistGroupedStats(true)
+		if gst == nil {
+			gst = &storage.BlacklistGroupedStats{
+				ByReason: map[string]int{},
+				Auto:     storage.BlacklistGroupStats{ByReason: map[string]int{}},
+				Manual:   storage.BlacklistGroupStats{ByReason: map[string]int{}},
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"version": ver, "total": total, "page": page, "page_size": pageSize, "items": bl,
-			"stats": map[string]any{"total": allTotal, "permanent": permCnt, "temp": allTotal - permCnt, "by_reason": byReason},
+			"version": ver, "total": total, "page": page, "page_size": pageSize, "group": group, "items": bl,
+			"stats": gst,
 		})
 	case http.MethodPost:
 		var req struct {
@@ -1535,6 +1550,7 @@ func (s *Server) handleFirewallBlacklist(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if s.guard != nil { s.guard.SyncBanFromFirewall(cidr, "防火墙手动拉黑："+reason, req.TTLHours*60, req.TTLHours <= 0) }
+		s.refreshGuardFirewallMemory()
 		s.hub.BroadcastBlacklistDiff(protocol.BlacklistDiffPayload{
 			Version: ver,
 			Add:     []protocol.BlacklistEntry{{CIDR: cidr, TTLSec: ttlSec, ExpiresAt: exp, Reason: reason}},

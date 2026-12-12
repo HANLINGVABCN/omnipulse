@@ -344,16 +344,37 @@ func (h *Hub) handleThreatEvent(ev protocol.ThreatEventPayload) {
 		h.logger.Info("firewall threat evaluated", "node_id", ev.NodeID, "source_ip", ev.SourceIP, "category", ev.Category, "action", action)
 	}
 	if diff != nil {
-		h.EnqueueBlacklistDiff(*diff)
+		urgent := ev.Category == "honeypot_hit" ||
+			ev.Category == "ssh_brute" ||
+			ev.Category == "custom_jail" ||
+			ev.Category == "web_probe" ||
+			ev.Category == "strict_drop" ||
+			strings.Contains(action, "cblock") ||
+			strings.Contains(action, "permanent")
+		if urgent {
+			h.EnqueueUrgentBlacklistDiff(*diff)
+		} else {
+			h.EnqueueBlacklistDiff(*diff)
+		}
 		h.mu.RLock(); cb := h.onClusterBanFn; h.mu.RUnlock()
 		if cb != nil { for _, e := range diff.Add { cb(e) } }
 	}
 }
 
-// EnqueueBlacklistDiff coalesces automated incremental blacklist updates (port scans, honeypot,
-// auto-bans) over a short window (default 15s) so burstable low-CPU nodes apply one batched
-// nftables update instead of spawning nft processes on every individual scan event.
+// EnqueueBlacklistDiff coalesces routine incremental blacklist updates (port scans)
+// over a 15s window so burstable low-CPU nodes apply one batched nftables update.
 func (h *Hub) EnqueueBlacklistDiff(diff protocol.BlacklistDiffPayload) {
+	h.enqueueBlacklistDiffWithWindow(diff, false)
+}
+
+// EnqueueUrgentBlacklistDiff coalesces high-severity bans (honeypot, SSH brute-force,
+// custom log jails, web probes, C-block/IPv6 subnet bans, permanent escalations) over
+// a fast <=2s window, shortening any pending 15s batch timer so threats are cut off rapidly.
+func (h *Hub) EnqueueUrgentBlacklistDiff(diff protocol.BlacklistDiffPayload) {
+	h.enqueueBlacklistDiffWithWindow(diff, true)
+}
+
+func (h *Hub) enqueueBlacklistDiffWithWindow(diff protocol.BlacklistDiffPayload, urgent bool) {
 	if diff.FullSync {
 		h.BroadcastBlacklistDiff(diff)
 		return
@@ -368,12 +389,29 @@ func (h *Hub) EnqueueBlacklistDiff(diff protocol.BlacklistDiffPayload) {
 	h.mergePendingBlacklistDiffLocked(diff)
 	if len(h.blDiffAdd)+len(h.blDiffRemove) >= maxCoalescedItems {
 		flushNow = h.takePendingBlacklistDiffLocked()
-	} else if h.blDiffTimer == nil {
+	} else {
 		win := h.blDiffWindow
 		if win <= 0 {
 			win = 15 * time.Second
 		}
-		h.blDiffTimer = time.AfterFunc(win, h.FlushBlacklistDiff)
+		if urgent {
+			uWin := h.blDiffUrgentWindow
+			if uWin <= 0 {
+				uWin = 2 * time.Second
+			}
+			if uWin < win {
+				win = uWin
+			}
+		}
+		desiredDue := time.Now().Add(win)
+		if h.blDiffTimer == nil {
+			h.blDiffDue = desiredDue
+			h.blDiffTimer = time.AfterFunc(win, h.FlushBlacklistDiff)
+		} else if urgent && desiredDue.Before(h.blDiffDue) {
+			h.blDiffTimer.Stop()
+			h.blDiffDue = desiredDue
+			h.blDiffTimer = time.AfterFunc(win, h.FlushBlacklistDiff)
+		}
 	}
 	h.blDiffMu.Unlock()
 
@@ -425,6 +463,7 @@ func (h *Hub) takePendingBlacklistDiffLocked() *protocol.BlacklistDiffPayload {
 		h.blDiffTimer.Stop()
 		h.blDiffTimer = nil
 	}
+	h.blDiffDue = time.Time{}
 	if len(h.blDiffAdd) == 0 && len(h.blDiffRemove) == 0 {
 		return nil
 	}

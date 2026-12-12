@@ -1533,6 +1533,55 @@ a.crumb-link:hover { color: var(--ui-accent); text-decoration: underline; }
 }
 
 /* High-density 100k-IP Blacklist Workbench */
+.bl-group-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+}
+.bl-group-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bl-group-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: var(--ui-radius-sm);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-2);
+  color: var(--ui-text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.bl-group-tab:hover {
+  border-color: var(--ui-accent);
+  color: var(--ui-text);
+}
+.bl-group-tab.active {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 30%, transparent);
+}
+.bl-group-tab .bl-group-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+}
+.bl-group-tab.active .bl-group-sub {
+  color: var(--ui-text-2);
+}
 .bl-filter-pills {
   display: flex;
   flex-wrap: wrap;
@@ -2061,6 +2110,57 @@ select:-webkit-autofill {
   border: 1px solid color-mix(in srgb, var(--ui-accent) 38%, transparent);
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+/* Ban Policy Preset Active State, Unsaved Highlight & Inline IP Inspector */
+.btn.bp-preset-active {
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.btn.bp-preset-active.tone-ok {
+  border-color: var(--ui-ok);
+  background: var(--ui-ok-soft);
+  color: var(--ui-ok);
+}
+.btn.bp-preset-active.tone-accent {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+}
+.btn.bp-preset-active.tone-warn {
+  border-color: var(--ui-warn);
+  background: var(--ui-warn-soft);
+  color: var(--ui-warn);
+}
+.btn.bp-preset-active.tone-danger {
+  border-color: var(--ui-danger);
+  background: var(--ui-danger-soft);
+  color: var(--ui-danger);
+}
+.btn.bp-save-dirty {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-warn) 50%, transparent);
+}
+.bp-ip-check-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ui-border);
+  background: color-mix(in srgb, var(--ui-surface-2) 65%, transparent);
+}
+.bp-ip-check-bar .input {
+  width: 250px;
+  max-width: 100%;
+  height: 28px;
+  font-size: 12px;
+}
+.bp-ip-check-out {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
 }
 .drive-tile.drive-drop-hot,
 .opfm-list-row.drive-drop-hot {

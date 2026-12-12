@@ -534,7 +534,7 @@ func DefaultFirewallBanPolicy() FirewallBanPolicy {
 		BaseBanHours:           24,
 		RepeatBanEnabled:       true,
 		RepeatSecondHours:      168,
-		RepeatPermAt:           3,
+		RepeatPermAt:           0,
 	}
 }
 

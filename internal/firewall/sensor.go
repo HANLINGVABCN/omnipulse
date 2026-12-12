@@ -14,14 +14,60 @@ import (
 )
 
 var (
-	sshFailRegex = regexp.MustCompile(`(?:Failed password|Invalid user|Failed publickey|authentication failure).*?(?:from |rhost=)([0-9a-fA-F:.]+)`)
-	mgLogRegex   = regexp.MustCompile(`\[MG-(?:DROP|SCAN)\].*?SRC=([0-9a-fA-F:.]+)`)
-	mgDptRegex   = regexp.MustCompile(`\bDPT=(\d+)`)
-	webIPRegex   = regexp.MustCompile(`^([0-9a-fA-F:.]+)\s+.*"(?:GET|POST|HEAD)\s+([^"\s]+)`)
+	sshFailRegex      = regexp.MustCompile(`(?:Failed password|Invalid user|Failed publickey|authentication failure|maximum authentication attempts exceeded).*?(?:from |rhost=)([0-9a-fA-F:.]+)`)
+	sshPreauthRegex   = regexp.MustCompile(`(?:Connection (?:closed|reset) by|Disconnected from)\s+(?:authenticating|invalid)\s+user\s+\S+\s+([0-9a-fA-F:.]+)`)
+	sshNoIdentRegex   = regexp.MustCompile(`Did not receive identification string from\s+([0-9a-fA-F:.]+)`)
+	mgLogRegex        = regexp.MustCompile(`\[MG-(?:DROP|SCAN)\].*?SRC=([0-9a-fA-F:.]+)`)
+	mgDptRegex        = regexp.MustCompile(`\bDPT=(\d+)`)
+	webIPRegex        = regexp.MustCompile(`^([0-9a-fA-F:.]+)\s+.*"(?:GET|POST|HEAD|PUT|DELETE|OPTIONS)\s+([^"\s]+)`)
+	webJSONIPRegex    = regexp.MustCompile(`"(?:client_ip|remote_ip)"\s*:\s*"([0-9a-fA-F:.]+)"`)
+	webJSONURIRegex   = regexp.MustCompile(`"uri"\s*:\s*"([^"]+)"`)
 )
 
 var suspiciousWebPaths = []string{
 	"/.env", "/wp-login.php", "/xmlrpc.php", "/phpmyadmin", "/.git/", "/actuator", "/cgi-bin/",
+	"/.aws/", "/vendor/phpunit", "/boaform/", "/solr/admin", "/.ds_store", "/wp-config.php",
+	"/debug/pprof", "/.svn/", "../",
+}
+
+func extractSSHSourceIP(line string) string {
+	if m := sshFailRegex.FindStringSubmatch(line); len(m) >= 2 {
+		return m[1]
+	}
+	if m := sshPreauthRegex.FindStringSubmatch(line); len(m) >= 2 {
+		return m[1]
+	}
+	if m := sshNoIdentRegex.FindStringSubmatch(line); len(m) >= 2 {
+		return m[1]
+	}
+	return ""
+}
+
+func extractWebIPAndPath(line string) (string, string, bool) {
+	if m := webIPRegex.FindStringSubmatch(line); len(m) >= 3 {
+		return m[1], m[2], true
+	}
+	if strings.Contains(line, `"uri"`) {
+		ipM := webJSONIPRegex.FindStringSubmatch(line)
+		uriM := webJSONURIRegex.FindStringSubmatch(line)
+		if len(ipM) >= 2 && len(uriM) >= 2 {
+			return ipM[1], uriM[1], true
+		}
+	}
+	return "", "", false
+}
+
+func pruneTimeMap(m map[string][]time.Time, cutoff time.Time, maxKeys int) {
+	if len(m) <= maxKeys {
+		return
+	}
+	for k, ts := range m {
+		if fresh := pruneTimes(ts, cutoff); len(fresh) == 0 {
+			delete(m, k)
+		} else {
+			m[k] = fresh
+		}
+	}
 }
 
 // SensorAnalyzer parses SSH auth, kernel [MG-DROP]/[MG-SCAN], and web access log lines
@@ -140,11 +186,11 @@ func pruneTimes(ts []time.Time, cutoff time.Time) []time.Time {
 }
 
 func (s *SensorAnalyzer) AnalyzeSSHLine(line string, now time.Time) *protocol.ThreatEventPayload {
-	m := sshFailRegex.FindStringSubmatch(line)
-	if len(m) < 2 {
+	rawIP := extractSSHSourceIP(line)
+	if rawIP == "" {
 		return nil
 	}
-	ip, ok := parsePublicSourceIP(m[1])
+	ip, ok := parsePublicSourceIP(rawIP)
 	if !ok {
 		return nil
 	}
@@ -155,14 +201,16 @@ func (s *SensorAnalyzer) AnalyzeSSHLine(line string, now time.Time) *protocol.Th
 		return nil
 	}
 	win := time.Duration(pol.SSHBruteWindowSec) * time.Second
-	fresh := append(pruneTimes(s.sshWin[ip], now.Add(-win)), now)
+	cutoff := now.Add(-win)
+	pruneTimeMap(s.sshWin, cutoff, 2048)
+	fresh := append(pruneTimes(s.sshWin[ip], cutoff), now)
 	s.sshWin[ip] = fresh
 	if len(fresh) >= pol.SSHBruteThreshold && s.canEmitLocked("ssh:"+ip, now, 60*time.Second) {
 		return &protocol.ThreatEventPayload{
 			NodeID:     s.nodeID,
 			SourceIP:   ip,
 			Category:   "ssh_brute",
-			Detail:     fmt.Sprintf("%d 秒内 SSH 认证失败 %d 次", pol.SSHBruteWindowSec, len(fresh)),
+			Detail:     fmt.Sprintf("%d 秒内 SSH 认证失败/扫描 %d 次", pol.SSHBruteWindowSec, len(fresh)),
 			Count:      len(fresh),
 			Hits:       len(fresh),
 			OccurredAt: now.UTC(),
@@ -299,15 +347,15 @@ func (s *SensorAnalyzer) AnalyzeKernelLogLine(line string, now time.Time) *proto
 }
 
 func (s *SensorAnalyzer) AnalyzeWebLine(line string, now time.Time) *protocol.ThreatEventPayload {
-	m := webIPRegex.FindStringSubmatch(line)
-	if len(m) < 3 {
-		return nil
-	}
-	ip, ok := parsePublicSourceIP(m[1])
+	rawIP, rawPath, ok := extractWebIPAndPath(line)
 	if !ok {
 		return nil
 	}
-	path := strings.ToLower(m[2])
+	ip, ok := parsePublicSourceIP(rawIP)
+	if !ok {
+		return nil
+	}
+	path := strings.ToLower(rawPath)
 	matched := false
 	for _, pat := range suspiciousWebPaths {
 		if strings.Contains(path, pat) {
@@ -324,9 +372,14 @@ func (s *SensorAnalyzer) AnalyzeWebLine(line string, now time.Time) *protocol.Th
 	if !pol.Enabled || !pol.WebProbeEnabled {
 		return nil
 	}
-	fresh := append(pruneTimes(s.webWin[ip], now.Add(-120*time.Second)), now)
+	cutoff := now.Add(-120 * time.Second)
+	pruneTimeMap(s.webWin, cutoff, 2048)
+	fresh := append(pruneTimes(s.webWin[ip], cutoff), now)
 	s.webWin[ip] = fresh
 	if len(fresh) >= pol.WebProbeThreshold && s.canEmitLocked("web:"+ip, now, 60*time.Second) {
+		if len(path) > 120 {
+			path = path[:120] + "..."
+		}
 		return &protocol.ThreatEventPayload{
 			NodeID:     s.nodeID,
 			SourceIP:   ip,

@@ -77,7 +77,7 @@ function banInline(id, val) {
 
 const POLICY_PRESETS = {
   balanced: {
-    label: '标准均衡', enabled: true,
+    label: '标准·纯临时', enabled: true,
     login_max_fails: 5, login_window_sec: 300, login_ban_minutes: 60,
     totp_max_fails: 3, totp_window_sec: 300, totp_ban_minutes: 1440,
     webdav_max_fails: 5, webdav_window_sec: 300, webdav_ban_minutes: 120,
@@ -85,25 +85,25 @@ const POLICY_PRESETS = {
     scanner_auto_ban: true, scanner_max_hits: 3, scanner_window_sec: 300, scanner_ban_minutes: 1440,
     flood_auto_ban: true, flood_max_reqs: 120, flood_window_sec: 10, flood_ban_minutes: 60,
     notfound_auto_ban: true, notfound_max_hits: 20, notfound_window_sec: 60, notfound_ban_minutes: 180,
-    bad_ua_auto_ban: true, bad_ua_ban_minutes: 0, block_empty_ua: false,
+    bad_ua_auto_ban: true, bad_ua_ban_minutes: 1440, block_empty_ua: false,
     subnet_auto_ban: true, subnet_ban_ip_threshold: 3, subnet_ban_minutes: 1440,
-    device_ban_enabled: true, device_ban_with_ip: false, auto_escalate: true, repeat_perm_threshold: 3, sync_to_cluster_firewall: true,
+    device_ban_enabled: true, device_ban_with_ip: false, auto_escalate: true, repeat_perm_threshold: 0, sync_to_cluster_firewall: true,
   },
   strict: {
-    label: '严格高压', enabled: true,
+    label: '零容忍·临时长封', enabled: true,
     login_max_fails: 3, login_window_sec: 300, login_ban_minutes: 1440,
-    totp_max_fails: 2, totp_window_sec: 300, totp_ban_minutes: 0,
+    totp_max_fails: 2, totp_window_sec: 300, totp_ban_minutes: 10080,
     webdav_max_fails: 3, webdav_window_sec: 300, webdav_ban_minutes: 1440,
-    api_unauth_max_fails: 8, api_window_sec: 300, api_ban_minutes: 1440,
-    scanner_auto_ban: true, scanner_max_hits: 1, scanner_window_sec: 300, scanner_ban_minutes: 0,
+    api_unauth_max_fails: 6, api_window_sec: 300, api_ban_minutes: 1440,
+    scanner_auto_ban: true, scanner_max_hits: 1, scanner_window_sec: 300, scanner_ban_minutes: 10080,
     flood_auto_ban: true, flood_max_reqs: 60, flood_window_sec: 10, flood_ban_minutes: 1440,
     notfound_auto_ban: true, notfound_max_hits: 10, notfound_window_sec: 60, notfound_ban_minutes: 1440,
-    bad_ua_auto_ban: true, bad_ua_ban_minutes: 0, block_empty_ua: true,
-    subnet_auto_ban: true, subnet_ban_ip_threshold: 2, subnet_ban_minutes: 0,
-    device_ban_enabled: true, device_ban_with_ip: true, auto_escalate: true, repeat_perm_threshold: 2, sync_to_cluster_firewall: true,
+    bad_ua_auto_ban: true, bad_ua_ban_minutes: 10080, block_empty_ua: true,
+    subnet_auto_ban: true, subnet_ban_ip_threshold: 2, subnet_ban_minutes: 10080,
+    device_ban_enabled: true, device_ban_with_ip: true, auto_escalate: true, repeat_perm_threshold: 0, sync_to_cluster_firewall: true,
   },
   perm_all: {
-    label: '零容忍·全永久(0)', enabled: true,
+    label: '极端·全永久(0)', enabled: true,
     login_max_fails: 3, login_window_sec: 300, login_ban_minutes: 0,
     totp_max_fails: 2, totp_window_sec: 300, totp_ban_minutes: 0,
     webdav_max_fails: 3, webdav_window_sec: 300, webdav_ban_minutes: 0,
@@ -223,22 +223,63 @@ function paintSecurityView(container, data) {
   else if (activeTab === 'events') renderEventsTab(body, data);
 }
 
+const SEC_PRESET_META = {
+  balanced: { label: '🟢 标准·纯临时', badgeCls: 'ok', toneCls: 'tone-ok' },
+  strict:   { label: '🟠 零容忍·临时长封', badgeCls: 'warn', toneCls: 'tone-warn' },
+  perm_all: { label: '🔴 极端·全永久(0)', badgeCls: 'danger', toneCls: 'tone-danger' },
+  custom:   { label: '🛠️ 自定义', badgeCls: '', toneCls: '' },
+};
+
+const SEC_PRESET_KEYS = [
+  'enabled',
+  'login_max_fails', 'login_window_sec', 'login_ban_minutes',
+  'totp_max_fails', 'totp_window_sec', 'totp_ban_minutes',
+  'webdav_max_fails', 'webdav_window_sec', 'webdav_ban_minutes',
+  'api_unauth_max_fails', 'api_window_sec', 'api_ban_minutes',
+  'scanner_auto_ban', 'scanner_max_hits', 'scanner_window_sec', 'scanner_ban_minutes',
+  'flood_auto_ban', 'flood_max_reqs', 'flood_window_sec', 'flood_ban_minutes',
+  'notfound_auto_ban', 'notfound_max_hits', 'notfound_window_sec', 'notfound_ban_minutes',
+  'bad_ua_auto_ban', 'bad_ua_ban_minutes', 'block_empty_ua',
+  'subnet_auto_ban', 'subnet_ban_ip_threshold', 'subnet_ban_minutes',
+  'device_ban_enabled', 'device_ban_with_ip', 'auto_escalate', 'repeat_perm_threshold', 'sync_to_cluster_firewall',
+];
+
+function detectSecurityPreset(cur) {
+  for (const [k, pre] of Object.entries(POLICY_PRESETS)) {
+    let ok = true;
+    for (const f of SEC_PRESET_KEYS) {
+      if (typeof pre[f] === 'boolean') {
+        if (Boolean(cur[f]) !== Boolean(pre[f])) { ok = false; break; }
+      } else if (Number(cur[f] ?? 0) !== Number(pre[f] ?? 0)) {
+        ok = false; break;
+      }
+    }
+    if (ok) return k;
+  }
+  return 'custom';
+}
+
 function renderPolicyTab(host, data) {
   const p = data.policy || {};
+  const initPre = detectSecurityPreset(p);
+  const initMeta = SEC_PRESET_META[initPre] || SEC_PRESET_META.custom;
+  const pCls = (k) => k === initPre ? `btn sm bp-preset-active ${SEC_PRESET_META[k].toneCls}` : 'btn sm';
   host.innerHTML = `
     <div class="rule-list">
       <div class="compact-toolbar">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
             <input type="checkbox" id="polEnabled" ${p.enabled ? 'checked' : ''}><strong>启用全局防护引擎</strong>
           </label>
+          <span id="secPresetBadge" class="badge ${initMeta.badgeCls}" style="font-size:11px">当前：${initMeta.label}</span>
+          <span id="secDirtyBadge" class="badge warn hidden" style="font-size:11px">● 有未保存修改</span>
           <span class="badge warn" style="font-size:11px">💡 封禁时长填 0 = ♾️ 永久封禁</span>
         </div>
         <div class="btn-row" style="flex-wrap:wrap">
-          <button class="btn sm" data-preset="balanced">🟢 标准</button>
-          <button class="btn sm" data-preset="strict">🟠 严格</button>
-          <button class="btn sm danger" data-preset="perm_all">🔴 全永久(0)</button>
-          <button class="btn sm primary" id="btnSavePolicyTop">💾 保存策略</button>
+          <button type="button" class="${pCls('balanced')}" data-preset="balanced" title="均衡阈值 · 纯临时不无限转永久">🟢 标准·纯临时</button>
+          <button type="button" class="${pCls('strict')}" data-preset="strict" title="零容忍最严阈值 · 1~7天临时长封 · 累犯翻倍不无限膨胀">🟠 零容忍·临时长封</button>
+          <button type="button" class="${pCls('perm_all')}" data-preset="perm_all" title="极端场景 · 命中即永久封禁（黑名单会持续增长）">🔴 极端·全永久(0)</button>
+          <button type="button" class="btn sm primary" id="btnSavePolicyTop">💾 保存策略</button>
         </div>
       </div>
 
@@ -379,10 +420,10 @@ function renderPolicyRowsMore(host, p) {
       <button class="btn sm primary" id="btnSavePolicy">💾 保存全部封禁策略（立即生效）</button>
     </div>
   `;
-  bindPolicyEvents(host);
+  bindPolicyEvents(host, p);
 }
 
-function bindPolicyEvents(host) {
+function bindPolicyEvents(host, savedPolicy) {
   const syncBanBadge = (input) => {
     const b = host.querySelector(`[data-ban-badge="${input.id}"]`);
     if (!b) return;
@@ -391,6 +432,67 @@ function bindPolicyEvents(host) {
     b.className = isPerm ? 'badge danger' : 'badge';
   };
   host.querySelectorAll('input[data-ban-min="1"]').forEach(inp => { inp.oninput = () => syncBanBadge(inp); });
+
+  const numInt = (id, def) => {
+    const raw = host.querySelector('#' + id).value.trim();
+    if (raw === '') return def;
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : def;
+  };
+  const splitCSV = (id) => host.querySelector('#' + id).value.split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
+
+  const collectSecPayload = () => ({
+    enabled: host.querySelector('#polEnabled').checked,
+    strict_whitelist: host.querySelector('#polStrictWL').checked,
+    login_max_fails: numInt('polLoginMax', 5), login_window_sec: numInt('polLoginWin', 300), login_ban_minutes: numInt('polLoginBan', 60),
+    totp_max_fails: numInt('polTotpMax', 3), totp_window_sec: numInt('polTotpWin', 300), totp_ban_minutes: numInt('polTotpBan', 1440),
+    webdav_max_fails: numInt('polDavMax', 5), webdav_window_sec: numInt('polDavWin', 300), webdav_ban_minutes: numInt('polDavBan', 120),
+    api_unauth_max_fails: numInt('polApiMax', 15), api_window_sec: numInt('polApiWin', 300), api_ban_minutes: numInt('polApiBan', 60),
+    scanner_auto_ban: host.querySelector('#polScanOn').checked, scanner_max_hits: numInt('polScanMax', 3), scanner_window_sec: numInt('polScanWin', 300), scanner_ban_minutes: numInt('polScanBan', 1440), custom_trap_paths: splitCSV('polTrapPaths'),
+    flood_auto_ban: host.querySelector('#polFloodOn').checked, flood_max_reqs: numInt('polFloodMax', 120), flood_window_sec: numInt('polFloodWin', 10), flood_ban_minutes: numInt('polFloodBan', 60),
+    notfound_auto_ban: host.querySelector('#polNfOn').checked, notfound_max_hits: numInt('polNfMax', 20), notfound_window_sec: numInt('polNfWin', 60), notfound_ban_minutes: numInt('polNfBan', 180),
+    bad_ua_auto_ban: host.querySelector('#polBadUAOn').checked, bad_ua_ban_minutes: numInt('polBadUABan', 0), block_empty_ua: host.querySelector('#polBlockEmptyUA').checked, custom_bad_uas: splitCSV('polCustomUAs'),
+    subnet_auto_ban: host.querySelector('#polSubnetOn').checked, subnet_ban_ip_threshold: numInt('polSubnetThresh', 3), subnet_ban_minutes: numInt('polSubnetBan', 1440),
+    device_ban_enabled: host.querySelector('#polDevBan').checked, device_ban_with_ip: host.querySelector('#polDevWithIP').checked,
+    auto_escalate: host.querySelector('#polEscalate').checked, repeat_perm_threshold: numInt('polPermThresh', 3),
+    sync_to_cluster_firewall: host.querySelector('#polSyncFW').checked, trusted_proxies: splitCSV('polProxies'),
+  });
+
+  const syncSecPresetUI = () => {
+    const cur = collectSecPayload();
+    const matched = detectSecurityPreset(cur);
+    const meta = SEC_PRESET_META[matched] || SEC_PRESET_META.custom;
+    const badge = host.querySelector('#secPresetBadge');
+    if (badge) {
+      badge.className = `badge ${meta.badgeCls}`.trim();
+      badge.textContent = `当前：${meta.label}`;
+    }
+    host.querySelectorAll('[data-preset]').forEach(b => {
+      const k = b.dataset.preset;
+      const m = SEC_PRESET_META[k];
+      b.className = k === matched ? `btn sm bp-preset-active ${m ? m.toneCls : ''}` : 'btn sm';
+    });
+    let dirty = false;
+    if (savedPolicy) {
+      for (const f of SEC_PRESET_KEYS) {
+        if (typeof cur[f] === 'boolean') {
+          if (Boolean(cur[f]) !== Boolean(savedPolicy[f])) { dirty = true; break; }
+        } else if (Number(cur[f] ?? 0) !== Number(savedPolicy[f] ?? 0)) {
+          dirty = true; break;
+        }
+      }
+      if (!dirty && Boolean(cur.strict_whitelist) !== Boolean(savedPolicy.strict_whitelist)) dirty = true;
+    }
+    const db = host.querySelector('#secDirtyBadge');
+    if (db) db.classList.toggle('hidden', !dirty);
+    host.querySelector('#btnSavePolicyTop')?.classList.toggle('bp-save-dirty', dirty);
+    host.querySelector('#btnSavePolicy')?.classList.toggle('bp-save-dirty', dirty);
+  };
+
+  host.querySelectorAll('.rule-list input').forEach(el => {
+    el.addEventListener('input', syncSecPresetUI);
+    el.addEventListener('change', syncSecPresetUI);
+  });
 
   host.querySelectorAll('[data-preset]').forEach(btn => {
     btn.onclick = () => {
@@ -410,35 +512,13 @@ function bindPolicyEvents(host) {
       setC('polSubnetOn', pre.subnet_auto_ban); setV('polSubnetThresh', pre.subnet_ban_ip_threshold); setV('polSubnetBan', pre.subnet_ban_minutes);
       setC('polDevBan', pre.device_ban_enabled); setC('polDevWithIP', pre.device_ban_with_ip);
       setC('polEscalate', pre.auto_escalate); setV('polPermThresh', pre.repeat_perm_threshold); setC('polSyncFW', pre.sync_to_cluster_firewall);
+      syncSecPresetUI();
       toast(`已载入【${pre.label}】模板，点击保存即可生效`, 'ok');
     };
   });
 
-  const numInt = (id, def) => {
-    const raw = host.querySelector('#' + id).value.trim();
-    if (raw === '') return def;
-    const n = Number(raw);
-    return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : def;
-  };
-  const splitCSV = (id) => host.querySelector('#' + id).value.split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
-
   const savePolicy = async () => {
-    const payload = {
-      enabled: host.querySelector('#polEnabled').checked,
-      strict_whitelist: host.querySelector('#polStrictWL').checked,
-      login_max_fails: numInt('polLoginMax', 5), login_window_sec: numInt('polLoginWin', 300), login_ban_minutes: numInt('polLoginBan', 60),
-      totp_max_fails: numInt('polTotpMax', 3), totp_window_sec: numInt('polTotpWin', 300), totp_ban_minutes: numInt('polTotpBan', 1440),
-      webdav_max_fails: numInt('polDavMax', 5), webdav_window_sec: numInt('polDavWin', 300), webdav_ban_minutes: numInt('polDavBan', 120),
-      api_unauth_max_fails: numInt('polApiMax', 15), api_window_sec: numInt('polApiWin', 300), api_ban_minutes: numInt('polApiBan', 60),
-      scanner_auto_ban: host.querySelector('#polScanOn').checked, scanner_max_hits: numInt('polScanMax', 3), scanner_window_sec: numInt('polScanWin', 300), scanner_ban_minutes: numInt('polScanBan', 1440), custom_trap_paths: splitCSV('polTrapPaths'),
-      flood_auto_ban: host.querySelector('#polFloodOn').checked, flood_max_reqs: numInt('polFloodMax', 120), flood_window_sec: numInt('polFloodWin', 10), flood_ban_minutes: numInt('polFloodBan', 60),
-      notfound_auto_ban: host.querySelector('#polNfOn').checked, notfound_max_hits: numInt('polNfMax', 20), notfound_window_sec: numInt('polNfWin', 60), notfound_ban_minutes: numInt('polNfBan', 180),
-      bad_ua_auto_ban: host.querySelector('#polBadUAOn').checked, bad_ua_ban_minutes: numInt('polBadUABan', 0), block_empty_ua: host.querySelector('#polBlockEmptyUA').checked, custom_bad_uas: splitCSV('polCustomUAs'),
-      subnet_auto_ban: host.querySelector('#polSubnetOn').checked, subnet_ban_ip_threshold: numInt('polSubnetThresh', 3), subnet_ban_minutes: numInt('polSubnetBan', 1440),
-      device_ban_enabled: host.querySelector('#polDevBan').checked, device_ban_with_ip: host.querySelector('#polDevWithIP').checked,
-      auto_escalate: host.querySelector('#polEscalate').checked, repeat_perm_threshold: numInt('polPermThresh', 3),
-      sync_to_cluster_firewall: host.querySelector('#polSyncFW').checked, trusted_proxies: splitCSV('polProxies'),
-    };
+    const payload = collectSecPayload();
     try {
       await api('/api/security/policy', { method: 'PUT', json: payload });
       toast('安全封禁策略已保存并生效', 'ok');

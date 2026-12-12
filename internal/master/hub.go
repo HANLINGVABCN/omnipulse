@@ -97,7 +97,9 @@ type Hub struct {
 
 	blDiffMu             sync.Mutex
 	blDiffTimer          *time.Timer
+	blDiffDue            time.Time
 	blDiffWindow         time.Duration
+	blDiffUrgentWindow   time.Duration
 	blDiffVer            int64
 	blDiffAdd            map[string]protocol.BlacklistEntry
 	blDiffRemove         map[string]bool
@@ -154,10 +156,12 @@ func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier
 		tunnels:     make(map[string]*agentTunnelConn),
 		nodeTunnels:       make(map[string]map[string]*agentTunnelConn),
 		sshBridges:        make(map[string]*sshTunnelBridge),
-		firstTakeoverBusy: make(map[string]bool),
-		blDiffWindow:      15 * time.Second,
-		correlator:        firewall.NewCorrelator(store, cfg.Firewall),
+		firstTakeoverBusy:  make(map[string]bool),
+		blDiffWindow:       15 * time.Second,
+		blDiffUrgentWindow: 2 * time.Second,
+		correlator:         firewall.NewCorrelator(store, cfg.Firewall),
 	}
+	h.correlator.SetTenantID(cfg.TenantID)
 	h.LoadBanPolicy()
 	return h
 }

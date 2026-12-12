@@ -253,6 +253,8 @@ func formatBanPolicyYAML(pol protocol.FirewallBanPolicy) string {
 		"# OmniPulse 自动封禁策略 & 自定义日志防扫规则（YAML 配置文件）",
 		"# - 支持直接交给 AI 编写或修改后粘贴回此处「校验语法」并「保存下发全网」",
 		"# - ban_hours / base_ban_hours / cblock_ban_hours / cross_node_ban_hours: 0 = 永久封禁；custom_jails 中 -1 = 跟随全局 base_ban_hours",
+		"# - cblock_enabled 同时开启 IPv4 /24 与 IPv6 /64 分布式同段聚合封禁（自动豁免白名单 / DDNS / 节点 IP 所在段）",
+		"# - 自动封禁更新遵循「就长不就短」原则：已永久或更长封禁不会被短规则降级覆盖",
 		"# - custom_jails[].source 支持三种日志源：",
 		"#     1) 本机文件路径:    /var/log/nginx/access.log",
 		"#     2) Docker 容器日志: docker:nginx",
@@ -418,6 +420,216 @@ func (s *Server) handleFirewallBanPolicyTestJail(w http.ResponseWriter, r *http.
 	})
 }
 
+// purgeConflictingBlacklistForCIDRs removes any active firewall_blacklist entries overlapping
+// newly whitelisted CIDRs/IPs and syncs the unban cleanly to AccessGuard and connected nodes.
+func (s *Server) purgeConflictingBlacklistForCIDRs(cidrs []string) int {
+	if s.store == nil || len(cidrs) == 0 {
+		return 0
+	}
+	var allRemoved []string
+	var maxVer int64
+	seen := make(map[string]bool)
+	for _, raw := range cidrs {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		removed, ver, err := s.store.RemoveFirewallBlacklistMatching(c)
+		if err != nil || len(removed) == 0 {
+			continue
+		}
+		if ver > maxVer {
+			maxVer = ver
+		}
+		for _, r := range removed {
+			if !seen[r] {
+				seen[r] = true
+				allRemoved = append(allRemoved, r)
+			}
+		}
+	}
+	if len(allRemoved) == 0 {
+		return 0
+	}
+	if s.guard != nil {
+		s.guard.SyncBatchUnbanFromFirewall(allRemoved)
+	}
+	s.refreshGuardFirewallMemory()
+	if s.hub != nil {
+		s.hub.BroadcastBlacklistDiff(protocol.BlacklistDiffPayload{
+			Version: maxVer,
+			Remove:  allRemoved,
+		})
+	}
+	return len(allRemoved)
+}
+
+// PurgeExpiredBlacklistNow deletes expired temporary blacklist rows from SQLite and
+// refreshes AccessGuard's in-memory firewall mirror + orphan guard bans without forcing
+// unnecessary full nftables reloads (kernel nftables sets already honor per-element timeouts).
+func (s *Server) PurgeExpiredBlacklistNow() int {
+	if s.store == nil {
+		return 0
+	}
+	n, err := s.store.PurgeExpiredFirewallBlacklist()
+	if err != nil || n <= 0 {
+		return 0
+	}
+	if purgedOrphans, _ := s.store.PurgeOrphanFirewallGuardBans(); purgedOrphans > 0 && s.guard != nil {
+		_ = s.guard.Reload()
+	}
+	s.refreshGuardFirewallMemory()
+	return n
+}
+
+func (s *Server) startExpiredBlacklistReaper(ctx context.Context) {
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+			if n := s.PurgeExpiredBlacklistNow(); n > 0 && s.logger != nil {
+				s.logger.Info("purged expired firewall blacklist entries on startup", "count", n)
+			}
+		}
+		tk := time.NewTicker(15 * time.Minute)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				if n := s.PurgeExpiredBlacklistNow(); n > 0 && s.logger != nil {
+					s.logger.Info("purged expired firewall blacklist entries", "count", n)
+				}
+			}
+		}
+	}()
+}
+
+// handleFirewallIPCheck provides a single-shot diagnostic lookup for any IP/CIDR against
+// the Never-Ban Guard, active whitelist/DDNS, cluster blacklist, AccessGuard, and repeat-offender ladder.
+func (s *Server) handleFirewallIPCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	raw := strings.TrimSpace(r.URL.Query().Get("ip"))
+	if raw == "" {
+		http.Error(w, "ip required", http.StatusBadRequest)
+		return
+	}
+	norm, err := security.NormalizeIPOrCIDR(raw)
+	if err != nil {
+		http.Error(w, "请输入有效的 IPv4 / IPv6 或 CIDR 地址", http.StatusBadRequest)
+		return
+	}
+	pol := s.hub.LoadBanPolicy()
+	protected := false
+	if s.hub != nil && s.hub.correlator != nil {
+		protected = s.hub.correlator.IsProtected(norm, s.allProtectedCIDRs())
+	}
+
+	whitelisted := false
+	whitelistSource := ""
+	if wl, wErr := s.store.ListFirewallWhitelist(""); wErr == nil {
+		now := time.Now().UTC()
+		candPref, isPref := parseCheckPrefix(norm)
+		if isPref {
+			for _, wRec := range wl {
+				if wRec.ExpiresAt != nil && !wRec.ExpiresAt.After(now) {
+					continue
+				}
+				var candidates []string
+				if wRec.EntryType == "ddns" {
+					candidates = wRec.ResolvedIPs
+				} else {
+					candidates = []string{wRec.CIDR}
+				}
+				for _, c := range candidates {
+					if wp, ok := parseCheckPrefix(c); ok && wp.Overlaps(candPref) {
+						whitelisted = true
+						if wRec.EntryType == "ddns" {
+							whitelistSource = fmt.Sprintf("DDNS %s (%s)", wRec.CIDR, c)
+						} else if wRec.EntryType == "knock" {
+							whitelistSource = fmt.Sprintf("2FA 临时白名单 (%s)", wRec.CIDR)
+						} else {
+							whitelistSource = wRec.CIDR
+						}
+						break
+					}
+				}
+				if whitelisted {
+					break
+				}
+			}
+		}
+	}
+
+	banned := false
+	banCIDR := ""
+	banReason := ""
+	banPermanent := false
+	var banExpiresAt *time.Time
+	lookupIP := norm
+	if idx := strings.IndexByte(lookupIP, '/'); idx > 0 {
+		lookupIP = lookupIP[:idx]
+	}
+	if rec, ok := s.store.LookupFirewallBlacklistForIP(lookupIP); ok && rec != nil {
+		banned = true
+		banCIDR = rec.CIDR
+		banReason = rec.Reason
+		banExpiresAt = rec.ExpiresAt
+		banPermanent = rec.ExpiresAt == nil
+	} else if s.guard != nil {
+		if gBanned, gReason := s.guard.InspectIPBan(lookupIP); gBanned {
+			banned = true
+			banCIDR = lookupIP
+			banReason = gReason
+		}
+	}
+
+	offenseCount, nextHours, nextPerm := 0, pol.BaseBanHours, pol.BaseBanHours <= 0
+	if s.hub != nil && s.hub.correlator != nil {
+		offenseCount, nextHours, nextPerm = s.hub.correlator.PredictNextBan(lookupIP)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                 true,
+		"ip":                 norm,
+		"protected":          protected,
+		"whitelisted":        whitelisted,
+		"whitelist_source":   whitelistSource,
+		"banned":             banned,
+		"ban_cidr":           banCIDR,
+		"ban_reason":         banReason,
+		"ban_permanent":      banPermanent,
+		"ban_expires_at":     banExpiresAt,
+		"offense_count":      offenseCount,
+		"next_ban_hours":     nextHours,
+		"next_ban_permanent": nextPerm,
+		"policy_enabled":     pol.Enabled,
+	})
+}
+
+func parseCheckPrefix(raw string) (netip.Prefix, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return netip.Prefix{}, false
+	}
+	if strings.Contains(s, "/") {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			return p.Masked(), true
+		}
+		return netip.Prefix{}, false
+	}
+	if a, err := netip.ParseAddr(s); err == nil {
+		a = a.Unmap()
+		return netip.PrefixFrom(a, a.BitLen()), true
+	}
+	return netip.Prefix{}, false
+}
+
 func (s *Server) handleFirewallBlacklistBatch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -425,12 +637,15 @@ func (s *Server) handleFirewallBlacklistBatch(w http.ResponseWriter, r *http.Req
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 	var req struct {
-		Mode     string   `json:"mode"`
-		Text     string   `json:"text"`
-		CIDRs    []string `json:"cidrs"`
-		Reason   string   `json:"reason"`
-		Query    string   `json:"q"`
-		TTLHours int      `json:"ttl_hours"`
+		Mode         string   `json:"mode"`
+		Text         string   `json:"text"`
+		CIDRs        []string `json:"cidrs"`
+		Group        string   `json:"group"`
+		Reason       string   `json:"reason"`
+		NewReason    string   `json:"new_reason"`
+		Query        string   `json:"q"`
+		TTLHours     int      `json:"ttl_hours"`
+		UpdateExpiry *bool    `json:"update_expiry"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -443,6 +658,9 @@ func (s *Server) handleFirewallBlacklistBatch(w http.ResponseWriter, r *http.Req
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if purgedOrphans, _ := s.store.PurgeOrphanFirewallGuardBans(); purgedOrphans > 0 && s.guard != nil {
+			_ = s.guard.Reload()
+		}
 		s.hub.PushAllFirewallNodes()
 		s.refreshGuardFirewallMemory()
 		total, ver, _ := s.store.CountFirewallBlacklist(true)
@@ -450,14 +668,17 @@ func (s *Server) handleFirewallBlacklistBatch(w http.ResponseWriter, r *http.Req
 		return
 	case "clear_reason":
 		rsn := strings.TrimSpace(req.Reason)
-		if rsn == "" {
-			http.Error(w, "reason required", http.StatusBadRequest)
+		if rsn == "" && strings.TrimSpace(req.Group) == "" {
+			http.Error(w, "reason or group required", http.StatusBadRequest)
 			return
 		}
-		n, ver, err := s.store.DeleteFirewallBlacklistByReason(rsn)
+		n, ver, err := s.store.BatchDeleteFirewallBlacklistByFilterGrouped("", req.Group, rsn)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if purgedOrphans, _ := s.store.PurgeOrphanFirewallGuardBans(); purgedOrphans > 0 && s.guard != nil {
+			_ = s.guard.Reload()
 		}
 		s.hub.PushAllFirewallNodes()
 		s.refreshGuardFirewallMemory()
@@ -465,7 +686,7 @@ func (s *Server) handleFirewallBlacklistBatch(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": n, "total": total, "version": ver})
 		return
 	case "set_permanent_filter":
-		n, ver, err := s.store.BatchSetFirewallBlacklistPermanentByFilter(req.Query, req.Reason)
+		n, ver, err := s.store.BatchUpdateFirewallBlacklistByFilter(req.Query, req.Group, req.Reason, true, nil, "")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -478,17 +699,63 @@ func (s *Server) handleFirewallBlacklistBatch(w http.ResponseWriter, r *http.Req
 		total, _, _ := s.store.CountFirewallBlacklist(true)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n, "total": total, "version": ver})
 		return
-	case "delete_filter":
-		matched, _, _, _ := s.store.QueryFirewallBlacklist(req.Query, req.Reason, 1, 500, true)
-		n, ver, err := s.store.BatchDeleteFirewallBlacklistByFilter(req.Query, req.Reason)
+	case "update_filter":
+		updExp := req.UpdateExpiry == nil || *req.UpdateExpiry
+		var exp *time.Time
+		if updExp && req.TTLHours > 0 {
+			t := time.Now().UTC().Add(time.Duration(req.TTLHours) * time.Hour)
+			exp = &t
+		}
+		n, ver, err := s.store.BatchUpdateFirewallBlacklistByFilter(req.Query, req.Group, req.Reason, updExp, exp, req.NewReason)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if s.guard != nil && len(matched) > 0 {
-			cidrs := make([]string, 0, len(matched))
-			for _, m := range matched { cidrs = append(cidrs, m.CIDR) }
-			s.guard.SyncBatchUnbanFromFirewall(cidrs)
+		if updExp && exp == nil {
+			if _, _ = s.store.SyncGuardBansPermanentFromFirewall(); s.guard != nil {
+				_ = s.guard.Reload()
+			}
+		}
+		s.hub.PushAllFirewallNodes()
+		s.refreshGuardFirewallMemory()
+		total, _, _ := s.store.CountFirewallBlacklist(true)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n, "total": total, "version": ver})
+		return
+	case "update_cidrs":
+		rawText := req.Text
+		if len(req.CIDRs) > 0 {
+			rawText += "\n" + strings.Join(req.CIDRs, "\n")
+		}
+		valid, _, _ := parseBulkCIDRText(rawText, nil)
+		updExp := req.UpdateExpiry == nil || *req.UpdateExpiry
+		var exp *time.Time
+		if updExp && req.TTLHours > 0 {
+			t := time.Now().UTC().Add(time.Duration(req.TTLHours) * time.Hour)
+			exp = &t
+		}
+		n, ver, err := s.store.BatchUpdateFirewallBlacklistByCIDRs(valid, updExp, exp, req.NewReason)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if updExp && exp == nil {
+			if _, _ = s.store.SyncGuardBansPermanentFromFirewall(); s.guard != nil {
+				_ = s.guard.Reload()
+			}
+		}
+		s.hub.PushAllFirewallNodes()
+		s.refreshGuardFirewallMemory()
+		total, _, _ := s.store.CountFirewallBlacklist(true)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "updated": n, "total": total, "version": ver})
+		return
+	case "delete_filter":
+		n, ver, err := s.store.BatchDeleteFirewallBlacklistByFilterGrouped(req.Query, req.Group, req.Reason)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if purgedOrphans, _ := s.store.PurgeOrphanFirewallGuardBans(); purgedOrphans > 0 && s.guard != nil {
+			_ = s.guard.Reload()
 		}
 		s.hub.PushAllFirewallNodes()
 		s.refreshGuardFirewallMemory()
@@ -575,15 +842,39 @@ func (s *Server) handleFirewallBlacklistExport(w http.ResponseWriter, r *http.Re
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	items, _, err := s.store.ListFirewallBlacklist(true)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	group := strings.TrimSpace(r.URL.Query().Get("group"))
+	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	fname := "omnipulse-blacklist.txt"
+	if group == "auto" {
+		fname = "omnipulse-blacklist-auto.txt"
+	} else if group == "manual" {
+		fname = "omnipulse-blacklist-manual.txt"
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="`+fname+`"`)
+	if q == "" && group == "" && reason == "" {
+		items, _, err := s.store.ListFirewallBlacklist(true)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, it := range items {
+			_, _ = io.WriteString(w, it.CIDR+"\n")
+		}
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="omnipulse-blacklist.txt"`)
-	for _, it := range items {
-		_, _ = io.WriteString(w, it.CIDR+"\n")
+	for page := 1; page <= 500; page++ {
+		items, total, _, err := s.store.QueryFirewallBlacklistGrouped(q, group, reason, page, 500, true)
+		if err != nil || len(items) == 0 {
+			break
+		}
+		for _, it := range items {
+			_, _ = io.WriteString(w, it.CIDR+"\n")
+		}
+		if page*500 >= total {
+			break
+		}
 	}
 }
 

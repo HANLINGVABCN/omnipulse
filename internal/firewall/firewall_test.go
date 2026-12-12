@@ -291,6 +291,7 @@ func TestAdvancedBanPolicyHoneypotCBlockRepeatAnd10kScale(t *testing.T) {
 	pol := protocol.DefaultFirewallBanPolicy()
 	pol.PortScanDistinctPorts = 4
 	pol.PortScanSinglePortHits = 6
+	pol.RepeatPermAt = 3
 	sa.SetPolicy(pol)
 	now := time.Now().UTC()
 

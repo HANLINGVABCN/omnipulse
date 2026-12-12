@@ -649,6 +649,67 @@ func (a *Agent) startThreatSensorLoop(ctx context.Context) {
 			}
 		},
 	)
+	go a.watchCommonWebLogs(sCtx)
+}
+
+var defaultWebAccessLogPaths = []string{
+	"/var/log/nginx/access.log",
+	"/var/log/openresty/access.log",
+	"/var/log/caddy/access.log",
+	"/var/log/apache2/access.log",
+	"/var/log/httpd/access_log",
+}
+
+func (a *Agent) hasCustomJailForSource(path string) bool {
+	if a.fwSensor == nil {
+		return false
+	}
+	cleanTarget := filepath.Clean(strings.TrimSpace(path))
+	pol := a.fwSensor.Policy()
+	for _, j := range pol.CustomJails {
+		if j.Enabled && filepath.Clean(strings.TrimSpace(j.Source)) == cleanTarget {
+			return true
+		}
+	}
+	return false
+}
+
+// watchCommonWebLogs discovers standard Nginx/OpenResty/Caddy/Apache access logs present on the
+// host and feeds lines into fwSensor.AnalyzeWebLine so the built-in Web Probe policy works out-of-the-box.
+func (a *Agent) watchCommonWebLogs(ctx context.Context) {
+	watched := make(map[string]bool)
+	scan := func() {
+		for _, p := range defaultWebAccessLogPaths {
+			if watched[p] {
+				continue
+			}
+			st, err := os.Stat(p)
+			if err != nil || st.IsDir() {
+				continue
+			}
+			watched[p] = true
+			logPath := p
+			go a.tailLogFile(ctx, logPath, func(line string) {
+				if a.fwSensor == nil || a.hasCustomJailForSource(logPath) {
+					return
+				}
+				if ev := a.fwSensor.AnalyzeWebLine(line, time.Now().UTC()); ev != nil {
+					_ = a.sendMessage(protocol.MsgThreatEvent, "", ev)
+				}
+			})
+		}
+	}
+	scan()
+	tk := time.NewTicker(60 * time.Second)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			scan()
+		}
+	}
 }
 
 func resolveJournalctlBin() string {
@@ -718,10 +779,12 @@ func (a *Agent) streamJournalctl(ctx context.Context, bin string, args []string,
 
 func (a *Agent) tailLogFile(ctx context.Context, path string, onLine func(string)) {
 	var offset int64
+	var prevStat os.FileInfo
 	if st, err := os.Stat(path); err == nil {
 		offset = st.Size()
+		prevStat = st
 	}
-	tk := time.NewTicker(3 * time.Second)
+	tk := time.NewTicker(1 * time.Second)
 	defer tk.Stop()
 	for {
 		select {
@@ -732,8 +795,10 @@ func (a *Agent) tailLogFile(ctx context.Context, path string, onLine func(string
 			if err != nil {
 				continue
 			}
-			if st.Size() < offset {
+			// Detect logrotate both by copytruncate (size < offset) and create/move (inode change).
+			if prevStat == nil || !os.SameFile(prevStat, st) || st.Size() < offset {
 				offset = 0
+				prevStat = st
 			}
 			if st.Size() == offset {
 				continue
@@ -742,13 +807,19 @@ func (a *Agent) tailLogFile(ctx context.Context, path string, onLine func(string
 			if err != nil {
 				continue
 			}
+			if fSt, fErr := f.Stat(); fErr == nil {
+				prevStat = fSt
+			}
 			_, _ = f.Seek(offset, 0)
 			sc := bufio.NewScanner(f)
+			sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
 			for sc.Scan() {
 				onLine(sc.Text())
 			}
-			pos, err := f.Seek(0, 1)
-			if err == nil {
+			if sc.Err() != nil {
+				// Avoid stalling forever on a single malformed >512KB line; jump to EOF.
+				offset = st.Size()
+			} else if pos, err := f.Seek(0, 1); err == nil {
 				offset = pos
 			}
 			_ = f.Close()
