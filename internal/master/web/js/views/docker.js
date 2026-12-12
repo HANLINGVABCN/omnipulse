@@ -591,7 +591,7 @@ function renderDockerNodeList(container, nodes) {
   container.innerHTML = `
     <div class="page-head">
       <div>
-        <div class="page-title">🐳 多机容器管理（选择机器）</div>
+        <div class="page-title">🐳 多机容器管理</div>
         <div class="page-desc">先点击下方具体哪台机器，再进入管理该机器本机的 Docker 容器、Compose 编排项目（含机器原有外部编排）和镜像</div>
       </div>
       <div class="btn-row">

@@ -3823,22 +3823,12 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
   min-width: 0;
   flex: 1;
 }
-.side-focus-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.25;
-}
-.side-focus-kicker {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--ui-accent);
-}
 .side-focus-name {
   font-size: 12.8px;
   font-weight: 700;
   color: var(--ui-text);
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3930,7 +3920,7 @@ html.op-shelf-hovered .opfm-list-row:not(.selected):not(.drive-drop-hot):hover {
 }
 .sfd-footer {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 5px;
   padding-top: 6px;
   border-top: 1px solid var(--ui-border);

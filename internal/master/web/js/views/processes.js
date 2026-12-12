@@ -111,7 +111,7 @@ async function renderProcessNodeList(container) {
   container.innerHTML = `
     <div class="page-head">
       <div>
-        <div class="page-title">⚙️ 多机进程管理（选择机器）</div>
+        <div class="page-title">⚙️ 多机进程管理</div>
         <div class="page-desc">实时查看任意节点的进程列表、进程树、CPU / 内存 / 磁盘 I/O 与监听端口详情，并支持安全信号控制</div>
       </div>
       <div class="btn-row">

@@ -2,13 +2,13 @@ import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAborte
 import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
 import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=101';
 import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=101';
-import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=101';
+import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=102';
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
 import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=91';
 import { setSecurityTab } from './views/security.js?v=91';
 import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=93';
-import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79';
-import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=96';
+import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=102';
+import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=102';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=100';
 import { setDriveShelfVisible } from './drive-shelf.js?v=100';
 import { renderSettingsView, setSettingsSection } from './views/settings.js?v=101';
@@ -520,7 +520,6 @@ async function openSideFocusDropdown() {
     </div>
     <div id="sfdList" class="sfd-list">${buildFocusPickerListHTML(nodes, st.focusNode, '')}</div>
     <div class="sfd-footer">
-      <button type="button" class="sfd-foot-btn" id="sfdGoAllNodes">⊞ 全部机器 / + 添加</button>
       <button type="button" class="sfd-foot-btn" id="sfdSwitchMulti">🌐 切回集群</button>
     </div>
   `;
@@ -543,13 +542,6 @@ async function openSideFocusDropdown() {
     };
     setTimeout(() => inp.focus(), 10);
   }
-  const btnAll = dd.querySelector('#sfdGoAllNodes');
-  if (btnAll) {
-    btnAll.onclick = () => {
-      closeFocusDropdown();
-      navigatePath('/nodes?all=1', true, { bypassFocus: true });
-    };
-  }
   const btnMulti = dd.querySelector('#sfdSwitchMulti');
   if (btnMulti) {
     btnMulti.onclick = () => {
@@ -565,14 +557,13 @@ async function openMobileFocusPickerModal() {
   const st = getWorkModeState();
   const card = showModal(`
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-      <h3 style="margin:0">🎯 切换单机聚焦机器</h3>
+      <h3 style="margin:0">🎯 切换机器</h3>
       <button type="button" class="btn sm" id="mfClose">✕</button>
     </div>
     <input id="mfSearch" class="input" placeholder="搜索机器名称或 IP..." autocomplete="off" />
     <div id="mfList" class="sfd-list" style="max-height:52vh">${buildFocusPickerListHTML(nodes, st.focusNode, '')}</div>
-    <div class="btn-row" style="justify-content:space-between">
-      <button type="button" class="btn sm" id="mfAllNodes">⊞ 全部机器列表</button>
-      <button type="button" class="btn sm" id="mfToMulti">🌐 切回集群视图</button>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button type="button" class="btn sm" id="mfToMulti">🌐 切回集群</button>
     </div>
   `);
   card.querySelector('#mfClose').onclick = closeModal;
@@ -591,10 +582,6 @@ async function openMobileFocusPickerModal() {
   inp.oninput = () => {
     listEl.innerHTML = buildFocusPickerListHTML(nodes, getWorkModeState().focusNode, inp.value);
     bind();
-  };
-  card.querySelector('#mfAllNodes').onclick = () => {
-    closeModal();
-    navigatePath('/nodes?all=1', true, { bypassFocus: true });
   };
   card.querySelector('#mfToMulti').onclick = () => {
     closeModal();

@@ -497,7 +497,7 @@ function renderSitesNodeList(container, nodes) {
   container.innerHTML = `
     <div class="page-head">
       <div>
-        <div class="page-title">🌐 多机网站托管（选择机器）</div>
+        <div class="page-title">🌐 多机网站托管</div>
         <div class="page-desc">点击具体机器进入管理该机站点、全局/单站独立 Caddyfile 配置以及全集群共享的 Cloudflare 泛域名证书库</div>
       </div>
       <div class="btn-row">
