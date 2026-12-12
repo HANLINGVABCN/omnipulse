@@ -2256,16 +2256,17 @@ func (s *Server) ensureClientWhitelisted(r *http.Request, remark string) string 
 
 func resolveInitialWebView(urlPath string) (view string, title string) {
 	titles := map[string]string{
-		"nodes":    "节点",
-		"docker":   "容器管理",
-		"sites":    "网站托管",
-		"mesh":     "私有组网",
-		"firewall": "防火墙联防",
-		"proxy":    "代理协议",
-		"drive":    "多机网盘",
-		"ipcare":   "IP 养护",
-		"terminal": "SSH 终端",
-		"settings": "系统设置",
+		"nodes":     "节点",
+		"processes": "进程管理",
+		"docker":    "容器管理",
+		"sites":     "网站托管",
+		"mesh":      "私有组网",
+		"firewall":  "防火墙联防",
+		"proxy":     "代理协议",
+		"drive":     "多机网盘",
+		"ipcare":    "IP 养护",
+		"terminal":  "SSH 终端",
+		"settings":  "系统设置",
 	}
 	trimmed := strings.Trim(path.Clean("/"+urlPath), "/")
 	if trimmed == "" || trimmed == "index.html" {

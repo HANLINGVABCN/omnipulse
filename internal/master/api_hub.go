@@ -66,6 +66,10 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/docker/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleDockerOverview)))
 	s.mux.HandleFunc("/api/docker/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleDockerNodeAction)))
 
+	// Process Management
+	s.mux.HandleFunc("/api/processes/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleProcessesOverview)))
+	s.mux.HandleFunc("/api/processes/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleProcessesNodeAction)))
+
 	// Lightweight Website Hosting (Caddy + Auto-HTTPS + Firewall/Fail2ban Integration)
 	s.mux.HandleFunc("/api/sites/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesOverview)))
 	s.mux.HandleFunc("/api/sites/cf-token", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCFToken)))
@@ -264,6 +268,11 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 2 && parts[1] == "detail" && r.Method == http.MethodGet {
 		s.handleNodeDetail(w, r, nodeID)
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "status" && r.Method == http.MethodGet {
+		s.handleNodeStatus(w, r, nodeID)
 		return
 	}
 
@@ -2863,17 +2872,29 @@ func (s *Server) handleUIPrefs(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		theme, _, _ := s.store.GetKV("ui_theme")
 		mode, _, _ := s.store.GetKV("ui_mode")
+		workMode, _, _ := s.store.GetKV("ui_work_mode")
+		focusNode, _, _ := s.store.GetKV("ui_focus_node")
 		if theme == "" {
 			theme = s.cfg.Web.DefaultTheme
 		}
 		if mode == "" {
 			mode = s.cfg.Web.DefaultMode
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"theme": theme, "mode": mode})
+		if workMode != "single" {
+			workMode = "multi"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"theme":      theme,
+			"mode":       mode,
+			"work_mode":  workMode,
+			"focus_node": focusNode,
+		})
 	case http.MethodPut, http.MethodPost:
 		var req struct {
-			Theme string `json:"theme"`
-			Mode  string `json:"mode"`
+			Theme     string  `json:"theme"`
+			Mode      string  `json:"mode"`
+			WorkMode  *string `json:"work_mode,omitempty"`
+			FocusNode *string `json:"focus_node,omitempty"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		if req.Theme != "" {
@@ -2881,6 +2902,16 @@ func (s *Server) handleUIPrefs(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Mode != "" {
 			_ = s.store.SetKV("ui_mode", req.Mode)
+		}
+		if req.WorkMode != nil {
+			wm := strings.TrimSpace(*req.WorkMode)
+			if wm != "single" {
+				wm = "multi"
+			}
+			_ = s.store.SetKV("ui_work_mode", wm)
+		}
+		if req.FocusNode != nil {
+			_ = s.store.SetKV("ui_focus_node", strings.TrimSpace(*req.FocusNode))
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:

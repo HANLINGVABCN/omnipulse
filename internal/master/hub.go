@@ -69,9 +69,10 @@ type Hub struct {
 	conns       map[string]*agentConn
 	offlineNot  map[string]bool
 	liveTasks   map[string]*nodeLiveActivity
-	rpcWaiters  map[string]chan protocol.RPCResponsePayload
-	nodeRuntime map[string]*nodeRuntimeSnapshot
-	localRunner *LocalRunner
+	rpcWaiters     map[string]chan protocol.RPCResponsePayload
+	nodeRuntime    map[string]*nodeRuntimeSnapshot
+	metricsHistory map[string][]MetricsSample
+	localRunner    *LocalRunner
 	correlator  *firewall.Correlator
 	sshKeyPair       *sshmgmt.KeyPair
 	reportLocFn      func() *time.Location
@@ -103,6 +104,22 @@ type Hub struct {
 	onBlacklistBroadcast func(protocol.BlacklistDiffPayload)
 }
 
+type MetricsSample struct {
+	TS            int64   `json:"ts"`
+	CPU           float64 `json:"cpu"`
+	MemPct        float64 `json:"mem_pct"`
+	MemUsed       uint64  `json:"mem_used"`
+	MemTotal      uint64  `json:"mem_total"`
+	NetRxRate     uint64  `json:"net_rx_rate"`
+	NetTxRate     uint64  `json:"net_tx_rate"`
+	DiskReadRate  uint64  `json:"disk_read_rate"`
+	DiskWriteRate uint64  `json:"disk_write_rate"`
+	Load1         float64 `json:"load1"`
+	TCPConns      int     `json:"tcp_conns"`
+}
+
+const maxMetricsHistoryPoints = 90
+
 type nodeRuntimeSnapshot struct {
 	Mesh         *protocol.MeshRuntimeStatus
 	Firewall     *protocol.FirewallRuntimeStatus
@@ -130,9 +147,10 @@ func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier
 		conns:       make(map[string]*agentConn),
 		offlineNot:  make(map[string]bool),
 		liveTasks:   make(map[string]*nodeLiveActivity),
-		rpcWaiters:  make(map[string]chan protocol.RPCResponsePayload),
-		nodeRuntime: make(map[string]*nodeRuntimeSnapshot),
-		spSyncLocks: make(map[string]*sync.Mutex),
+		rpcWaiters:        make(map[string]chan protocol.RPCResponsePayload),
+		nodeRuntime:       make(map[string]*nodeRuntimeSnapshot),
+		metricsHistory:    make(map[string][]MetricsSample),
+		spSyncLocks:       make(map[string]*sync.Mutex),
 		tunnels:     make(map[string]*agentTunnelConn),
 		nodeTunnels:       make(map[string]map[string]*agentTunnelConn),
 		sshBridges:        make(map[string]*sshTunnelBridge),
@@ -456,8 +474,63 @@ func (h *Hub) refreshTodayDailyReport(nodeID, profileID string, ts time.Time) {
 	_ = h.store.BuildAndSaveDailyReportForProfile(h.cfg.TenantID, nodeID, profileID, day, loc)
 }
 
+func (h *Hub) RecordMetricsSample(nodeID string, m *protocol.SysMetrics) {
+	if nodeID == "" || m == nil {
+		return
+	}
+	memPct := 0.0
+	if m.MemTotal > 0 {
+		memPct = float64(m.MemUsed) * 100.0 / float64(m.MemTotal)
+	}
+	sample := MetricsSample{
+		TS:            time.Now().UTC().Unix(),
+		CPU:           m.CPUPercent,
+		MemPct:        memPct,
+		MemUsed:       m.MemUsed,
+		MemTotal:      m.MemTotal,
+		NetRxRate:     m.NetRxRate,
+		NetTxRate:     m.NetTxRate,
+		DiskReadRate:  m.DiskReadRate,
+		DiskWriteRate: m.DiskWriteRate,
+		Load1:         m.Load1,
+		TCPConns:      m.TCPConns,
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.metricsHistory == nil {
+		h.metricsHistory = make(map[string][]MetricsSample)
+	}
+	buf := h.metricsHistory[nodeID]
+	// Avoid flooding duplicate timestamps within 2s
+	if n := len(buf); n > 0 && sample.TS-buf[n-1].TS < 2 {
+		buf[n-1] = sample
+		h.metricsHistory[nodeID] = buf
+		return
+	}
+	buf = append(buf, sample)
+	if len(buf) > maxMetricsHistoryPoints {
+		buf = append([]MetricsSample(nil), buf[len(buf)-maxMetricsHistoryPoints:]...)
+	}
+	h.metricsHistory[nodeID] = buf
+}
+
+func (h *Hub) MetricsHistory(nodeID string) []MetricsSample {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	buf := h.metricsHistory[nodeID]
+	if len(buf) == 0 {
+		return []MetricsSample{}
+	}
+	out := make([]MetricsSample, len(buf))
+	copy(out, buf)
+	return out
+}
+
 func (h *Hub) IngestHeartbeat(hb protocol.HeartbeatPayload) {
 	h.updateLiveFromHeartbeat(hb)
+	if hb.SysMetrics != nil {
+		h.RecordMetricsSample(hb.NodeID, hb.SysMetrics)
+	}
 	prevNode, _ := h.store.GetNodeByID(h.cfg.TenantID, hb.NodeID)
 	if err := h.store.UpsertHeartbeat(h.cfg.TenantID, hb, time.Now().UTC()); err != nil && h.logger != nil {
 		h.logger.Error("upsert heartbeat failed", "node_id", hb.NodeID, "error", err)

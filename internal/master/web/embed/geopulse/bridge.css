@@ -22,3 +22,32 @@
 #btnLogout {
   display: none !important;
 }
+
+.op-focus-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: var(--accent-soft, rgba(226, 168, 92, 0.12));
+  border: 1px solid var(--border-hi, rgba(226, 168, 92, 0.35));
+  font-size: 13px;
+}
+.op-focus-banner.hidden {
+  display: none !important;
+}
+.op-focus-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.op-focus-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

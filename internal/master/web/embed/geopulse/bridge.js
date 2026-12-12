@@ -52,9 +52,34 @@
     if (vars['--ui-warn-soft']) rootStyle.setProperty('--proxy-bg', vars['--ui-warn-soft']);
   }
 
+  function dispatchFocusState(mode, nodeId, nodeAlias) {
+    const state = {
+      mode: mode === 'single' && nodeId ? 'single' : 'multi',
+      nodeId: mode === 'single' ? String(nodeId || '').trim() : '',
+      nodeAlias: mode === 'single' ? String(nodeAlias || '').trim() : '',
+    };
+    window.__omnipulseFocusState = state;
+    window.dispatchEvent(new CustomEvent('omnipulse:focus-node', { detail: state }));
+  }
+
+  try {
+    const initMode = localStorage.getItem('omnipulse_work_mode') || 'multi';
+    const initNode = localStorage.getItem('omnipulse_focus_node') || '';
+    const initAlias = localStorage.getItem('omnipulse_focus_node_alias') || '';
+    window.__omnipulseFocusState = {
+      mode: initMode === 'single' && initNode ? 'single' : 'multi',
+      nodeId: initMode === 'single' ? initNode : '',
+      nodeAlias: initMode === 'single' ? initAlias : '',
+    };
+  } catch {}
+
   window.addEventListener('message', (e) => {
     if (e.origin === window.location.origin) {
-      applyThemeMsg(e.data);
+      if (e.data && e.data.type === 'omnipulse-theme') {
+        applyThemeMsg(e.data);
+      } else if (e.data && e.data.type === 'omnipulse-focus-node') {
+        dispatchFocusState(e.data.mode, e.data.nodeId, e.data.nodeAlias);
+      }
     }
   });
 

@@ -119,8 +119,9 @@ type Agent struct {
 	protectedLock      bool
 	capabilities       protocol.NodeCapabilities
 
-	sysMetrics *MetricsCollector
-	meshMgr    *mesh.Manager
+	sysMetrics    *MetricsCollector
+	procCollector *ProcessCollector
+	meshMgr       *mesh.Manager
 	fwCtrl     *firewall.AgentController
 	fwSensor     *firewall.SensorAnalyzer
 	sensorCancel context.CancelFunc

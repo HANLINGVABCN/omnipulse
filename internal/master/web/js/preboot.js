@@ -3,6 +3,7 @@
   var MODES = { dark: 1, light: 1, system: 1 };
   var TITLES = {
     nodes: '节点',
+    processes: '进程管理',
     docker: '容器管理',
     sites: '网站托管',
     mesh: '私有组网',
@@ -18,10 +19,12 @@
   var savedTheme = '';
   var savedMode = '';
   var sideCollapsed = false;
+  var savedWorkMode = 'multi';
   try {
     savedTheme = localStorage.getItem('omnipulse_theme') || '';
     savedMode = localStorage.getItem('omnipulse_mode') || '';
     sideCollapsed = localStorage.getItem('omnipulse_side_collapsed') === '1';
+    if (localStorage.getItem('omnipulse_work_mode') === 'single') savedWorkMode = 'single';
   } catch (e) {}
 
   var ssrTheme = root.getAttribute('data-theme') || 'amber';
@@ -43,6 +46,7 @@
   root.setAttribute('data-theme', theme);
   root.setAttribute('data-mode', mode);
   root.setAttribute('data-resolved-mode', resolved);
+  root.setAttribute('data-work-mode', savedWorkMode);
 
   try {
     var isMobile = window.matchMedia && window.matchMedia('(max-width: 820px)').matches;

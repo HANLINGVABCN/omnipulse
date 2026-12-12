@@ -28,6 +28,30 @@
   let autoRefreshTimer = null;
   let fastPollTimer = null;
   let prevActiveTaskSig = {}; // nodeId -> comma-joined active_tasks to detect completion transitions
+  let opFocusMode = (window.__omnipulseFocusState && window.__omnipulseFocusState.mode) || 'multi';
+  let opFocusNodeId = (window.__omnipulseFocusState && window.__omnipulseFocusState.nodeId) || '';
+  let opFocusNodeAlias = (window.__omnipulseFocusState && window.__omnipulseFocusState.nodeAlias) || '';
+  let opFocusShowAll = false;
+
+  window.addEventListener('omnipulse:focus-node', (e) => {
+    const d = (e && e.detail) || {};
+    const prevId = opFocusNodeId;
+    opFocusMode = d.mode === 'single' && d.nodeId ? 'single' : 'multi';
+    opFocusNodeId = opFocusMode === 'single' ? String(d.nodeId || '') : '';
+    opFocusNodeAlias = opFocusMode === 'single' ? String(d.nodeAlias || '') : '';
+    opFocusShowAll = false;
+    renderFleet(cachedNodes);
+    const repModal = document.getElementById('modalReport');
+    if (repModal && !repModal.classList.contains('hidden') && opFocusMode === 'single' && opFocusNodeId && opFocusNodeId !== prevId) {
+      const targetNode = (cachedNodes || []).find(n => n.id === opFocusNodeId);
+      const firstProf = targetNode && Array.isArray(targetNode.profiles) && targetNode.profiles[0] ? targetNode.profiles[0].id : '';
+      if (targetNode && firstProf) {
+        openNodeReport(targetNode.id, firstProf);
+      } else {
+        closeModal('modalReport');
+      }
+    }
+  });
 
   // ===== 主题切换 =====
   function applyTheme(theme) {
@@ -595,10 +619,55 @@
     return false;
   }
 
+  function renderFocusBanner(allList) {
+    const banner = document.getElementById('opFocusBanner');
+    if (!banner) return;
+    if (opFocusMode !== 'single' || !opFocusNodeId) {
+      banner.classList.add('hidden');
+      banner.innerHTML = '';
+      return;
+    }
+    const targetNode = (allList || []).find(n => n.id === opFocusNodeId) || null;
+    const label = (targetNode && targetNode.alias) || opFocusNodeAlias || opFocusNodeId;
+    const firstProf = targetNode && ((targetNode.profiles && targetNode.profiles[0] && targetNode.profiles[0].id) || '');
+    banner.classList.remove('hidden');
+    if (opFocusShowAll) {
+      banner.innerHTML = `
+        <div class="op-focus-banner-left">
+          <span>🌐 当前临时展示全部节点（共 ${(allList || []).length} 台）</span>
+        </div>
+        <div class="op-focus-banner-actions">
+          <button type="button" class="btn sm primary" id="btnOpFocusBack">🎯 回到单机聚焦：${escapeHtml(label)}</button>
+        </div>
+      `;
+      const btnBack = banner.querySelector('#btnOpFocusBack');
+      if (btnBack) btnBack.onclick = () => { opFocusShowAll = false; renderFleet(cachedNodes); };
+      return;
+    }
+    banner.innerHTML = `
+      <div class="op-focus-banner-left">
+        <span>🎯 <strong>单机聚焦模式</strong>：当前展示机器 <strong>${escapeHtml(label)}</strong></span>
+        <span class="pill muted">${escapeHtml(opFocusNodeId)}</span>
+      </div>
+      <div class="op-focus-banner-actions">
+        ${targetNode && firstProf ? `<button type="button" class="btn sm primary" id="btnOpFocusReport">📊 体检报告与战绩</button>` : ''}
+        ${targetNode ? `<button type="button" class="btn sm" id="btnOpFocusConfig">⚙️ 节点配置</button>` : ''}
+        <button type="button" class="btn sm ghost" id="btnOpFocusAll">查看全部 (${(allList || []).length})</button>
+      </div>
+    `;
+    const btnRep = banner.querySelector('#btnOpFocusReport');
+    if (btnRep && targetNode && firstProf) btnRep.onclick = () => openNodeReport(targetNode.id, firstProf);
+    const btnCfg = banner.querySelector('#btnOpFocusConfig');
+    if (btnCfg && targetNode) btnCfg.onclick = () => onNodeAction('config', targetNode.id);
+    const btnAll = banner.querySelector('#btnOpFocusAll');
+    if (btnAll) btnAll.onclick = () => { opFocusShowAll = true; renderFleet(cachedNodes); };
+  }
+
   // ===== 节点列表渲染（桌面表格 + 手机卡片自适应） =====
   function renderFleet(nodes) {
     const tbody = document.getElementById('fleetBody');
     const allList = nodes || [];
+    renderFocusBanner(allList);
     const agentCnt = allList.filter(n => n.node_type !== 'proxy').length;
     const proxyCnt = allList.filter(n => n.node_type === 'proxy').length;
     document.getElementById('cntAll').textContent = allList.length;
@@ -606,16 +675,20 @@
     document.getElementById('cntProxy').textContent = proxyCnt;
 
     const q = tagFilter.value.trim();
+    const singleFocused = opFocusMode === 'single' && !!opFocusNodeId && !opFocusShowAll;
     const list = allList.filter(n => {
+      if (singleFocused) return n.id === opFocusNodeId;
       const nt = n.node_type === 'proxy' ? 'proxy' : 'agent';
       if (typeFilter && nt !== typeFilter) return false;
       return matchesSearch(n, q);
     });
 
     if (!list.length) {
-      const tip = allList.length
-        ? '当前筛选条件下没有匹配节点，试试清空搜索词或切换分类。'
-        : '还没有节点，点击右上角「+ 添加节点」即可接入机器节点或代理节点。';
+      const tip = singleFocused
+        ? `单机聚焦目标机器「${escapeHtml(opFocusNodeAlias || opFocusNodeId)}」暂未出现在 IP 养护列表中，可点击上方「查看全部」浏览全部节点。`
+        : (allList.length
+          ? '当前筛选条件下没有匹配节点，试试清空搜索词或切换分类。'
+          : '还没有节点，点击右上角「+ 添加节点」即可接入机器节点或代理节点。');
       tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">${tip}</td></tr>`;
       return;
     }

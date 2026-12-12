@@ -17,19 +17,34 @@ import (
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
 
+type ifaceCounter struct {
+	rx uint64
+	tx uint64
+}
+
 type MetricsCollector struct {
-	mu           sync.Mutex
-	prevTotal    uint64
-	prevIdle     uint64
-	prevRx       uint64
-	prevTx       uint64
-	prevAt       time.Time
+	mu             sync.Mutex
+	prevTotal      uint64
+	prevIdle       uint64
+	prevUser       uint64
+	prevSys        uint64
+	prevIOWait     uint64
+	prevRx         uint64
+	prevTx         uint64
+	prevDiskRead   uint64
+	prevDiskWrite  uint64
+	prevAt         time.Time
+	prevIfaces     map[string]ifaceCounter
+	prevIfaceAt    time.Time
 	cachedOS       string
+	cachedKernel   string
+	cachedCPUModel string
+	cachedVirt     string
 	cachedCloudVPC bool
 	cachedNft      bool
 	cachedPy3      bool
 	cachedStatic   bool
-	binDir       string
+	binDir         string
 }
 
 func (c *MetricsCollector) SetBinDir(dir string) {
@@ -39,7 +54,9 @@ func (c *MetricsCollector) SetBinDir(dir string) {
 }
 
 func NewMetricsCollector() *MetricsCollector {
-	return &MetricsCollector{}
+	return &MetricsCollector{
+		prevIfaces: make(map[string]ifaceCounter),
+	}
 }
 
 func (c *MetricsCollector) Collect() *protocol.SysMetrics {
@@ -52,6 +69,9 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 	c.mu.Lock()
 	if !c.cachedStatic {
 		c.cachedOS = readOSPrettyName()
+		c.cachedKernel = readKernelRelease()
+		c.cachedCPUModel = readCPUModelName()
+		c.cachedVirt = detectVirtualization()
 		c.cachedCloudVPC = detectCloudVPCFromDMI()
 		c.cachedStatic = true
 	}
@@ -62,6 +82,9 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 		c.cachedPy3 = hasAnyBin("python3")
 	}
 	osName := c.cachedOS
+	kernel := c.cachedKernel
+	cpuModel := c.cachedCPUModel
+	virt := c.cachedVirt
 	cloudVPC := c.cachedCloudVPC
 	hasNft := c.cachedNft
 	hasPy3 := c.cachedPy3
@@ -81,23 +104,33 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 	isNAT := detectIsNATWithCloud(pubV4, localV4s, cloudVPC)
 
 	m := &protocol.SysMetrics{
-		Hostname:      host,
-		OS:            osName,
-		Arch:          runtime.GOARCH,
-		CPUCores:      runtime.NumCPU(),
-		IsNAT:         isNAT,
-		HasPublicIPv6: hasGlobalV6 || strings.TrimSpace(pubV6) != "",
-		LocalIPv4s:    localV4s,
-		HasNft:        hasNft,
-		HasPython3:    hasPy3,
-		HasEasyTier:   hasEasyTier,
-		HasSingBox:    hasSingBox,
+		Hostname:        host,
+		OS:              osName,
+		Arch:            runtime.GOARCH,
+		Kernel:          kernel,
+		CPUModel:        cpuModel,
+		Virtualization:  virt,
+		BootUptimeSec:   readBootUptimeSec(),
+		CPUCores:        runtime.NumCPU(),
+		IsNAT:           isNAT,
+		HasPublicIPv6:   hasGlobalV6 || strings.TrimSpace(pubV6) != "",
+		LocalIPv4s:      localV4s,
+		HasNft:          hasNft,
+		HasPython3:      hasPy3,
+		HasEasyTier:     hasEasyTier,
+		HasSingBox:      hasSingBox,
 		IsRoot:          os.Geteuid() == 0,
 		TunnelSupported: true,
 	}
 
-	m.Load1, m.Load5, m.Load15 = readLoadAvg()
-	m.MemTotal, m.MemUsed = readMemInfo()
+	m.Load1, m.Load5, m.Load15, m.ProcsRunning, m.ProcsTotal = readLoadAvgFull()
+	memInfo := readMemInfoFull()
+	m.MemTotal = memInfo.total
+	m.MemUsed = memInfo.used
+	m.MemCached = memInfo.cached
+	m.MemBuffers = memInfo.buffers
+	m.SwapTotal = memInfo.swapTotal
+	m.SwapUsed = memInfo.swapUsed
 	if m.MemTotal > 0 && m.MemTotal < 600*1024*1024 {
 		m.LowMemory = true
 	}
@@ -111,8 +144,13 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 		}
 	}
 
-	totalCPU, idleCPU := readProcStatCPU()
+	m.TCPConns, m.UDPConns = readSockStatCounts()
+	m.FDAllocated, m.FDMax = readFileNR()
+	m.TemperatureC = readThermalTempC()
+
+	totalCPU, idleCPU, userCPU, sysCPU, iowaitCPU := readProcStatCPUFull()
 	rx, tx := readProcNetDev()
+	diskR, diskW := readProcDiskStatsBytes()
 	now := time.Now()
 
 	c.mu.Lock()
@@ -124,14 +162,31 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 			if dTotal > 0 && dTotal >= dIdle {
 				m.CPUPercent = float64(dTotal-dIdle) * 100.0 / float64(dTotal)
 			}
+			if dTotal > 0 {
+				if userCPU >= c.prevUser {
+					m.CPUUser = float64(userCPU-c.prevUser) * 100.0 / float64(dTotal)
+				}
+				if sysCPU >= c.prevSys {
+					m.CPUSys = float64(sysCPU-c.prevSys) * 100.0 / float64(dTotal)
+				}
+				if iowaitCPU >= c.prevIOWait {
+					m.CPUIOWait = float64(iowaitCPU-c.prevIOWait) * 100.0 / float64(dTotal)
+				}
+			}
 		}
 		sec := now.Sub(c.prevAt).Seconds()
-		if sec >= 0.5 {
+		if sec >= 0.4 {
 			if rx >= c.prevRx {
 				m.NetRxRate = uint64(float64(rx-c.prevRx) / sec)
 			}
 			if tx >= c.prevTx {
 				m.NetTxRate = uint64(float64(tx-c.prevTx) / sec)
+			}
+			if diskR >= c.prevDiskRead {
+				m.DiskReadRate = uint64(float64(diskR-c.prevDiskRead) / sec)
+			}
+			if diskW >= c.prevDiskWrite {
+				m.DiskWriteRate = uint64(float64(diskW-c.prevDiskWrite) / sec)
 			}
 		}
 	}
@@ -139,8 +194,13 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 	m.NetTxBytes = tx
 	c.prevTotal = totalCPU
 	c.prevIdle = idleCPU
+	c.prevUser = userCPU
+	c.prevSys = sysCPU
+	c.prevIOWait = iowaitCPU
 	c.prevRx = rx
 	c.prevTx = tx
+	c.prevDiskRead = diskR
+	c.prevDiskWrite = diskW
 	c.prevAt = now
 	return m
 }
@@ -161,28 +221,185 @@ func readOSPrettyName() string {
 	return runtime.GOOS
 }
 
-func readLoadAvg() (float64, float64, float64) {
-	raw, err := os.ReadFile("/proc/loadavg")
+func readKernelRelease() string {
+	raw, err := os.ReadFile("/proc/sys/kernel/osrelease")
 	if err != nil {
-		return 0, 0, 0
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+func readCPUModelName() string {
+	f, err := os.Open("/proc/cpuinfo")
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	var model, hardware, impl string
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		idx := strings.IndexByte(line, ':')
+		if idx <= 0 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(line[:idx]))
+		v := strings.TrimSpace(line[idx+1:])
+		if v == "" {
+			continue
+		}
+		switch k {
+		case "model name":
+			model = v
+		case "hardware":
+			if hardware == "" {
+				hardware = v
+			}
+		case "cpu implementer":
+			if impl == "" {
+				impl = v
+			}
+		}
+		if model != "" {
+			break
+		}
+	}
+	if model != "" {
+		return model
+	}
+	if hardware != "" {
+		return hardware
+	}
+	if runtime.GOARCH == "arm64" && impl != "" {
+		return "ARM64 Processor"
+	}
+	return ""
+}
+
+func detectVirtualization() string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return "Docker"
+	}
+	if raw, err := os.ReadFile("/proc/1/cgroup"); err == nil {
+		low := strings.ToLower(string(raw))
+		switch {
+		case strings.Contains(low, "docker"):
+			return "Docker"
+		case strings.Contains(low, "lxc"):
+			return "LXC"
+		case strings.Contains(low, "kubepods"):
+			return "Kubernetes"
+		}
+	}
+	if _, err := os.Stat("/proc/user_beancounters"); err == nil {
+		return "OpenVZ"
+	}
+	var parts []string
+	for _, fn := range []string{
+		"/sys/class/dmi/id/product_name",
+		"/sys/class/dmi/id/sys_vendor",
+		"/sys/hypervisor/type",
+	} {
+		if b, err := os.ReadFile(fn); err == nil {
+			s := strings.TrimSpace(string(b))
+			if s != "" {
+				parts = append(parts, s)
+			}
+		}
+	}
+	low := strings.ToLower(strings.Join(parts, " "))
+	switch {
+	case strings.Contains(low, "kvm") || strings.Contains(low, "qemu"):
+		return "KVM"
+	case strings.Contains(low, "vmware"):
+		return "VMware"
+	case strings.Contains(low, "microsoft") && strings.Contains(low, "virtual"):
+		return "Hyper-V"
+	case strings.Contains(low, "xen"):
+		return "Xen"
+	case strings.Contains(low, "oracle") || strings.Contains(low, "amazon ec2") || strings.Contains(low, "google compute"):
+		return "KVM / Cloud"
+	case strings.Contains(low, "virtualbox"):
+		return "VirtualBox"
+	case strings.Contains(low, "bhyve"):
+		return "bhyve"
+	}
+	if raw, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+		if strings.Contains(string(raw), "hypervisor") {
+			return "VM"
+		}
+	}
+	return "Physical"
+}
+
+func readBootUptimeSec() int64 {
+	raw, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
 	}
 	fields := strings.Fields(string(raw))
-	if len(fields) < 3 {
-		return 0, 0, 0
+	if len(fields) == 0 {
+		return 0
 	}
-	l1, _ := strconv.ParseFloat(fields[0], 64)
-	l5, _ := strconv.ParseFloat(fields[1], 64)
-	l15, _ := strconv.ParseFloat(fields[2], 64)
+	v, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || v < 0 {
+		return 0
+	}
+	return int64(v)
+}
+
+func readLoadAvg() (float64, float64, float64) {
+	l1, l5, l15, _, _ := readLoadAvgFull()
 	return l1, l5, l15
 }
 
+func readLoadAvgFull() (l1, l5, l15 float64, running, total int) {
+	raw, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0, 0, 0, 0, 0
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) < 3 {
+		return 0, 0, 0, 0, 0
+	}
+	l1, _ = strconv.ParseFloat(fields[0], 64)
+	l5, _ = strconv.ParseFloat(fields[1], 64)
+	l15, _ = strconv.ParseFloat(fields[2], 64)
+	if len(fields) >= 4 {
+		parts := strings.SplitN(fields[3], "/", 2)
+		if len(parts) == 2 {
+			running, _ = strconv.Atoi(parts[0])
+			total, _ = strconv.Atoi(parts[1])
+		}
+	}
+	return l1, l5, l15, running, total
+}
+
+type memInfoFull struct {
+	total     uint64
+	used      uint64
+	cached    uint64
+	buffers   uint64
+	swapTotal uint64
+	swapUsed  uint64
+}
+
 func readMemInfo() (totalBytes, usedBytes uint64) {
+	m := readMemInfoFull()
+	return m.total, m.used
+}
+
+func readMemInfoFull() memInfoFull {
 	f, err := os.Open("/proc/meminfo")
 	if err != nil {
-		return 0, 0
+		return memInfoFull{}
 	}
 	defer func() { _ = f.Close() }()
-	var memTotalKB, memAvailKB, memFreeKB, buffersKB, cachedKB uint64
+	var memTotalKB, memAvailKB, memFreeKB, buffersKB, cachedKB, sReclaimableKB uint64
+	var swapTotalKB, swapFreeKB uint64
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
@@ -201,46 +418,206 @@ func readMemInfo() (totalBytes, usedBytes uint64) {
 			buffersKB = v
 		case "Cached:":
 			cachedKB = v
+		case "SReclaimable:":
+			sReclaimableKB = v
+		case "SwapTotal:":
+			swapTotalKB = v
+		case "SwapFree:":
+			swapFreeKB = v
 		}
 	}
 	if memAvailKB == 0 && memTotalKB > 0 {
 		memAvailKB = memFreeKB + buffersKB + cachedKB
 	}
-	totalBytes = memTotalKB * 1024
-	if memTotalKB >= memAvailKB {
-		usedBytes = (memTotalKB - memAvailKB) * 1024
+	out := memInfoFull{
+		total:     memTotalKB * 1024,
+		cached:    (cachedKB + sReclaimableKB) * 1024,
+		buffers:   buffersKB * 1024,
+		swapTotal: swapTotalKB * 1024,
 	}
-	return totalBytes, usedBytes
+	if memTotalKB >= memAvailKB {
+		out.used = (memTotalKB - memAvailKB) * 1024
+	}
+	if swapTotalKB >= swapFreeKB {
+		out.swapUsed = (swapTotalKB - swapFreeKB) * 1024
+	}
+	return out
 }
 
 func readProcStatCPU() (total, idle uint64) {
+	t, id, _, _, _ := readProcStatCPUFull()
+	return t, id
+}
+
+func readProcStatCPUFull() (total, idle, user, sys, iowait uint64) {
 	f, err := os.Open("/proc/stat")
+	if err != nil {
+		return 0, 0, 0, 0, 0
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	if !sc.Scan() {
+		return 0, 0, 0, 0, 0
+	}
+	fields := strings.Fields(sc.Text())
+	if len(fields) < 5 || fields[0] != "cpu" {
+		return 0, 0, 0, 0, 0
+	}
+	for i := 1; i < len(fields); i++ {
+		v, _ := strconv.ParseUint(fields[i], 10, 64)
+		total += v
+		switch i {
+		case 1, 2: // user, nice
+			user += v
+		case 3, 6, 7: // system, irq, softirq
+			sys += v
+		case 4: // idle
+			idle += v
+		case 5: // iowait
+			idle += v
+			iowait += v
+		}
+	}
+	return total, idle, user, sys, iowait
+}
+
+func isWholeBlockDisk(name string) bool {
+	if name == "" || strings.HasPrefix(name, "loop") || strings.HasPrefix(name, "ram") || strings.HasPrefix(name, "sr") || strings.HasPrefix(name, "zram") {
+		return false
+	}
+	if strings.HasPrefix(name, "dm-") || strings.HasPrefix(name, "md") {
+		return true
+	}
+	// nvme0n1 is whole disk, nvme0n1p1 is partition
+	if strings.HasPrefix(name, "nvme") || strings.HasPrefix(name, "mmcblk") {
+		if idx := strings.LastIndexByte(name, 'p'); idx > 0 && idx+1 < len(name) {
+			allDigits := true
+			for i := idx + 1; i < len(name); i++ {
+				if name[i] < '0' || name[i] > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return false
+			}
+		}
+		return true
+	}
+	// sda/vda/xvda/hda are whole disks; sda1/vda1 are partitions
+	for _, pfx := range []string{"sd", "vd", "xvd", "hd"} {
+		if strings.HasPrefix(name, pfx) {
+			last := name[len(name)-1]
+			return last < '0' || last > '9'
+		}
+	}
+	return false
+}
+
+func readProcDiskStatsBytes() (readBytes, writeBytes uint64) {
+	f, err := os.Open("/proc/diskstats")
 	if err != nil {
 		return 0, 0
 	}
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
-	if !sc.Scan() {
-		return 0, 0
-	}
-	fields := strings.Fields(sc.Text())
-	if len(fields) < 5 || fields[0] != "cpu" {
-		return 0, 0
-	}
-	for i := 1; i < len(fields); i++ {
-		v, _ := strconv.ParseUint(fields[i], 10, 64)
-		total += v
-		if i == 4 || i == 5 {
-			idle += v
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 14 {
+			continue
 		}
+		name := fields[2]
+		if !isWholeBlockDisk(name) {
+			continue
+		}
+		sectorsRead, _ := strconv.ParseUint(fields[5], 10, 64)
+		sectorsWritten, _ := strconv.ParseUint(fields[9], 10, 64)
+		readBytes += sectorsRead * 512
+		writeBytes += sectorsWritten * 512
 	}
-	return total, idle
+	return readBytes, writeBytes
 }
 
-func readProcNetDev() (rxBytes, txBytes uint64) {
-	f, err := os.Open("/proc/net/dev")
+func readSockStatCounts() (tcpConns, udpConns int) {
+	parse := func(path string) {
+		f, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			fields := strings.Fields(sc.Text())
+			if len(fields) < 3 {
+				continue
+			}
+			switch fields[0] {
+			case "TCP:", "TCP6:":
+				for i := 1; i+1 < len(fields); i += 2 {
+					if fields[i] == "inuse" {
+						v, _ := strconv.Atoi(fields[i+1])
+						tcpConns += v
+					}
+				}
+			case "UDP:", "UDP6:":
+				for i := 1; i+1 < len(fields); i += 2 {
+					if fields[i] == "inuse" {
+						v, _ := strconv.Atoi(fields[i+1])
+						udpConns += v
+					}
+				}
+			}
+		}
+	}
+	parse("/proc/net/sockstat")
+	parse("/proc/net/sockstat6")
+	return tcpConns, udpConns
+}
+
+func readFileNR() (allocated, max uint64) {
+	raw, err := os.ReadFile("/proc/sys/fs/file-nr")
 	if err != nil {
 		return 0, 0
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) < 3 {
+		return 0, 0
+	}
+	allocated, _ = strconv.ParseUint(fields[0], 10, 64)
+	max, _ = strconv.ParseUint(fields[2], 10, 64)
+	return allocated, max
+}
+
+func readThermalTempC() float64 {
+	matches, err := filepath.Glob("/sys/class/thermal/thermal_zone*/temp")
+	if err != nil || len(matches) == 0 {
+		return 0
+	}
+	var best float64
+	for _, p := range matches {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		v, err := strconv.ParseFloat(strings.TrimSpace(string(raw)), 64)
+		if err != nil || v <= 0 {
+			continue
+		}
+		if v > 1000 {
+			v /= 1000.0
+		}
+		if v >= 5 && v <= 130 && v > best {
+			best = v
+		}
+	}
+	return best
+}
+
+func readProcNetDevMap() map[string]ifaceCounter {
+	out := make(map[string]ifaceCounter)
+	f, err := os.Open("/proc/net/dev")
+	if err != nil {
+		return out
 	}
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
@@ -251,19 +628,231 @@ func readProcNetDev() (rxBytes, txBytes uint64) {
 			continue
 		}
 		iface := strings.TrimSpace(line[:colon])
-		if iface == "lo" || isEasyTierIface(iface) {
-			continue
-		}
 		fields := strings.Fields(line[colon+1:])
 		if len(fields) < 10 {
 			continue
 		}
 		rx, _ := strconv.ParseUint(fields[0], 10, 64)
 		tx, _ := strconv.ParseUint(fields[8], 10, 64)
-		rxBytes += rx
-		txBytes += tx
+		out[iface] = ifaceCounter{rx: rx, tx: tx}
+	}
+	return out
+}
+
+func readProcNetDev() (rxBytes, txBytes uint64) {
+	for iface, cnt := range readProcNetDevMap() {
+		if iface == "lo" || isEasyTierIface(iface) {
+			continue
+		}
+		rxBytes += cnt.rx
+		txBytes += cnt.tx
 	}
 	return rxBytes, txBytes
+}
+
+func (c *MetricsCollector) CollectDiskPartitions() []protocol.DiskPartitionMetric {
+	f, err := os.Open("/proc/mounts")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+
+	skipFS := map[string]bool{
+		"proc": true, "sysfs": true, "devtmpfs": true, "devpts": true, "tmpfs": true,
+		"cgroup": true, "cgroup2": true, "pstore": true, "securityfs": true, "debugfs": true,
+		"tracefs": true, "configfs": true, "fusectl": true, "mqueue": true, "hugetlbfs": true,
+		"autofs": true, "rpc_pipefs": true, "overlay": true, "squashfs": true, "nsfs": true,
+		"ramfs": true, "efivarfs": true, "binfmt_misc": true, "fuse.lxcfs": true, "bpf": true,
+	}
+
+	seenDev := make(map[string]bool)
+	seenMount := make(map[string]bool)
+	out := make([]protocol.DiskPartitionMetric, 0, 6)
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 3 {
+			continue
+		}
+		dev, mount, fstype := fields[0], fields[1], fields[2]
+		if skipFS[fstype] || seenMount[mount] {
+			continue
+		}
+		if strings.HasPrefix(mount, "/proc") || strings.HasPrefix(mount, "/sys") || strings.HasPrefix(mount, "/dev") || strings.HasPrefix(mount, "/run") || strings.HasPrefix(mount, "/snap") || strings.Contains(mount, "/docker/") || strings.Contains(mount, "/containerd/") {
+			continue
+		}
+		if !strings.HasPrefix(dev, "/") && mount != "/" {
+			continue
+		}
+		if seenDev[dev] && mount != "/" {
+			continue
+		}
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(mount, &st); err != nil || st.Blocks == 0 {
+			continue
+		}
+		total := st.Blocks * uint64(st.Bsize)
+		avail := st.Bavail * uint64(st.Bsize)
+		if total < 16*1024*1024 { // ignore tiny pseudo partitions < 16MB
+			continue
+		}
+		var used uint64
+		if total >= avail {
+			used = total - avail
+		}
+		pct := 0.0
+		if total > 0 {
+			pct = float64(used) * 100.0 / float64(total)
+		}
+		seenDev[dev] = true
+		seenMount[mount] = true
+		out = append(out, protocol.DiskPartitionMetric{
+			Mount:       mount,
+			Device:      dev,
+			FSType:      fstype,
+			Total:       total,
+			Used:        used,
+			Avail:       avail,
+			UsedPercent: pct,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Mount == "/" {
+			return true
+		}
+		if out[j].Mount == "/" {
+			return false
+		}
+		return out[i].Total > out[j].Total
+	})
+	return out
+}
+
+func (c *MetricsCollector) CollectNetInterfaces() []protocol.NetInterfaceMetric {
+	devStats := readProcNetDevMap()
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	now := time.Now()
+	c.mu.Lock()
+	prevMap := c.prevIfaces
+	prevAt := c.prevIfaceAt
+	sec := 0.0
+	if !prevAt.IsZero() {
+		sec = now.Sub(prevAt).Seconds()
+	}
+	nextMap := make(map[string]ifaceCounter, len(devStats))
+	for k, v := range devStats {
+		nextMap[k] = v
+	}
+	c.prevIfaces = nextMap
+	c.prevIfaceAt = now
+	c.mu.Unlock()
+
+	out := make([]protocol.NetInterfaceMetric, 0, len(ifaces))
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 || iface.Name == "lo" {
+			continue
+		}
+		low := strings.ToLower(iface.Name)
+		if strings.HasPrefix(low, "veth") {
+			continue
+		}
+		cnt := devStats[iface.Name]
+		up := iface.Flags&net.FlagUp != 0
+		if !up && cnt.rx == 0 && cnt.tx == 0 {
+			continue
+		}
+		item := protocol.NetInterfaceMetric{
+			Name:    iface.Name,
+			Up:      up,
+			MTU:     iface.MTU,
+			MAC:     iface.HardwareAddr.String(),
+			RxBytes: cnt.rx,
+			TxBytes: cnt.tx,
+		}
+		if sec >= 0.3 {
+			if prev, ok := prevMap[iface.Name]; ok {
+				if cnt.rx >= prev.rx {
+					item.RxRate = uint64(float64(cnt.rx-prev.rx) / sec)
+				}
+				if cnt.tx >= prev.tx {
+					item.TxRate = uint64(float64(cnt.tx-prev.tx) / sec)
+				}
+			}
+		}
+		if addrs, err := iface.Addrs(); err == nil {
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok || ipNet.IP == nil || ipNet.IP.IsLinkLocalUnicast() || ipNet.IP.IsLoopback() {
+					continue
+				}
+				if v4 := ipNet.IP.To4(); v4 != nil {
+					item.IPv4s = append(item.IPv4s, v4.String())
+				} else {
+					item.IPv6s = append(item.IPv6s, ipNet.IP.String())
+				}
+			}
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		// Prioritize non-virtual real NICs first, then traffic volume
+		vi := isIgnoredLocalIface(out[i].Name)
+		vj := isIgnoredLocalIface(out[j].Name)
+		if vi != vj {
+			return !vi
+		}
+		if out[i].Up != out[j].Up {
+			return out[i].Up
+		}
+		return (out[i].RxBytes + out[i].TxBytes) > (out[j].RxBytes + out[j].TxBytes)
+	})
+	return out
+}
+
+func CollectTCPStates() map[string]int {
+	stateNames := map[string]string{
+		"01": "ESTABLISHED",
+		"02": "SYN_SENT",
+		"03": "SYN_RECV",
+		"04": "FIN_WAIT1",
+		"05": "FIN_WAIT2",
+		"06": "TIME_WAIT",
+		"07": "CLOSE",
+		"08": "CLOSE_WAIT",
+		"09": "LAST_ACK",
+		"0A": "LISTEN",
+		"0B": "CLOSING",
+	}
+	counts := make(map[string]int)
+	parse := func(path string) {
+		f, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+		sc := bufio.NewScanner(f)
+		first := true
+		for sc.Scan() {
+			if first {
+				first = false
+				continue
+			}
+			fields := strings.Fields(sc.Text())
+			if len(fields) < 4 {
+				continue
+			}
+			if name, ok := stateNames[strings.ToUpper(fields[3])]; ok {
+				counts[name]++
+			}
+		}
+	}
+	parse("/proc/net/tcp")
+	parse("/proc/net/tcp6")
+	return counts
 }
 
 func hasAnyBin(names ...string) bool {

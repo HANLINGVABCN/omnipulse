@@ -15,9 +15,9 @@
   <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=1">
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=1">
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=1">
-  <link rel="stylesheet" href="/css/themes.css?v=71">
-  <link rel="stylesheet" href="/css/app.css?v=100">
-  <script src="/js/preboot.js?v=72"></script>
+  <link rel="stylesheet" href="/css/themes.css?v=101">
+  <link rel="stylesheet" href="/css/app.css?v=101">
+  <script src="/js/preboot.js?v=101"></script>
 </head>
 <body>
   <div id="toastBox" class="toast-box" aria-live="polite"></div>
@@ -75,6 +75,20 @@
         </button>
       </div>
 
+      <div id="sideFocusNodeBox" class="side-focus-wrap hidden">
+        <button id="btnSideFocusNode" class="side-focus-btn" type="button" title="单机聚焦模式：点击切换目标机器">
+          <span class="side-focus-main">
+            <span id="sideFocusDot" class="status-dot"></span>
+            <span class="side-focus-text">
+              <span class="side-focus-kicker">单机聚焦</span>
+              <span id="sideFocusName" class="side-focus-name">选择机器...</span>
+            </span>
+          </span>
+          <svg class="side-focus-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+        </button>
+        <div id="sideFocusDropdown" class="side-focus-dropdown hidden"></div>
+      </div>
+
       <div class="side-search-wrap">
         <button id="btnCmdPalette" class="side-search-btn" type="button" title="快速搜索节点与页面 (Ctrl+K / ⌘K)">
           <span class="side-search-left">
@@ -88,6 +102,7 @@
       <nav class="side-nav" id="sideNav" aria-label="主导航">
         <div class="nav-group-label">核心运维</div>
         <a class="nav-btn" href="/nodes" data-view="nodes" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="3" rx="2"/><rect width="20" height="8" x="2" y="13" rx="2"/><path d="M6 7h.01M6 17h.01"/></svg></span><span class="nav-label">节点</span></a>
+        <a class="nav-btn" href="/processes" data-view="processes" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/></svg></span><span class="nav-label">进程管理</span></a>
         <a class="nav-btn" href="/docker" data-view="docker" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg></span><span class="nav-label">容器管理</span></a>
         <a class="nav-btn" href="/sites" data-view="sites" data-nav><span class="nav-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg></span><span class="nav-label">网站托管</span></a>
 
@@ -122,7 +137,14 @@
       <button id="btnDesktopExpand" class="btn sm desktop-expand hidden" title="展开侧边栏" aria-label="展开侧边栏">☰ 菜单</button>
       <div class="mobile-bar">
         <button id="btnMobileMenu" class="btn sm" aria-label="打开菜单">☰ 菜单</button>
-        <strong id="mobileViewTitle">OmniPulse</strong>
+        <div class="mobile-bar-center">
+          <strong id="mobileViewTitle">OmniPulse</strong>
+          <button id="btnMobileFocusNode" class="mobile-focus-pill hidden" type="button" title="切换单机聚焦机器">
+            <span id="mobileFocusDot" class="status-dot"></span>
+            <span id="mobileFocusName">选机器</span>
+            <span>▾</span>
+          </button>
+        </div>
         <div class="btn-row" style="gap:6px">
           <button id="btnMobileSearch" class="btn sm icon" title="快速跳转" aria-label="快速跳转">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -139,6 +161,6 @@
     </div>
   </div>
 
-  <script type="module" src="/js/app.js?v=100"></script>
+  <script type="module" src="/js/app.js?v=101"></script>
 </body>
 </html>

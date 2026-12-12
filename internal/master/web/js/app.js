@@ -1,6 +1,8 @@
-import { api, cancelAllFollowUpRefreshes, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, syncRoutePath, toast } from './api.js?v=79';
+import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, showModal, syncRoutePath, toast } from './api.js?v=79';
 import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
-import { isNodeDetailOpen, openNodeDetail, renderNodesView } from './views/nodes.js?v=79';
+import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=101';
+import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=101';
+import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=101';
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
 import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=91';
 import { setSecurityTab } from './views/security.js?v=91';
@@ -9,11 +11,12 @@ import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=79'
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=96';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=100';
 import { setDriveShelfVisible } from './drive-shelf.js?v=100';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=91';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=101';
 import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
 
 const VIEW_TITLES = {
   nodes: '节点',
+  processes: '进程管理',
   docker: '容器管理',
   sites: '网站托管',
   mesh: '私有组网',
@@ -188,7 +191,9 @@ function parseRouteURL(rawInput) {
   }
 
   const trimmed = pathname.replace(/^\/+|\/+$/g, '');
-  if (!trimmed) return { view: 'nodes', opts: { resetSub: true } };
+  const queryParams = search ? new URLSearchParams(search) : null;
+  const bypassFocus = !!(queryParams && queryParams.get('all') === '1');
+  if (!trimmed) return { view: 'nodes', opts: { resetSub: true, bypassFocus } };
 
   const parts = trimmed.split('/').map(p => {
     try { return decodeURIComponent(p); } catch { return p; }
@@ -196,11 +201,21 @@ function parseRouteURL(rawInput) {
   if (parts[0] === 'security') return { view: 'settings', opts: { section: 'security', secTab: parts[1] || 'policy' } };
   const view = VIEW_TITLES[parts[0]] ? parts[0] : 'nodes';
   const opts = {};
+  if (bypassFocus) opts.bypassFocus = true;
 
   if (view === 'nodes') {
     if (parts[1]) {
       opts.nodeId = parts[1];
-      opts.tab = parts[2] === 'config' ? 'config' : 'overview';
+      opts.tab = ['status', 'overview', 'config'].includes(parts[2]) ? parts[2] : 'status';
+    } else {
+      opts.resetSub = true;
+    }
+  } else if (view === 'processes') {
+    if (parts[1]) {
+      opts.nodeId = parts[1];
+      if (queryParams && queryParams.get('pid')) {
+        opts.openPid = Number(queryParams.get('pid')) || 0;
+      }
     } else {
       opts.resetSub = true;
     }
@@ -263,7 +278,10 @@ function parseRouteURL(rawInput) {
 
 function buildRoutePath(view, opts = null) {
   if (view === 'nodes' && opts && opts.nodeId) {
-    return `nodes/${encodeURIComponent(opts.nodeId)}/${opts.tab || 'overview'}`;
+    return `nodes/${encodeURIComponent(opts.nodeId)}/${opts.tab || 'status'}`;
+  }
+  if (view === 'processes' && opts && opts.nodeId) {
+    return `processes/${encodeURIComponent(opts.nodeId)}`;
   }
   if (view === 'mesh' && opts && opts.nodeId) {
     return `mesh/${encodeURIComponent(opts.nodeId)}`;
@@ -299,18 +317,22 @@ function buildRoutePath(view, opts = null) {
       return `terminal?${qs.toString()}`;
     }
   }
+  if (opts && opts.bypassFocus && FOCUS_LINKED_VIEWS.has(view)) {
+    return `${view}?all=1`;
+  }
   return view;
 }
 
-export async function navigatePath(href, push = true) {
+export async function navigatePath(href, push = true, extraOpts = null) {
   const target = parseRouteURL(href);
+  const mergedOpts = { ...target.opts, ...(extraOpts || {}), fromRouter: true };
   if (push) {
     const clean = href.startsWith('/') ? href : '/' + href.replace(/^#?\/+/, '');
     if (window.location.pathname + window.location.search !== clean || window.location.hash) {
       try { window.history.pushState(null, '', clean); } catch {}
     }
   }
-  await switchView(target.view, { ...target.opts, fromRouter: true });
+  await switchView(target.view, mergedOpts);
 }
 
 async function doLogin() {
@@ -344,53 +366,326 @@ async function doLogin() {
   }
 }
 
+/* ===== Single-Node Focus Workspace Switcher ===== */
+let focusNodesCache = [];
+let focusNodesFetchedAt = 0;
+let focusDropdownOpen = false;
+let lastViewBypassFocus = false;
+
+async function refreshFocusNodesCache(force = false) {
+  if (!force && focusNodesCache.length > 0 && Date.now() - focusNodesFetchedAt < 15000) {
+    return focusNodesCache;
+  }
+  try {
+    const arr = await api('/api/nodes', { skipNavAbort: true, timeoutMs: 6000 });
+    if (Array.isArray(arr)) {
+      cmdNodesCache = arr;
+      cmdNodesFetchedAt = Date.now();
+      focusNodesCache = arr.filter(n => n && n.node_type !== 'proxy');
+      focusNodesFetchedAt = Date.now();
+    }
+  } catch {}
+  return focusNodesCache;
+}
+
+async function ensureValidFocusNodeId() {
+  const st = getWorkModeState();
+  if (st.workMode !== 'single') return '';
+  const nodes = await refreshFocusNodesCache(false);
+  if (!nodes.length) return st.focusNode || '';
+  const found = nodes.find(n => n.id === st.focusNode);
+  if (found) {
+    if ((found.alias || found.id) !== st.focusAlias) {
+      setFocusNode(found.id, { alias: found.alias || found.id, persistServer: false, silent: true });
+    }
+    return found.id;
+  }
+  const def = pickDefaultFocusNode(nodes);
+  if (def) {
+    setFocusNode(def.id, { alias: def.alias || def.id, persistServer: true, silent: true });
+    return def.id;
+  }
+  return '';
+}
+
+function closeFocusDropdown() {
+  focusDropdownOpen = false;
+  const dd = document.getElementById('sideFocusDropdown');
+  if (dd) {
+    dd.classList.add('hidden');
+    dd.innerHTML = '';
+  }
+}
+
+function renderFocusSwitcherChrome() {
+  const st = getWorkModeState();
+  const isSingle = st.workMode === 'single';
+  const box = document.getElementById('sideFocusNodeBox');
+  const mobBtn = document.getElementById('btnMobileFocusNode');
+  if (box) box.classList.toggle('hidden', !isSingle);
+  if (mobBtn) mobBtn.classList.toggle('hidden', !isSingle);
+  if (!isSingle) {
+    closeFocusDropdown();
+    return;
+  }
+  const cur = focusNodesCache.find(n => n.id === st.focusNode) || null;
+  const label = (cur && (cur.alias || cur.id)) || st.focusAlias || st.focusNode || '选择目标机器';
+  const dotCls = !cur ? '' : (cur.status === 'online' ? 'online' : (cur.status === 'pending' ? 'warn' : 'danger'));
+
+  const nameEl = document.getElementById('sideFocusName');
+  const dotEl = document.getElementById('sideFocusDot');
+  if (nameEl) nameEl.textContent = label;
+  if (dotEl) dotEl.className = `status-dot ${dotCls}`;
+
+  const mobName = document.getElementById('mobileFocusName');
+  const mobDot = document.getElementById('mobileFocusDot');
+  if (mobName) mobName.textContent = label;
+  if (mobDot) mobDot.className = `status-dot ${dotCls}`;
+}
+
+async function applyFocusNodeSelection(node) {
+  if (!node || !node.id) return;
+  closeFocusDropdown();
+  setFocusNode(node.id, { alias: node.alias || node.id, persistServer: true });
+  renderFocusSwitcherChrome();
+
+  // Immediately follow the newly selected machine if currently on any focus-linked view
+  if (FOCUS_LINKED_VIEWS.has(activeView)) {
+    if (activeView === 'ipcare') {
+      broadcastFocusToEmbeds();
+      toast(`已聚焦机器：${node.alias || node.id}`, 'ok');
+      return;
+    }
+    if (activeView === 'nodes') {
+      const tab = isNodeDetailOpen() ? getNodeDetailTab() : 'status';
+      await switchView('nodes', { nodeId: node.id, tab });
+      return;
+    }
+    if (activeView === 'firewall') {
+      await switchView('firewall', { nodeId: node.id, tab: 'ports' });
+      return;
+    }
+    await switchView(activeView, { nodeId: node.id });
+    return;
+  }
+  toast(`当前聚焦机器已切换为「${node.alias || node.id}」`, 'ok');
+}
+
+function buildFocusPickerListHTML(nodes, activeId, query = '') {
+  const q = query.trim().toLowerCase();
+  const list = q
+    ? nodes.filter(n => `${n.alias || ''} ${n.id || ''} ${n.public_ipv4 || ''} ${n.public_ipv6 || ''}`.toLowerCase().includes(q))
+    : nodes;
+  if (!list.length) {
+    return `<div class="sfd-empty">${nodes.length ? '无匹配机器' : '暂无服务器节点'}</div>`;
+  }
+  return list.map(n => {
+    const sm = n.sys_metrics || {};
+    const cpuPct = Math.round(sm.cpu_percent || 0);
+    const memPct = sm.mem_total ? Math.round((sm.mem_used / sm.mem_total) * 100) : 0;
+    const dotCls = n.status === 'online' ? 'online' : (n.status === 'pending' ? 'warn' : 'danger');
+    const ip = n.public_ipv4 || n.public_ipv6 || n.id;
+    const isAct = n.id === activeId;
+    return `
+      <button type="button" class="sfd-item ${isAct ? 'active' : ''}" data-pick-focus-id="${esc(n.id)}">
+        <span class="status-dot ${dotCls}"></span>
+        <span class="sfd-item-info">
+          <span class="sfd-item-name">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</span>
+          <span class="sfd-item-sub mono">${esc(ip)}${n.status === 'online' ? ` · C:${cpuPct}% M:${memPct}%` : ' · 离线'}</span>
+        </span>
+        ${isAct ? '<span class="sfd-check">✓</span>' : ''}
+      </button>
+    `;
+  }).join('');
+}
+
+async function openSideFocusDropdown() {
+  const dd = document.getElementById('sideFocusDropdown');
+  if (!dd) return;
+  if (focusDropdownOpen) {
+    closeFocusDropdown();
+    return;
+  }
+  focusDropdownOpen = true;
+  dd.classList.remove('hidden');
+  dd.innerHTML = `<div class="sfd-empty">正在加载机器列表...</div>`;
+  const nodes = await refreshFocusNodesCache(true);
+  if (!focusDropdownOpen) return;
+  renderFocusSwitcherChrome();
+
+  const st = getWorkModeState();
+  dd.innerHTML = `
+    <div class="sfd-search">
+      <input id="sfdSearchInput" class="input sm" placeholder="搜索机器名称或 IP..." autocomplete="off" />
+    </div>
+    <div id="sfdList" class="sfd-list">${buildFocusPickerListHTML(nodes, st.focusNode, '')}</div>
+    <div class="sfd-footer">
+      <button type="button" class="sfd-foot-btn" id="sfdGoAllNodes">⊞ 全部机器 / + 添加</button>
+      <button type="button" class="sfd-foot-btn" id="sfdSwitchMulti">🌐 切回集群</button>
+    </div>
+  `;
+
+  const listEl = dd.querySelector('#sfdList');
+  const inp = dd.querySelector('#sfdSearchInput');
+  const bindItems = () => {
+    listEl.querySelectorAll('[data-pick-focus-id]').forEach(btn => {
+      btn.onclick = () => {
+        const picked = nodes.find(x => x.id === btn.dataset.pickFocusId);
+        if (picked) applyFocusNodeSelection(picked);
+      };
+    });
+  };
+  bindItems();
+  if (inp) {
+    inp.oninput = () => {
+      listEl.innerHTML = buildFocusPickerListHTML(nodes, getWorkModeState().focusNode, inp.value);
+      bindItems();
+    };
+    setTimeout(() => inp.focus(), 10);
+  }
+  const btnAll = dd.querySelector('#sfdGoAllNodes');
+  if (btnAll) {
+    btnAll.onclick = () => {
+      closeFocusDropdown();
+      navigatePath('/nodes?all=1', true, { bypassFocus: true });
+    };
+  }
+  const btnMulti = dd.querySelector('#sfdSwitchMulti');
+  if (btnMulti) {
+    btnMulti.onclick = () => {
+      closeFocusDropdown();
+      setWorkMode('multi', { persistServer: true });
+      toast('已切换为「集群视图（多机）」模式', 'ok');
+    };
+  }
+}
+
+async function openMobileFocusPickerModal() {
+  const nodes = await refreshFocusNodesCache(true);
+  const st = getWorkModeState();
+  const card = showModal(`
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <h3 style="margin:0">🎯 切换单机聚焦机器</h3>
+      <button type="button" class="btn sm" id="mfClose">✕</button>
+    </div>
+    <input id="mfSearch" class="input" placeholder="搜索机器名称或 IP..." autocomplete="off" />
+    <div id="mfList" class="sfd-list" style="max-height:52vh">${buildFocusPickerListHTML(nodes, st.focusNode, '')}</div>
+    <div class="btn-row" style="justify-content:space-between">
+      <button type="button" class="btn sm" id="mfAllNodes">⊞ 全部机器列表</button>
+      <button type="button" class="btn sm" id="mfToMulti">🌐 切回集群视图</button>
+    </div>
+  `);
+  card.querySelector('#mfClose').onclick = closeModal;
+  const listEl = card.querySelector('#mfList');
+  const inp = card.querySelector('#mfSearch');
+  const bind = () => {
+    listEl.querySelectorAll('[data-pick-focus-id]').forEach(btn => {
+      btn.onclick = () => {
+        const picked = nodes.find(x => x.id === btn.dataset.pickFocusId);
+        closeModal();
+        if (picked) applyFocusNodeSelection(picked);
+      };
+    });
+  };
+  bind();
+  inp.oninput = () => {
+    listEl.innerHTML = buildFocusPickerListHTML(nodes, getWorkModeState().focusNode, inp.value);
+    bind();
+  };
+  card.querySelector('#mfAllNodes').onclick = () => {
+    closeModal();
+    navigatePath('/nodes?all=1', true, { bypassFocus: true });
+  };
+  card.querySelector('#mfToMulti').onclick = () => {
+    closeModal();
+    setWorkMode('multi', { persistServer: true });
+    toast('已切换为「集群视图（多机）」模式', 'ok');
+  };
+}
+
 export async function switchView(view, opts = null) {
   cancelAllFollowUpRefreshes();
   resetNavAbort();
+  stopNodeStatusAutoRefresh();
+  stopProcessesAutoRefresh();
   if (!VIEW_TITLES[view]) view = 'nodes';
+
+  const effOpts = opts ? { ...opts } : {};
+  let autoFocusedRedirect = false;
+
+  const wmState = getWorkModeState();
+  if (wmState.workMode === 'single' && FOCUS_LINKED_VIEWS.has(view)) {
+    const hasExplicitTarget = !!(effOpts.nodeId || effOpts.subView || effOpts.customView || effOpts.bypassFocus);
+    if (!hasExplicitTarget) {
+      const targetId = await ensureValidFocusNodeId();
+      if (targetId) {
+        if (view !== 'ipcare') {
+          effOpts.nodeId = targetId;
+          effOpts.resetSub = false;
+          if (view === 'nodes' && !effOpts.tab) effOpts.tab = 'status';
+          if (view === 'firewall' && !effOpts.tab) effOpts.tab = 'ports';
+          autoFocusedRedirect = true;
+        }
+      }
+    } else if (effOpts.nodeId && view !== 'ipcare') {
+      const matched = focusNodesCache.find(n => n.id === effOpts.nodeId);
+      if (effOpts.nodeId !== wmState.focusNode) {
+        setFocusNode(effOpts.nodeId, {
+          alias: (matched && (matched.alias || matched.id)) || effOpts.nodeId,
+          persistServer: true,
+          silent: true,
+        });
+      }
+      renderFocusSwitcherChrome();
+    }
+  }
+
+  lastViewBypassFocus = !!effOpts.bypassFocus;
   const prevView = activeView;
   activeView = view;
 
   if (view === 'nodes') {
-    if (opts && opts.nodeId) openNodeDetail(opts.nodeId, opts.tab || 'overview');
-    else if (opts && opts.resetSub) openNodeDetail('', 'overview');
+    if (effOpts.nodeId) openNodeDetail(effOpts.nodeId, effOpts.tab || 'status');
+    else if (effOpts.resetSub) openNodeDetail('', 'status');
+  } else if (view === 'processes') {
+    if (effOpts.nodeId) setProcessesSelectedNode(effOpts.nodeId, effOpts.openPid || 0);
+    else if (effOpts.resetSub) setProcessesSelectedNode('', 0);
   } else if (view === 'mesh') {
-    if (opts && opts.nodeId) openMeshNodeDetail(opts.nodeId);
-    else if (opts && opts.resetSub) openMeshNodeDetail('');
+    if (effOpts.nodeId) openMeshNodeDetail(effOpts.nodeId);
+    else if (effOpts.resetSub) openMeshNodeDetail('');
   } else if (view === 'firewall') {
-    if (opts && opts.nodeId) openFirewallNodeDetail(opts.nodeId, opts.tab || 'ports');
-    else if (opts && opts.subView) openFirewallSubView(opts.subView);
-    else if (opts && opts.resetSub) openFirewallSubView('overview');
-
+    if (effOpts.nodeId) openFirewallNodeDetail(effOpts.nodeId, effOpts.tab || 'ports');
+    else if (effOpts.subView) openFirewallSubView(effOpts.subView);
+    else if (effOpts.resetSub) openFirewallSubView('overview');
   } else if (view === 'docker') {
-    if (opts && opts.nodeId) setDockerSelectedNode(opts.nodeId);
-    else if (opts && opts.resetSub) setDockerSelectedNode('');
+    if (effOpts.nodeId) setDockerSelectedNode(effOpts.nodeId);
+    else if (effOpts.resetSub) setDockerSelectedNode('');
   } else if (view === 'sites') {
-    if (opts && (opts.nodeId || opts.prefillUpstream)) setSitesSelectedNode(opts.nodeId || '', opts.prefillUpstream ? opts : null);
-    else if (opts && opts.resetSub) setSitesSelectedNode('');
+    if (effOpts.nodeId || effOpts.prefillUpstream) setSitesSelectedNode(effOpts.nodeId || '', effOpts.prefillUpstream ? effOpts : null);
+    else if (effOpts.resetSub) setSitesSelectedNode('');
   } else if (view === 'proxy') {
-    if (opts && opts.customView) setProxyCustomRoute(true, opts.subId || '');
-    else if (opts && opts.nodeId) setProxySelectedNode(opts.nodeId);
-    else if (opts && opts.resetSub) setProxySelectedNode('');
+    if (effOpts.customView) setProxyCustomRoute(true, effOpts.subId || '');
+    else if (effOpts.nodeId) setProxySelectedNode(effOpts.nodeId);
+    else if (effOpts.resetSub) setProxySelectedNode('');
   } else if (view === 'drive') {
-    if (opts && opts.nodeId) selectDriveNode(opts.nodeId);
-    else if (opts && opts.resetSub) selectDriveNode('');
+    if (effOpts.nodeId) selectDriveNode(effOpts.nodeId);
+    else if (effOpts.resetSub) selectDriveNode('');
   } else if (view === 'settings') {
-    if (opts && opts.section) setSettingsSection(opts.section);
-    if (opts && opts.secTab) setSecurityTab(opts.secTab);
+    if (effOpts.section) setSettingsSection(effOpts.section);
+    if (effOpts.secTab) setSecurityTab(effOpts.secTab);
   } else if (view === 'terminal') {
-    if (opts && opts.subTab) setTerminalSubTab(opts.subTab);
-    else if (!opts || !opts.fromRouter) setTerminalSubTab('workspace');
-    if (opts && (opts.openHostName || opts.openHostId)) {
+    if (effOpts.subTab) setTerminalSubTab(effOpts.subTab);
+    else if (!effOpts.fromRouter) setTerminalSubTab('workspace');
+    if (effOpts.openHostName || effOpts.openHostId) {
       setTerminalSubTab('workspace');
-      setPendingSSHOpen(opts);
+      setPendingSSHOpen(effOpts);
     }
   }
 
-  if (!opts || !opts.fromRouter) {
-    syncRoutePath(buildRoutePath(view, opts), true);
-  } else if (view === 'ipcare' || view === 'terminal') {
-    syncRoutePath(buildRoutePath(view, opts), false);
+  if (!effOpts.fromRouter) {
+    syncRoutePath(buildRoutePath(view, effOpts), true);
+  } else if (autoFocusedRedirect || view === 'ipcare' || view === 'terminal') {
+    syncRoutePath(buildRoutePath(view, effOpts), false);
   }
 
   document.querySelectorAll('.nav-btn[data-view]').forEach(btn => {
@@ -399,6 +694,8 @@ export async function switchView(view, opts = null) {
   document.getElementById('mobileViewTitle').textContent = VIEW_TITLES[view];
   document.title = `OmniPulse — ${VIEW_TITLES[view]}`;
   closeMobileSidebar();
+  closeFocusDropdown();
+  renderFocusSwitcherChrome();
 
   const isEmbed = view === 'drive' || view === 'ipcare' || view === 'terminal';
   document.documentElement.classList.toggle('op-embed-active', isEmbed);
@@ -412,7 +709,7 @@ export async function switchView(view, opts = null) {
 
   const mySeq = ++navSeq;
   navBusy = true;
-  if (!isEmbed && (lastRenderedDynamicView !== view || prevView !== view || (opts && (opts.forceReload || opts.nodeId || opts.subView || opts.section)))) {
+  if (!isEmbed && (lastRenderedDynamicView !== view || prevView !== view || effOpts.forceReload || effOpts.nodeId || effOpts.subView || effOpts.section)) {
     renderViewLoadingSkeleton(paneDynamic, VIEW_TITLES[view]);
   }
   setTopLoading(true, view);
@@ -434,6 +731,7 @@ function mountEmbedIframe(container, moduleName, src) {
   fr.src = src;
   fr.onload = () => {
     broadcastThemeToEmbeds(fr.contentWindow);
+    if (moduleName === 'geopulse') broadcastFocusToEmbeds(fr.contentWindow);
     if (moduleName === 'shellpilot') dispatchOpenSSHToFrame();
   };
   container.appendChild(fr);
@@ -445,7 +743,10 @@ export async function renderCurrentView(expectedSeq = navSeq) {
     if (expectedSeq !== navSeq) return;
     switch (viewAtStart) {
       case 'nodes':
-        await renderNodesView(paneDynamic, { switchView });
+        await renderNodesView(paneDynamic, { switchView, bypassFocus: lastViewBypassFocus });
+        break;
+      case 'processes':
+        await renderProcessesView(paneDynamic, { switchView, bypassFocus: lastViewBypassFocus });
         break;
       case 'mesh':
         await renderMeshView(paneDynamic);
@@ -474,7 +775,9 @@ export async function renderCurrentView(expectedSeq = navSeq) {
         syncEmbedSession();
         if (!ipCareMounted) {
           ipCareMounted = true;
-          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=71');
+          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=101');
+        } else {
+          broadcastFocusToEmbeds();
         }
         break;
       case 'terminal':
@@ -523,6 +826,7 @@ function closeCommandPalette() {
 function buildCommandItems(nodes) {
   const items = [
     { group: '导航页面', title: '节点总览', sub: '/nodes', kw: 'nodes 机器 服务器 探针', run: () => navigatePath('/nodes', true) },
+    { group: '导航页面', title: '进程管理', sub: '/processes', kw: 'processes top ps 进程 cpu 内存 杀进程', run: () => navigatePath('/processes', true) },
     { group: '导航页面', title: '容器管理 (Docker)', sub: '/docker', kw: 'docker compose 容器 镜像', run: () => navigatePath('/docker', true) },
     { group: '导航页面', title: '网站托管 (Caddy)', sub: '/sites', kw: 'sites caddy 网站 反代 证书 https', run: () => navigatePath('/sites', true) },
     { group: '导航页面', title: '私有组网 (EasyTier)', sub: '/mesh', kw: 'mesh easytier 组网 内网 转发', run: () => navigatePath('/mesh', true) },
@@ -548,10 +852,19 @@ function buildCommandItems(nodes) {
     items.push({
       group: '在线与托管节点',
       title: `${stDot} ${label}`,
-      sub: ip ? `${ip} · 节点详情` : `${n.id} · 节点详情`,
-      kw: `${kwBase} detail 详情`,
-      run: () => navigatePath(`/nodes/${encodeURIComponent(n.id)}/overview`, true),
+      sub: ip ? `${ip} · 探针状态` : `${n.id} · 探针状态`,
+      kw: `${kwBase} detail 详情 状态 探针`,
+      run: () => navigatePath(`/nodes/${encodeURIComponent(n.id)}/status`, true),
     });
+    if (n.node_type !== 'proxy') {
+      items.push({
+        group: '在线与托管节点',
+        title: `⚙️ 进程管理 → ${label}`,
+        sub: ip || n.id,
+        kw: `${kwBase} process top 进程`,
+        run: () => navigatePath(`/processes/${encodeURIComponent(n.id)}`, true),
+      });
+    }
     items.push({
       group: '在线与托管节点',
       title: `💻 SSH → ${label}`,
@@ -560,6 +873,20 @@ function buildCommandItems(nodes) {
       run: () => navigatePath(`/terminal?hostName=${encodeURIComponent(label)}`, true),
     });
   }
+
+  const curWM = getWorkModeState();
+  items.push({
+    group: '快捷操作',
+    title: curWM.workMode === 'single' ? '🌐 切换为集群视图（多机模式）' : '🎯 切换为单机聚焦（单机模式）',
+    sub: curWM.workMode === 'single' ? '当前：单机聚焦' : '当前：集群视图',
+    kw: 'workmode single multi 单机 多机 集群 聚焦 模式',
+    run: async () => {
+      const next = curWM.workMode === 'single' ? 'multi' : 'single';
+      if (next === 'single') await ensureValidFocusNodeId();
+      setWorkMode(next, { persistServer: true });
+      toast(next === 'single' ? '已切换为「单机聚焦」模式' : '已切换为「集群视图」模式', 'ok');
+    },
+  });
 
   items.push({
     group: '快捷操作',
@@ -703,20 +1030,38 @@ async function bootAfterAuth() {
   booted = true;
   syncEmbedSession();
 
-  // Sync saved server theme & header stats in parallel without blocking initial route render
-  api('/api/ui/prefs').then(prefs => {
-    if (!prefs || !prefs.theme) return;
-    const cur = getThemeState();
-    const srvMode = prefs.mode || 'dark';
-    if (prefs.theme !== cur.theme || srvMode !== cur.mode) {
-      applyTheme(prefs.theme, srvMode, false);
+  // Sync saved server theme, work mode & header stats in parallel without blocking initial route render
+  api('/api/ui/prefs').then(async prefs => {
+    if (!prefs) return;
+    if (prefs.theme) {
+      const cur = getThemeState();
+      const srvMode = prefs.mode || 'dark';
+      if (prefs.theme !== cur.theme || srvMode !== cur.mode) {
+        applyTheme(prefs.theme, srvMode, false);
+      }
+    }
+    const wmChanged = syncServerWorkPrefs(prefs);
+    if (getWorkModeState().workMode === 'single') {
+      await refreshFocusNodesCache(false);
+      await ensureValidFocusNodeId();
+      renderFocusSwitcherChrome();
+      broadcastFocusToEmbeds();
+      if (wmChanged && FOCUS_LINKED_VIEWS.has(activeView) && !lastViewBypassFocus) {
+        const curRoute = parseRouteURL();
+        if (!curRoute.opts.nodeId && !curRoute.opts.subView && !curRoute.opts.customView) {
+          switchView(activeView, { fromRouter: true });
+        }
+      }
     }
   }).catch(() => {});
   api('/api/overview').then(renderMasterStatusLabel).catch(() => {});
+  refreshFocusNodesCache(false).then(renderFocusSwitcherChrome).catch(() => {});
 
   const initial = parseRouteURL();
   await switchView(initial.view, { ...initial.opts, fromRouter: true });
-  syncRoutePath(buildRoutePath(initial.view, initial.opts), false);
+  if (getWorkModeState().workMode !== 'single' || !FOCUS_LINKED_VIEWS.has(initial.view) || initial.opts.bypassFocus) {
+    syncRoutePath(buildRoutePath(initial.view, initial.opts), false);
+  }
 
   stopPolling();
   pollTimer = setInterval(async () => {
@@ -764,8 +1109,49 @@ async function main() {
     const href = a.getAttribute('href');
     if (!href || !href.startsWith('/')) return;
     e.preventDefault();
-    navigatePath(href, true);
+    // Clicking "← 返回..." inside a detail page's breadcrumb bar intentionally visits the cluster list even in single-focus mode.
+    const inBreadcrumb = !!a.closest('.breadcrumb-bar');
+    const cleanPath = href.split('?')[0].replace(/^\/+|\/+$/g, '');
+    const extra = inBreadcrumb && FOCUS_LINKED_VIEWS.has(cleanPath) ? { bypassFocus: true } : null;
+    navigatePath(href, true, extra);
   });
+
+  // Single-node focus switcher bindings
+  onWorkModeChange(() => {
+    renderFocusSwitcherChrome();
+    if (getWorkModeState().workMode === 'single') {
+      refreshFocusNodesCache(false).then(async () => {
+        await ensureValidFocusNodeId();
+        renderFocusSwitcherChrome();
+        broadcastFocusToEmbeds();
+      });
+    } else {
+      broadcastFocusToEmbeds();
+    }
+  });
+  const btnSideFocus = document.getElementById('btnSideFocusNode');
+  if (btnSideFocus) {
+    btnSideFocus.onclick = (e) => {
+      e.stopPropagation();
+      openSideFocusDropdown();
+    };
+  }
+  const btnMobFocus = document.getElementById('btnMobileFocusNode');
+  if (btnMobFocus) {
+    btnMobFocus.onclick = (e) => {
+      e.stopPropagation();
+      openMobileFocusPickerModal();
+    };
+  }
+  document.addEventListener('click', (e) => {
+    if (focusDropdownOpen && !e.target.closest('#sideFocusNodeBox')) {
+      closeFocusDropdown();
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && focusDropdownOpen) closeFocusDropdown();
+  });
+  renderFocusSwitcherChrome();
 
   window.addEventListener('popstate', () => {
     if (!booted) return;
@@ -806,6 +1192,8 @@ async function main() {
     if (e.origin !== window.location.origin || !e.data) return;
     if (e.data.type === 'omnipulse-embed-ready' && e.data.module === 'shellpilot') {
       dispatchOpenSSHToFrame();
+    } else if (e.data.type === 'omnipulse-embed-ready' && e.data.module === 'geopulse') {
+      broadcastFocusToEmbeds(e.source);
     } else if (e.data.type === 'omnipulse-navigate' && e.data.view) {
       switchView(e.data.view, { section: e.data.section || '', nodeId: e.data.nodeId || '' });
     } else if (e.data.type === 'omnipulse-drive-root') {

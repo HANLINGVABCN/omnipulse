@@ -1,6 +1,7 @@
 import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=79';
 import { renderQRSvg } from '../qrcode.js?v=79';
 import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=79';
+import { getWorkModeState, pickDefaultFocusNode, setFocusNode, setWorkMode, WORK_MODES } from '../workmode.js?v=101';
 import { renderSecurityView } from './security.js?v=91';
 
 const VALID_TABS = ['theme', 'account', 'access', 'security'];
@@ -57,11 +58,12 @@ function paintSettingsView(container, settings, authSt) {
 
 function renderThemeTab(host, rootContainer, settings, authSt) {
   const cur = getThemeState();
+  const wm = getWorkModeState();
   host.innerHTML = `
     <div style="max-width:860px;display:grid;gap:12px">
       <div class="rule-list">
         <div class="compact-toolbar">
-          <span class="title">外观与主题配色</span>
+          <span class="title">外观、主题与工作区模式</span>
           <span class="badge ok">全站含嵌入模块同步</span>
         </div>
         <div class="rule-row">
@@ -76,6 +78,28 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
             ${MODES.map(m => `<button class="btn sm ${cur.mode === m.id ? 'primary' : ''}" data-set-mode="${m.id}">${esc(m.name)}</button>`).join('')}
           </div>
         </div>
+        <div class="rule-row">
+          <div class="rule-meta">
+            <div class="rule-name">工作区操作模式</div>
+            <div class="rule-desc">${esc((WORK_MODES.find(x => x.id === wm.workMode) || WORK_MODES[0]).desc)}</div>
+          </div>
+          <div class="rule-ctrl">
+            ${WORK_MODES.map(m => `<button class="btn sm ${wm.workMode === m.id ? 'primary' : ''}" data-set-workmode="${m.id}">${m.id === 'single' ? '🎯 ' : '🌐 '}${esc(m.name)}</button>`).join('')}
+          </div>
+        </div>
+        ${wm.workMode === 'single' ? `
+          <div class="rule-row" id="workModeFocusNodeRow">
+            <div class="rule-meta">
+              <div class="rule-name">当前聚焦机器</div>
+              <div class="rule-desc">亦可在左侧边栏顶部随时切换机器；切换后打开各运维模块自动直达该机器</div>
+            </div>
+            <div class="rule-ctrl">
+              <select id="selSettingsFocusNode" class="input sm" style="min-width:220px">
+                <option value="">正在加载机器列表...</option>
+              </select>
+            </div>
+          </div>
+        ` : ''}
       </div>
 
       <div class="rule-list" id="themeOtaBox">
@@ -97,6 +121,68 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
   host.querySelectorAll('[data-set-mode]').forEach(b => {
     b.onclick = () => { applyTheme(getThemeState().theme, b.dataset.setMode, true); paintSettingsView(rootContainer, settings, authSt); };
   });
+  host.querySelectorAll('[data-set-workmode]').forEach(b => {
+    b.onclick = async () => {
+      const targetMode = b.dataset.setWorkmode;
+      if (targetMode === 'single') {
+        try {
+          const nodesRaw = await api('/api/nodes');
+          const agentNodes = Array.isArray(nodesRaw) ? nodesRaw.filter(n => n && n.node_type !== 'proxy') : [];
+          const curSt = getWorkModeState();
+          const existing = agentNodes.find(n => n.id === curSt.focusNode);
+          if (!existing && agentNodes.length > 0) {
+            const def = pickDefaultFocusNode(agentNodes);
+            if (def) setFocusNode(def.id, { alias: def.alias || def.id, persistServer: true, silent: true });
+          } else if (existing) {
+            setFocusNode(existing.id, { alias: existing.alias || existing.id, persistServer: false, silent: true });
+          }
+        } catch {}
+      }
+      setWorkMode(targetMode, { persistServer: true });
+      toast(
+        targetMode === 'single'
+          ? '已切换为「单机聚焦」模式：可在侧边栏顶部随时切换机器，打开各模块将自动直达该机器'
+          : '已切换为「集群视图」模式：恢复默认全网多机总览',
+        'ok'
+      );
+      paintSettingsView(rootContainer, settings, authSt);
+    };
+  });
+
+  const focusSel = host.querySelector('#selSettingsFocusNode');
+  if (focusSel) {
+    api('/api/nodes').then(nodesRaw => {
+      const agentNodes = Array.isArray(nodesRaw) ? nodesRaw.filter(n => n && n.node_type !== 'proxy') : [];
+      if (!agentNodes.length) {
+        focusSel.innerHTML = `<option value="">暂无可用服务器节点</option>`;
+        return;
+      }
+      const st = getWorkModeState();
+      let activeId = st.focusNode;
+      if (!agentNodes.some(n => n.id === activeId)) {
+        const def = pickDefaultFocusNode(agentNodes);
+        if (def) {
+          activeId = def.id;
+          setFocusNode(def.id, { alias: def.alias || def.id, persistServer: true });
+        }
+      }
+      focusSel.innerHTML = agentNodes.map(n => {
+        const dot = n.status === 'online' ? '🟢' : (n.status === 'pending' ? '🟡' : '🔴');
+        const ip = n.public_ipv4 || n.public_ipv6 || '';
+        const label = `${dot} ${n.alias || n.id}${ip ? ' (' + ip + ')' : ''}`;
+        return `<option value="${esc(n.id)}" ${n.id === activeId ? 'selected' : ''}>${esc(label)}</option>`;
+      }).join('');
+      focusSel.onchange = () => {
+        const picked = agentNodes.find(n => n.id === focusSel.value);
+        if (picked) {
+          setFocusNode(picked.id, { alias: picked.alias || picked.id, persistServer: true });
+          toast(`当前聚焦机器已切换为「${picked.alias || picked.id}」`, 'ok');
+        }
+      };
+    }).catch(() => {
+      focusSel.innerHTML = `<option value="">加载机器列表失败</option>`;
+    });
+  }
 
   const paintOTAStatus = (st) => {
     const el = host.querySelector('#themeOtaStatus');

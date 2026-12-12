@@ -73,32 +73,162 @@ type NodeCapabilities struct {
 }
 
 type SysMetrics struct {
-	Hostname      string   `json:"hostname"`
-	OS            string   `json:"os"`
-	Arch          string   `json:"arch"`
-	CPUCores      int      `json:"cpu_cores,omitempty"`
-	CPUPercent    float64  `json:"cpu_percent"`
-	Load1         float64  `json:"load1"`
-	Load5         float64  `json:"load5"`
-	Load15        float64  `json:"load15"`
-	MemUsed       uint64   `json:"mem_used"`
-	MemTotal      uint64   `json:"mem_total"`
-	DiskUsed      uint64   `json:"disk_used"`
-	DiskTotal     uint64   `json:"disk_total"`
-	NetRxBytes    uint64   `json:"net_rx_bytes"`
-	NetTxBytes    uint64   `json:"net_tx_bytes"`
-	NetRxRate     uint64   `json:"net_rx_rate"`
-	NetTxRate     uint64   `json:"net_tx_rate"`
-	IsNAT         bool     `json:"is_nat,omitempty"`
-	HasPublicIPv6 bool     `json:"has_public_ipv6,omitempty"`
-	LowMemory     bool     `json:"low_memory,omitempty"`
-	LocalIPv4s    []string `json:"local_ipv4s,omitempty"`
-	HasNft        bool     `json:"has_nft,omitempty"`
-	HasPython3    bool     `json:"has_python3,omitempty"`
-	HasEasyTier   bool     `json:"has_easytier,omitempty"`
-	HasSingBox    bool     `json:"has_singbox,omitempty"`
+	Hostname        string   `json:"hostname"`
+	OS              string   `json:"os"`
+	Arch            string   `json:"arch"`
+	Kernel          string   `json:"kernel,omitempty"`
+	CPUModel        string   `json:"cpu_model,omitempty"`
+	Virtualization  string   `json:"virtualization,omitempty"`
+	BootUptimeSec   int64    `json:"boot_uptime_sec,omitempty"`
+	CPUCores        int      `json:"cpu_cores,omitempty"`
+	CPUPercent      float64  `json:"cpu_percent"`
+	CPUUser         float64  `json:"cpu_user,omitempty"`
+	CPUSys          float64  `json:"cpu_sys,omitempty"`
+	CPUIOWait       float64  `json:"cpu_iowait,omitempty"`
+	Load1           float64  `json:"load1"`
+	Load5           float64  `json:"load5"`
+	Load15          float64  `json:"load15"`
+	MemUsed         uint64   `json:"mem_used"`
+	MemTotal        uint64   `json:"mem_total"`
+	MemCached       uint64   `json:"mem_cached,omitempty"`
+	MemBuffers      uint64   `json:"mem_buffers,omitempty"`
+	SwapUsed        uint64   `json:"swap_used,omitempty"`
+	SwapTotal       uint64   `json:"swap_total,omitempty"`
+	DiskUsed        uint64   `json:"disk_used"`
+	DiskTotal       uint64   `json:"disk_total"`
+	DiskReadRate    uint64   `json:"disk_read_rate,omitempty"`
+	DiskWriteRate   uint64   `json:"disk_write_rate,omitempty"`
+	NetRxBytes      uint64   `json:"net_rx_bytes"`
+	NetTxBytes      uint64   `json:"net_tx_bytes"`
+	NetRxRate       uint64   `json:"net_rx_rate"`
+	NetTxRate       uint64   `json:"net_tx_rate"`
+	TCPConns        int      `json:"tcp_conns,omitempty"`
+	UDPConns        int      `json:"udp_conns,omitempty"`
+	ProcsRunning    int      `json:"procs_running,omitempty"`
+	ProcsTotal      int      `json:"procs_total,omitempty"`
+	FDAllocated     uint64   `json:"fd_allocated,omitempty"`
+	FDMax           uint64   `json:"fd_max,omitempty"`
+	TemperatureC    float64  `json:"temperature_c,omitempty"`
+	IsNAT           bool     `json:"is_nat,omitempty"`
+	HasPublicIPv6   bool     `json:"has_public_ipv6,omitempty"`
+	LowMemory       bool     `json:"low_memory,omitempty"`
+	LocalIPv4s      []string `json:"local_ipv4s,omitempty"`
+	HasNft          bool     `json:"has_nft,omitempty"`
+	HasPython3      bool     `json:"has_python3,omitempty"`
+	HasEasyTier     bool     `json:"has_easytier,omitempty"`
+	HasSingBox      bool     `json:"has_singbox,omitempty"`
 	IsRoot          bool     `json:"is_root,omitempty"`
 	TunnelSupported bool     `json:"tunnel_supported,omitempty"`
+}
+
+type DiskPartitionMetric struct {
+	Mount       string  `json:"mount"`
+	Device      string  `json:"device"`
+	FSType      string  `json:"fs_type"`
+	Total       uint64  `json:"total"`
+	Used        uint64  `json:"used"`
+	Avail       uint64  `json:"avail"`
+	UsedPercent float64 `json:"used_percent"`
+}
+
+type NetInterfaceMetric struct {
+	Name    string   `json:"name"`
+	Up      bool     `json:"up"`
+	MTU     int      `json:"mtu,omitempty"`
+	MAC     string   `json:"mac,omitempty"`
+	IPv4s   []string `json:"ipv4s,omitempty"`
+	IPv6s   []string `json:"ipv6s,omitempty"`
+	RxBytes uint64   `json:"rx_bytes"`
+	TxBytes uint64   `json:"tx_bytes"`
+	RxRate  uint64   `json:"rx_rate"`
+	TxRate  uint64   `json:"tx_rate"`
+}
+
+type ProcessInfo struct {
+	PID          int     `json:"pid"`
+	PPID         int     `json:"ppid"`
+	Name         string  `json:"name"`
+	Cmdline      string  `json:"cmdline,omitempty"`
+	User         string  `json:"user"`
+	State        string  `json:"state"`
+	CPUPercent   float64 `json:"cpu_percent"`
+	MemPercent   float64 `json:"mem_percent"`
+	RSS          uint64  `json:"rss"`
+	VSize        uint64  `json:"vsize"`
+	Swap         uint64  `json:"swap,omitempty"`
+	Threads      int     `json:"threads"`
+	Nice         int     `json:"nice"`
+	FDCount      int     `json:"fd_count"`
+	IOReadBytes  uint64  `json:"io_read_bytes,omitempty"`
+	IOWriteBytes uint64  `json:"io_write_bytes,omitempty"`
+	IOReadRate   uint64  `json:"io_read_rate,omitempty"`
+	IOWriteRate  uint64  `json:"io_write_rate,omitempty"`
+	StartTime    int64   `json:"start_time,omitempty"`
+	UptimeSec    int64   `json:"uptime_sec,omitempty"`
+	Cgroup       string  `json:"cgroup,omitempty"`
+	IsKernel     bool    `json:"is_kernel,omitempty"`
+}
+
+type ProcessListSummary struct {
+	Total         int     `json:"total"`
+	Running       int     `json:"running"`
+	Sleeping      int     `json:"sleeping"`
+	DiskSleep     int     `json:"disk_sleep"`
+	Zombie        int     `json:"zombie"`
+	Stopped       int     `json:"stopped"`
+	KernelCount   int     `json:"kernel_count"`
+	ThreadsTotal  int     `json:"threads_total"`
+	CPUPercent    float64 `json:"cpu_percent"`
+	CPUCores      int     `json:"cpu_cores"`
+	MemUsed       uint64  `json:"mem_used"`
+	MemTotal      uint64  `json:"mem_total"`
+	Load1         float64 `json:"load1"`
+	Load5         float64 `json:"load5"`
+	Load15        float64 `json:"load15"`
+	BootUptimeSec int64   `json:"boot_uptime_sec"`
+}
+
+type ProcessListResponse struct {
+	CollectedAt time.Time          `json:"collected_at"`
+	Summary     ProcessListSummary `json:"summary"`
+	Items       []ProcessInfo      `json:"items"`
+	SelfPID     int                `json:"self_pid"`
+}
+
+type ProcessChildRef struct {
+	PID   int    `json:"pid"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+	RSS   uint64 `json:"rss"`
+}
+
+type ProcessPortRef struct {
+	Proto string `json:"proto"`
+	Addr  string `json:"addr"`
+	Port  int    `json:"port"`
+}
+
+type ProcessDetailResponse struct {
+	Process        ProcessInfo       `json:"process"`
+	Exe            string            `json:"exe,omitempty"`
+	Cwd            string            `json:"cwd,omitempty"`
+	ParentName     string            `json:"parent_name,omitempty"`
+	PSS            uint64            `json:"pss,omitempty"`
+	Children       []ProcessChildRef `json:"children,omitempty"`
+	ListeningPorts []ProcessPortRef  `json:"listening_ports,omitempty"`
+	EnvPreview     []string          `json:"env_preview,omitempty"`
+	SelfPID        int               `json:"self_pid"`
+}
+
+type NodeStatusDetailPayload struct {
+	CollectedAt time.Time             `json:"collected_at"`
+	Metrics     *SysMetrics           `json:"metrics"`
+	Disks       []DiskPartitionMetric `json:"disks,omitempty"`
+	Interfaces  []NetInterfaceMetric  `json:"interfaces,omitempty"`
+	TCPStates   map[string]int        `json:"tcp_states,omitempty"`
+	TopCPU      []ProcessInfo         `json:"top_cpu,omitempty"`
+	TopMem      []ProcessInfo         `json:"top_mem,omitempty"`
+	ProcSummary ProcessListSummary    `json:"proc_summary"`
 }
 
 type MeshPeerInfo struct {

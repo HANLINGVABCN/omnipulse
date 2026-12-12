@@ -24,6 +24,8 @@ func TestIndexHTMLSSRThemeAndActiveNav(t *testing.T) {
 		wantTitle string
 	}{
 		{"/", "nodes", "节点"},
+		{"/processes", "processes", "进程管理"},
+		{"/processes/node-1", "processes", "进程管理"},
 		{"/sites", "sites", "网站托管"},
 		{"/sites/node-1", "sites", "网站托管"},
 		{"/docker/node-1", "docker", "容器管理"},

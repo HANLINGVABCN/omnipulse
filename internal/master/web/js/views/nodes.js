@@ -1,7 +1,8 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=79';
+import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=101';
 
 let selectedNodeDetailID = '';
-let nodeDetailTab = 'overview'; // 'overview' | 'config'
+let nodeDetailTab = 'status'; // 'status' | 'overview' | 'config'
 let nodeSearchQuery = '';
 let nodeStatusFilter = 'all'; // 'all' | 'online' | 'offline' | 'alert'
 let nodeSortBy = 'default'; // 'default' | 'cpu' | 'mem' | 'disk' | 'net' | 'name'
@@ -37,9 +38,18 @@ export function isNodeDetailOpen() {
   return !!selectedNodeDetailID;
 }
 
-export function openNodeDetail(nodeID, tab = 'overview') {
+export function getNodeDetailTab() {
+  return nodeDetailTab;
+}
+
+export { stopNodeStatusAutoRefresh };
+
+export function openNodeDetail(nodeID, tab = 'status') {
+  if (!nodeID || nodeID !== selectedNodeDetailID || tab !== 'status') {
+    stopNodeStatusAutoRefresh();
+  }
   selectedNodeDetailID = nodeID || '';
-  nodeDetailTab = tab === 'config' ? 'config' : 'overview';
+  nodeDetailTab = ['status', 'overview', 'config'].includes(tab) ? tab : 'status';
 }
 
 export async function renderNodesView(container, ctx = {}) {
@@ -50,6 +60,7 @@ export async function renderNodesView(container, ctx = {}) {
       return;
     } catch (err) {
       if (err && err.status === 404) {
+        stopNodeStatusAutoRefresh();
         selectedNodeDetailID = '';
         toast('该节点已不存在，已返回机器列表', 'info');
       } else {
@@ -57,7 +68,8 @@ export async function renderNodesView(container, ctx = {}) {
       }
     }
   }
-  syncHashRoute('nodes');
+  stopNodeStatusAutoRefresh();
+  syncHashRoute(ctx && ctx.bypassFocus ? 'nodes?all=1' : 'nodes');
   await renderNodeListPage(container, ctx);
 }
 
@@ -178,7 +190,7 @@ async function renderNodeListPage(container, ctx) {
     listBody.querySelectorAll('.node-open-card').forEach(card => {
       card.onclick = (e) => {
         if (e.target.closest('a, button, input, select, label, [data-copy-ip]')) return;
-        navigateTo(`nodes/${encodeURIComponent(card.dataset.nodeCard)}/overview`);
+        navigateTo(`nodes/${encodeURIComponent(card.dataset.nodeCard)}/status`);
       };
     });
 
@@ -203,7 +215,7 @@ async function renderNodeListPage(container, ctx) {
         const act = btn.dataset.act;
         if (act === 'detail') {
           selectedNodeDetailID = id;
-          nodeDetailTab = 'overview';
+          nodeDetailTab = 'status';
           renderNodesView(container, ctx);
         } else if (act === 'reissue') {
           const res = await api('/api/nodes/reissue-install', { method: 'POST', json: { node_id: id } });
@@ -302,7 +314,7 @@ async function renderNodeListPage(container, ctx) {
                         <div style="display:flex;align-items:center;gap:7px">
                           <span class="status-dot ${stDot}"></span>
                           <div>
-                            <div><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a></div>
+                            <div><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a></div>
                             <div class="muted mono" style="font-size:11px">${esc(n.id)} · ${esc(m.sm.os || n.privilege_tier || '')}</div>
                           </div>
                         </div>
@@ -343,7 +355,7 @@ async function renderNodeListPage(container, ctx) {
                       <td style="text-align:right;white-space:nowrap">
                         <div class="btn-row node-card-actions" style="justify-content:flex-end;gap:5px">
                           <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">SSH</a>
-                          <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">详情</a>
+                          <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">详情</a>
                           <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}">删除</button>
                         </div>
                       </td>
@@ -395,7 +407,7 @@ async function renderNodeListPage(container, ctx) {
                 <div style="min-width:0">
                   <div class="card-title" style="display:flex;align-items:center;gap:7px">
                     <span class="status-dot ${stDot}"></span>
-                    <a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>
+                    <a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>
                   </div>
                   <div class="muted mono" style="font-size:11px;margin-top:2px">${esc(n.id)} · ${esc(n.privilege_tier || 'nonroot')}</div>
                 </div>
@@ -406,7 +418,7 @@ async function renderNodeListPage(container, ctx) {
                       ? `<button class="btn sm primary" data-act="ota-node" data-id="${esc(n.id)}" title="发现新版本，点击立即热更新" style="padding:2px 8px;font-size:11.5px">⬆️ 更新</button>`
                       : '')}
                   <span class="badge ${stBadge}">${stText}</span>
-                  <a data-nav href="/nodes/${encodeURIComponent(n.id)}/overview" style="color:var(--ui-accent);font-size:12px;font-weight:600;text-decoration:none">详情 ›</a>
+                  <a data-nav href="/nodes/${encodeURIComponent(n.id)}/status" style="color:var(--ui-accent);font-size:12px;font-weight:600;text-decoration:none">详情 ›</a>
                 </div>
               </div>
 
@@ -442,7 +454,7 @@ async function renderNodeListPage(container, ctx) {
               </div>
 
               <div class="btn-row node-card-actions">
-                <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/overview">节点详情</a>
+                <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">节点详情</a>
                 <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">打开 SSH</a>
                 <button class="btn sm" data-act="reissue" data-id="${esc(n.id)}">重签命令</button>
                 <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}">删除</button>
@@ -528,14 +540,17 @@ async function renderNodeListPage(container, ctx) {
 }
 
 async function renderNodeDetailPage(container, nodeID, ctx) {
+  const isStatusTab = nodeDetailTab === 'status';
   const [d, sshMap, otaData] = await Promise.all([
-    api(`/api/nodes/${encodeURIComponent(nodeID)}/detail`),
+    isStatusTab
+      ? api(`/api/nodes/${encodeURIComponent(nodeID)}/status`)
+      : api(`/api/nodes/${encodeURIComponent(nodeID)}/detail`),
     api('/api/ssh/summary').catch(() => ({})),
     api('/api/ota/status').catch(() => ({ nodes: {} })),
   ]);
   const nodeOTA = (otaData && otaData.nodes && otaData.nodes[nodeID]) || null;
   const n = d.node || {};
-  const sm = n.sys_metrics || null;
+  const sm = (d.live && d.live.metrics) || n.sys_metrics || null;
   const mn = d.mesh || {};
   const fp = d.firewall || {};
   const di = d.drive || {};
@@ -552,13 +567,14 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
   container.innerHTML = `
     <div class="breadcrumb-bar">
       <div class="crumb-left">
-        <a class="btn sm" data-nav href="/nodes">← 返回机器列表</a>
-        <div class="crumb-trail"><a class="crumb-link" data-nav href="/nodes">节点</a><span class="muted">/</span><span>${esc(n.alias || nodeID)}</span></div>
+        <a class="btn sm" data-nav href="/nodes?all=1">← 返回机器列表</a>
+        <div class="crumb-trail"><a class="crumb-link" data-nav href="/nodes?all=1">节点</a><span class="muted">/</span><span>${esc(n.alias || nodeID)}</span></div>
       </div>
       <div class="btn-row" style="flex-wrap:wrap">
         <button id="btnNodeCheckOTA" class="btn sm">🔍 检测更新</button>
         ${n.node_type !== 'proxy' ? `<button id="btnNodeRunOTA" class="btn sm ${nodeOTA && nodeOTA.update_available ? 'primary' : ''}" ${n.status !== 'online' ? 'disabled' : ''}>${nodeOTA && nodeOTA.updating ? '⏳ 更新中...' : (nodeOTA && nodeOTA.update_available ? '⬆️ 立即更新' : '⬆️ 更新子机')}</button>` : ''}
         <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || nodeID)}">💻 打开 SSH</a>
+        <a class="btn sm" data-nav href="/processes/${encodeURIComponent(nodeID)}">⚙️ 进程</a>
         <a class="btn sm" data-nav href="/docker/${encodeURIComponent(nodeID)}">🐳 容器</a>
         <a class="btn sm" data-nav href="/sites/${encodeURIComponent(nodeID)}">🌐 网站</a>
         <a class="btn sm" data-nav href="/mesh/${encodeURIComponent(nodeID)}">🕸️ 组网</a>
@@ -584,11 +600,14 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
     ` : ''}
 
     <div class="sub-tabs">
+      <a class="tab-btn ${nodeDetailTab === 'status' ? 'active' : ''}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/status">状态</a>
       <a class="tab-btn ${nodeDetailTab === 'overview' ? 'active' : ''}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/overview">环境诊断与监听端口</a>
       <a class="tab-btn ${nodeDetailTab === 'config' ? 'active' : ''}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/config">能力开关、NAT与编辑</a>
     </div>
 
-    ${nodeDetailTab === 'overview' ? `
+    ${nodeDetailTab === 'status' ? `
+      <div id="nodeStatusMount"></div>
+    ` : nodeDetailTab === 'overview' ? `
       <div class="kpi-strip">
         <div class="kpi-cell"><span class="kpi-k">在线状态</span><span class="kpi-v" style="font-size:14px;color:${n.status === 'online' ? 'var(--ui-ok)' : 'var(--ui-danger)'}">${n.status === 'online' ? '在线' : esc(n.status)}</span></div>
         <div class="kpi-cell"><span class="kpi-k">版本 / 校验</span><span class="kpi-v" style="font-size:13px">${nodeOTA ? (nodeOTA.updating ? '<span style="color:var(--ui-accent)">⏳ 更新中</span>' : (nodeOTA.update_available ? `<span style="color:var(--ui-warn)">v${esc(nodeOTA.agent_version || '?')} → 有更新</span>` : `<span style="color:var(--ui-ok)">✓ 最新 v${esc(nodeOTA.agent_version || '')}</span>`)) : esc(n.agent_version || '-')}</span></div>
@@ -668,6 +687,14 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
   `;
 
   // Navigation links, breadcrumbs, and tabs use real <a data-nav href="/..."> elements.
+  if (isStatusTab) {
+    const mountEl = container.querySelector('#nodeStatusMount');
+    if (mountEl) {
+      await mountNodeStatusTab(mountEl, nodeID, d);
+    }
+  } else {
+    stopNodeStatusAutoRefresh();
+  }
   container.querySelectorAll('[data-copy-ip]').forEach(el => {
     el.onclick = () => copyText(el.dataset.copyIp);
   });

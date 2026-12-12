@@ -27,6 +27,9 @@ func (a *Agent) initHubSubsystems(opts Options) {
 	if a.sysMetrics == nil {
 		a.sysMetrics = NewMetricsCollector()
 	}
+	if a.procCollector == nil {
+		a.procCollector = NewProcessCollector()
+	}
 	a.sysMetrics.SetBinDir(filepath.Join(a.cfg.Storage.DataDir, "bin"))
 	if a.meshMgr == nil {
 		a.meshMgr = mesh.NewManager(a.cfg.NodeID, a.cfg.Storage.DataDir, a.logger)
@@ -508,6 +511,69 @@ func (a *Agent) handleSysRPC(req protocol.RPCRequestPayload) protocol.RPCRespons
 		return okJSON(map[string]any{
 			"ports": readListeningPorts(meshIP),
 		})
+	case "status_detail":
+		if a.sysMetrics == nil {
+			a.sysMetrics = NewMetricsCollector()
+		}
+		if a.procCollector == nil {
+			a.procCollector = NewProcessCollector()
+		}
+		pubV4, pubV6 := "", ""
+		a.detectedMu.Lock()
+		for _, ipStr := range a.detectedIPs {
+			if strings.Contains(ipStr, ":") {
+				if pubV6 == "" {
+					pubV6 = ipStr
+				}
+			} else if ipStr != "" {
+				if pubV4 == "" {
+					pubV4 = ipStr
+				}
+			}
+		}
+		a.detectedMu.Unlock()
+		sysM := a.sysMetrics.CollectWithPublic(pubV4, pubV6)
+		procList := a.procCollector.ListProcesses()
+		topCPU, topMem := TopProcesses(procList.Items, 8)
+		payload := protocol.NodeStatusDetailPayload{
+			CollectedAt: time.Now().UTC(),
+			Metrics:     sysM,
+			Disks:       a.sysMetrics.CollectDiskPartitions(),
+			Interfaces:  a.sysMetrics.CollectNetInterfaces(),
+			TCPStates:   CollectTCPStates(),
+			TopCPU:      topCPU,
+			TopMem:      topMem,
+			ProcSummary: procList.Summary,
+		}
+		return okJSON(payload)
+	case "list_processes":
+		if a.procCollector == nil {
+			a.procCollector = NewProcessCollector()
+		}
+		return okJSON(a.procCollector.ListProcesses())
+	case "process_detail":
+		if a.procCollector == nil {
+			a.procCollector = NewProcessCollector()
+		}
+		pid, _ := strconv.Atoi(strings.TrimSpace(req.Params["pid"]))
+		detail, err := a.procCollector.GetProcessDetail(pid)
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		return okJSON(detail)
+	case "process_signal":
+		if a.isProtectedLocked() {
+			resp.Error = "节点已开启高敏保护锁，拒绝远程终止或操作进程"
+			return resp
+		}
+		pid, _ := strconv.Atoi(strings.TrimSpace(req.Params["pid"]))
+		sig := strings.TrimSpace(req.Params["signal"])
+		if err := SendProcessSignal(pid, sig); err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		return okJSON(map[string]any{"ok": true, "pid": pid, "signal": strings.ToUpper(sig)})
 	default:
 		resp.Error = "unknown sys rpc method: " + req.Method
 		return resp
