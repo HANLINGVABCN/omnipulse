@@ -53,6 +53,9 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/firewall/ip-check", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallIPCheck)))
 	s.mux.HandleFunc("/api/firewall/blacklist/batch", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBlacklistBatch)))
 	s.mux.HandleFunc("/api/firewall/blacklist/export", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBlacklistExport)))
+	s.mux.HandleFunc("/api/firewall/blacklist/archive", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBlacklistArchive)))
+	s.mux.HandleFunc("/api/firewall/blacklist/archive/batch", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBlacklistArchiveBatch)))
+	s.mux.HandleFunc("/api/firewall/blacklist/archive/export", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallBlacklistArchiveExport)))
 	s.mux.HandleFunc("/api/firewall/feeds", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallFeeds)))
 	s.mux.HandleFunc("/api/firewall/feeds/sync", s.requireWebEnabled(s.requireAPIAuth(s.handleFirewallFeedsSync)))
 
@@ -1510,9 +1513,10 @@ func (s *Server) handleFirewallBlacklist(w http.ResponseWriter, r *http.Request)
 				Manual:   storage.BlacklistGroupStats{ByReason: map[string]int{}},
 			}
 		}
+		archTotal, _ := s.store.CountFirewallBlacklistArchive()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"version": ver, "total": total, "page": page, "page_size": pageSize, "group": group, "items": bl,
-			"stats": gst,
+			"stats": gst, "archive_total": archTotal,
 		})
 	case http.MethodPost:
 		var req struct {

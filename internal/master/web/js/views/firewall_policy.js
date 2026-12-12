@@ -580,6 +580,9 @@ export function renderBanPolicyRuleList(host, p, onSaved) {
         }
         const nextTxt = r.next_ban_permanent ? '♾️ 永久封禁' : `${r.next_ban_hours}h`;
         chips.push(`<span class="badge accent">历史累犯 ${Number(r.offense_count || 0)} 次 · 再触发将处以 ${nextTxt}</span>`);
+        if (r.archived) {
+          chips.push(`<span class="badge">🗄️ 留档记录：累计封禁 ${Number(r.archive_ban_count || 1)} 次 / ${Number(r.archive_total_hits || 1)} 击${r.archive_last_reason ? ' · 最近 ' + esc(r.archive_last_reason) : ''}</span>`);
+        }
         out.innerHTML = chips.join('');
       } catch (err) {
         out.innerHTML = `<span class="badge danger">✕ ${esc(err.message)}</span>`;

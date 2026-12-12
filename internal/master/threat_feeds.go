@@ -594,21 +594,43 @@ func (s *Server) handleFirewallIPCheck(w http.ResponseWriter, r *http.Request) {
 		offenseCount, nextHours, nextPerm = s.hub.correlator.PredictNextBan(lookupIP)
 	}
 
+	archived := false
+	archiveBanCount := 0
+	archiveTotalHits := 0
+	archiveLastReason := ""
+	var archiveLastBannedAt *time.Time
+	var archiveLastRemovedAt *time.Time
+	if arch, ok := s.store.LookupFirewallBlacklistArchive(lookupIP); ok && arch != nil {
+		archived = true
+		archiveBanCount = arch.BanCount
+		archiveTotalHits = arch.TotalHits
+		archiveLastReason = arch.LastReason
+		t := arch.LastBannedAt
+		archiveLastBannedAt = &t
+		archiveLastRemovedAt = arch.LastRemovedAt
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                 true,
-		"ip":                 norm,
-		"protected":          protected,
-		"whitelisted":        whitelisted,
-		"whitelist_source":   whitelistSource,
-		"banned":             banned,
-		"ban_cidr":           banCIDR,
-		"ban_reason":         banReason,
-		"ban_permanent":      banPermanent,
-		"ban_expires_at":     banExpiresAt,
-		"offense_count":      offenseCount,
-		"next_ban_hours":     nextHours,
-		"next_ban_permanent": nextPerm,
-		"policy_enabled":     pol.Enabled,
+		"ok":                      true,
+		"ip":                      norm,
+		"protected":               protected,
+		"whitelisted":             whitelisted,
+		"whitelist_source":        whitelistSource,
+		"banned":                  banned,
+		"ban_cidr":                banCIDR,
+		"ban_reason":              banReason,
+		"ban_permanent":           banPermanent,
+		"ban_expires_at":          banExpiresAt,
+		"offense_count":           offenseCount,
+		"next_ban_hours":          nextHours,
+		"next_ban_permanent":      nextPerm,
+		"policy_enabled":          pol.Enabled,
+		"archived":                archived,
+		"archive_ban_count":       archiveBanCount,
+		"archive_total_hits":      archiveTotalHits,
+		"archive_last_reason":     archiveLastReason,
+		"archive_last_banned_at":  archiveLastBannedAt,
+		"archive_last_removed_at": archiveLastRemovedAt,
 	})
 }
 

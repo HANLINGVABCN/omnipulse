@@ -316,3 +316,176 @@ func TestBlacklistManualAutoGroupsAndBatchModify(t *testing.T) {
 		t.Fatalf("expected auto=4 manual=4 after move, got auto=%d manual=%d", finalData.Stats.Auto.Total, finalData.Stats.Manual.Total)
 	}
 }
+
+func TestBlacklistArchiveLifecycleAndReban(t *testing.T) {
+	srv, ts, token := newTestMaster(t)
+	now := time.Now().UTC()
+	expiredAt := now.Add(-2 * time.Minute)
+	futureAt := now.Add(24 * time.Hour)
+
+	// 1. Seed 3 bans: 1 already-expired auto ban, 1 active auto perm ban, 1 active manual temp ban
+	if _, err := srv.store.UpsertFirewallBlacklist("198.51.100.201", "port_scan", "node-1", &expiredAt); err != nil {
+		t.Fatalf("seed expired auto: %v", err)
+	}
+	if _, err := srv.store.UpsertFirewallBlacklist("198.51.100.202", "honeypot_hit", "node-1", nil); err != nil {
+		t.Fatalf("seed active auto perm: %v", err)
+	}
+	if _, err := srv.store.UpsertFirewallBlacklist("203.0.113.203", "manual", "master", &futureAt); err != nil {
+		t.Fatalf("seed active manual: %v", err)
+	}
+
+	doReq := func(method, path string, body any) *http.Response {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, rdr)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		return resp
+	}
+
+	// 2. Purge expired ban -> removed from active pool, preserved in archive with last_removed_reason="expired"
+	if purged := srv.PurgeExpiredBlacklistNow(); purged != 1 {
+		t.Fatalf("expected 1 expired purged, got %d", purged)
+	}
+
+	// 3. Manually unban 203.0.113.203 -> removed from active pool, preserved in archive with last_removed_reason="unbanned"
+	respDel := doReq(http.MethodDelete, "/api/firewall/blacklist?cidr=203.0.113.203", nil)
+	_ = respDel.Body.Close()
+	if respDel.StatusCode != http.StatusOK {
+		t.Fatalf("unban failed: %d", respDel.StatusCode)
+	}
+
+	// 4. Verify GET /api/firewall/ip-check surfaces archive history even after unban
+	respChk := doReq(http.MethodGet, "/api/firewall/ip-check?ip=203.0.113.203", nil)
+	var chk struct {
+		Banned            bool   `json:"banned"`
+		Archived          bool   `json:"archived"`
+		ArchiveBanCount   int    `json:"archive_ban_count"`
+		ArchiveLastReason string `json:"archive_last_reason"`
+	}
+	_ = json.NewDecoder(respChk.Body).Decode(&chk)
+	_ = respChk.Body.Close()
+	if chk.Banned || !chk.Archived || chk.ArchiveBanCount != 1 || chk.ArchiveLastReason != "manual" {
+		t.Fatalf("unexpected ip-check archive fields: %+v", chk)
+	}
+
+	type archResp struct {
+		Total int `json:"total"`
+		Items []struct {
+			CIDR              string `json:"cidr"`
+			LastReason        string `json:"last_reason"`
+			BanCount          int    `json:"ban_count"`
+			WasPermanent      bool   `json:"was_permanent"`
+			CurrentlyActive   bool   `json:"currently_active"`
+			LastRemovedReason string `json:"last_removed_reason"`
+		} `json:"items"`
+		Stats struct {
+			Total          int `json:"total"`
+			Active         int `json:"active"`
+			Inactive       int `json:"inactive"`
+			RepeatOffender int `json:"repeat_offender"`
+			Auto           struct {
+				Total int `json:"total"`
+			} `json:"auto"`
+			Manual struct {
+				Total int `json:"total"`
+			} `json:"manual"`
+		} `json:"stats"`
+	}
+
+	// 5. Query archive (all + inactive)
+	respAll := doReq(http.MethodGet, "/api/firewall/blacklist/archive?page_size=50", nil)
+	var allData archResp
+	_ = json.NewDecoder(respAll.Body).Decode(&allData)
+	_ = respAll.Body.Close()
+	if allData.Total != 3 || allData.Stats.Total != 3 || allData.Stats.Active != 1 || allData.Stats.Inactive != 2 {
+		t.Fatalf("unexpected archive stats: total=%d stats=%+v", allData.Total, allData.Stats)
+	}
+	if allData.Stats.Auto.Total != 2 || allData.Stats.Manual.Total != 1 {
+		t.Fatalf("expected auto=2 manual=1 in archive, got %+v", allData.Stats)
+	}
+	byCIDR := map[string]struct {
+		active   bool
+		remRsn   string
+		wasPerm  bool
+		banCount int
+	}{}
+	for _, it := range allData.Items {
+		byCIDR[it.CIDR] = struct {
+			active   bool
+			remRsn   string
+			wasPerm  bool
+			banCount int
+		}{it.CurrentlyActive, it.LastRemovedReason, it.WasPermanent, it.BanCount}
+	}
+	if byCIDR["198.51.100.201"].active || byCIDR["198.51.100.201"].remRsn != "expired" {
+		t.Fatalf("expected 198.51.100.201 inactive+expired, got %+v", byCIDR["198.51.100.201"])
+	}
+	if !byCIDR["198.51.100.202"].active || !byCIDR["198.51.100.202"].wasPerm {
+		t.Fatalf("expected 198.51.100.202 active+was_permanent, got %+v", byCIDR["198.51.100.202"])
+	}
+	if byCIDR["203.0.113.203"].active || byCIDR["203.0.113.203"].remRsn != "unbanned" {
+		t.Fatalf("expected 203.0.113.203 inactive+unbanned, got %+v", byCIDR["203.0.113.203"])
+	}
+
+	// 6. Whitelist 203.0.113.203, then try re-banning both 198.51.100.201 and 203.0.113.203:
+	//    198.51.100.201 must be re-banned (ban_count becomes 2 -> repeat offender!), while whitelisted 203.0.113.203 must be skipped!
+	respWL := doReq(http.MethodPost, "/api/firewall/whitelist", map[string]any{
+		"scope": "global", "cidr": "203.0.113.203", "remark": "protected", "is_protected": true,
+	})
+	_ = respWL.Body.Close()
+
+	respReban := doReq(http.MethodPost, "/api/firewall/blacklist/archive/batch", map[string]any{
+		"mode":       "reban_cidrs",
+		"cidrs":      []string{"198.51.100.201", "203.0.113.203"},
+		"ttl_hours":  168,
+		"new_reason": "manual",
+	})
+	var rebanRes struct {
+		OK               bool `json:"ok"`
+		RebanCount       int  `json:"reban_count"`
+		SkippedProtected int  `json:"skipped_protected"`
+	}
+	_ = json.NewDecoder(respReban.Body).Decode(&rebanRes)
+	_ = respReban.Body.Close()
+	if respReban.StatusCode != http.StatusOK || !rebanRes.OK || rebanRes.RebanCount != 1 || rebanRes.SkippedProtected != 1 {
+		t.Fatalf("expected 1 rebanned + 1 skipped protected, got status=%d res=%+v", respReban.StatusCode, rebanRes)
+	}
+
+	// 7. Verify 198.51.100.201 now shows up under status=repeat (ban_count==2) and currently_active==true
+	respRep := doReq(http.MethodGet, "/api/firewall/blacklist/archive?status=repeat", nil)
+	var repData archResp
+	_ = json.NewDecoder(respRep.Body).Decode(&repData)
+	_ = respRep.Body.Close()
+	if repData.Total != 1 || repData.Items[0].CIDR != "198.51.100.201" || repData.Items[0].BanCount != 2 || !repData.Items[0].CurrentlyActive {
+		t.Fatalf("expected 198.51.100.201 as active repeat offender (ban_count=2), got %+v", repData)
+	}
+
+	// 8. Verify streaming archive export
+	respExp := doReq(http.MethodGet, "/api/firewall/blacklist/archive/export?status=repeat", nil)
+	expBuf := new(bytes.Buffer)
+	_, _ = expBuf.ReadFrom(respExp.Body)
+	_ = respExp.Body.Close()
+	if respExp.StatusCode != http.StatusOK || expBuf.String() != "198.51.100.201\n" {
+		t.Fatalf("unexpected archive export: status=%d body=%q", respExp.StatusCode, expBuf.String())
+	}
+
+	// 9. Deleting from archive does NOT unban active 198.51.100.202
+	respArchDel := doReq(http.MethodPost, "/api/firewall/blacklist/archive/batch", map[string]any{
+		"mode":  "delete_cidrs",
+		"cidrs": []string{"198.51.100.202"},
+	})
+	_ = respArchDel.Body.Close()
+	if _, stillActive := srv.store.LookupFirewallBlacklistForIP("198.51.100.202"); !stillActive {
+		t.Fatalf("deleting from archive must not unban active firewall_blacklist entry")
+	}
+}

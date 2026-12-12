@@ -162,7 +162,10 @@ CREATE TABLE IF NOT EXISTS kv_settings (
 	if err := s.initCustomProxySchema(); err != nil {
 		return err
 	}
-	return s.initSecuritySchema()
+	if err := s.initSecuritySchema(); err != nil {
+		return err
+	}
+	return s.initFirewallBlacklistArchive()
 }
 
 // --- Node capabilities & lock ---
