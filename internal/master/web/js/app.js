@@ -1,6 +1,6 @@
 import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, showModal, syncRoutePath, toast } from './api.js?v=79';
 import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
-import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=101';
+import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=103';
 import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=101';
 import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=102';
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
@@ -9,9 +9,9 @@ import { setSecurityTab } from './views/security.js?v=91';
 import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=93';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=102';
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=102';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=100';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=103';
 import { setDriveShelfVisible } from './drive-shelf.js?v=100';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=101';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=103';
 import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
 
 const VIEW_TITLES = {
@@ -762,7 +762,7 @@ export async function renderCurrentView(expectedSeq = navSeq) {
         syncEmbedSession();
         if (!ipCareMounted) {
           ipCareMounted = true;
-          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=101');
+          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=103');
         } else {
           broadcastFocusToEmbeds();
         }

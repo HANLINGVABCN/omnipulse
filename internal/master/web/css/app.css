@@ -2039,6 +2039,29 @@ select:-webkit-autofill {
   background: var(--ui-accent-soft) !important;
   box-shadow: inset 3px 0 0 var(--ui-accent);
 }
+.drive-tile.op-drive-focused:not(.selected) {
+  border-color: color-mix(in srgb, var(--ui-accent) 62%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-accent-soft) 65%, var(--ui-surface));
+  box-shadow: inset 3px 0 0 var(--ui-accent);
+}
+.opfm-list-row.op-drive-focused:not(.selected) {
+  background: color-mix(in srgb, var(--ui-accent-soft) 60%, transparent);
+  box-shadow: inset 3px 0 0 var(--ui-accent);
+}
+.drive-focus-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 38%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 .drive-tile.drive-drop-hot,
 .opfm-list-row.drive-drop-hot {
   border-color: var(--ui-accent) !important;

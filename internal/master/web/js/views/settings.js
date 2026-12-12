@@ -1,7 +1,7 @@
 import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=79';
 import { renderQRSvg } from '../qrcode.js?v=79';
 import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=79';
-import { getWorkModeState, pickDefaultFocusNode, setFocusNode, setWorkMode, WORK_MODES } from '../workmode.js?v=101';
+import { getWorkModeState, pickDefaultFocusNode, setFocusNode, setWorkMode, WORK_MODES } from '../workmode.js?v=103';
 import { renderSecurityView } from './security.js?v=91';
 
 const VALID_TABS = ['theme', 'account', 'access', 'security'];

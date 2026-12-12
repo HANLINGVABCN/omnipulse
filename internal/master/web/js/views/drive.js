@@ -1,5 +1,6 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=79';
 import { broadcastThemeToEmbeds } from '../themes.js?v=79';
+import { getWorkModeState, onWorkModeChange } from '../workmode.js?v=103';
 import {
   clearActiveDriveContext,
   getActiveTransferCount,
@@ -30,6 +31,12 @@ window.addEventListener('omnipulse-transfers-updated', (e) => {
     el.textContent = String(cnt);
     el.classList.toggle('show', cnt > 0);
   });
+});
+
+onWorkModeChange(() => {
+  if (driveContainer && !selectedMountKey && driveMounts.length > 0) {
+    renderDriveRootDirectory();
+  }
 });
 
 export function selectDriveNode(key) {
@@ -228,22 +235,40 @@ function renderDriveView() {
 
 // ==================== 1. Outermost Root Directory (🏠 根目录 inside 📂 云盘文件管理器) ====================
 
+function isFocusedDriveMount(m) {
+  if (!m || m.kind !== 'node' || !m.node_id) return false;
+  const st = getWorkModeState();
+  return st.workMode === 'single' && !!st.focusNode && m.node_id === st.focusNode;
+}
+
 function filteredMounts() {
   let list = driveMounts;
   if (kindFilter === 'node') list = list.filter((m) => m.kind === 'node');
   else if (kindFilter === 'cloud') list = list.filter((m) => m.kind !== 'node');
   const q = searchQuery.trim().toLowerCase();
-  if (!q) return list;
-  return list.filter(m => {
-    const hay = `${m.mount_name} ${m.kind_label || ''} ${m.public_ip || ''} ${m.origin_name || ''}`.toLowerCase();
-    return hay.includes(q);
-  });
+  if (q) {
+    list = list.filter(m => {
+      const hay = `${m.mount_name} ${m.kind_label || ''} ${m.public_ip || ''} ${m.origin_name || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+  const st = getWorkModeState();
+  if (st.workMode === 'single' && st.focusNode) {
+    list = list.slice();
+    const idx = list.findIndex(isFocusedDriveMount);
+    if (idx > 0) {
+      const [focused] = list.splice(idx, 1);
+      list.unshift(focused);
+    }
+  }
+  return list;
 }
 
 function renderDriveTileHTML(m) {
   const km = kindMeta(m.kind);
   const st = driveStatusInfo(m);
   const isNode = m.kind === 'node';
+  const isFocused = isFocusedDriveMount(m);
   const hasQuota = m.disk_total > 0;
   const pct = hasQuota ? Math.min(100, Math.round((m.disk_used / m.disk_total) * 100)) : 0;
   const avail = hasQuota && m.disk_total > m.disk_used ? (m.disk_total - m.disk_used) : 0;
@@ -266,7 +291,7 @@ function renderDriveTileHTML(m) {
   const barCls = hasQuota ? (pct >= 85 ? 'high' : '') : 'cloud-soft';
 
   return `
-    <div class="drive-tile ${selectedRootMountId === m.id ? 'selected' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
+    <div class="drive-tile ${selectedRootMountId === m.id ? 'selected' : ''} ${isFocused ? 'op-drive-focused' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
       <div class="drive-tile-icon ${km.cls} ${st.online ? '' : 'dimmed'}">
         ${km.svg}
         <span class="drive-tile-led ${st.led}" title="${esc(st.label)}"></span>
@@ -275,6 +300,7 @@ function renderDriveTileHTML(m) {
         <div class="drive-tile-head">
           <div class="drive-tile-title" title="${esc(m.mount_name)}">${esc(m.mount_name)}</div>
           <div class="drive-tile-right-meta">
+            ${isFocused ? '<span class="drive-focus-chip">当前选中</span>' : ''}
             <span class="drive-kind-chip">${esc(km.short)}</span>
             <button type="button" class="drive-more-btn" data-more-id="${esc(m.id)}" title="更多 / 属性">${ICONS.more}</button>
           </div>
@@ -304,15 +330,17 @@ function renderDriveListHTML(list) {
       ${list.map(m => {
         const km = kindMeta(m.kind);
         const st = driveStatusInfo(m);
+        const isFocused = isFocusedDriveMount(m);
         const avail = m.disk_total > m.disk_used ? (m.disk_total - m.disk_used) : 0;
         const spaceText = m.disk_total > 0
           ? `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`
           : (m.kind === 'node' ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-') : '云端动态容量');
         return `
-          <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
+          <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''} ${isFocused ? 'op-drive-focused' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
             <div class="opfm-list-name">
               <span class="drive-tile-icon ${km.cls} ${st.online ? '' : 'dimmed'}" style="width:28px;height:28px;border-radius:7px">${km.svg}</span>
               <span>${esc(m.mount_name)}</span>
+              ${isFocused ? '<span class="drive-focus-chip">当前选中</span>' : ''}
             </div>
             <span class="muted">${esc(km.label)}</span>
             <span class="muted mono" style="font-size:12px">${esc(spaceText)}</span>
