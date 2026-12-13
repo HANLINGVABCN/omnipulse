@@ -65,6 +65,7 @@ type SettingsUpdate struct {
 	BotToken           string  `json:"bot_token,omitempty"`
 	AdminChatIDs       []int64 `json:"admin_chat_ids,omitempty"`
 	PublicURL          *string `json:"public_url,omitempty"`
+	TransportPriority  *string `json:"transport_priority,omitempty"`
 	DailyReportEnabled *bool   `json:"daily_report_enabled,omitempty"`
 	DailyReportHour    *int    `json:"daily_report_hour,omitempty"`
 }
@@ -131,6 +132,7 @@ type Server struct {
 func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logger) *Server {
 	disp := notifier.NewDispatcher(cfg, logger)
 	hub := NewHub(cfg, store, disp, logger)
+	cfg.TransportPriority = hub.TransportPriority()
 	localRunner := NewLocalRunner(hub, filepath.Join(filepath.Dir(cfg.DatabasePath), "local_runner"), logger)
 	hub.SetLocalRunner(localRunner)
 
@@ -499,6 +501,19 @@ func (s *Server) UpdateSettings(upd SettingsUpdate) error {
 	s.cfg.Telegram.AdminChatIDs = nextAdmins
 	if upd.PublicURL != nil {
 		s.cfg.PublicURL = strings.TrimSpace(*upd.PublicURL)
+	}
+	if upd.TransportPriority != nil {
+		mode, ok := config.ParseTransportPriority(*upd.TransportPriority)
+		if !ok {
+			return fmt.Errorf("无效的传输通道策略: %q（仅支持 wss_first 或 mesh_first）", *upd.TransportPriority)
+		}
+		s.cfg.TransportPriority = mode
+		if s.store != nil {
+			_ = s.store.SetKV("transport_priority", mode)
+		}
+		if s.hub != nil {
+			s.hub.SetTransportPriority(mode)
+		}
 	}
 	if upd.DailyReportEnabled != nil {
 		s.cfg.DailyReport.Enabled = config.BoolPtr(*upd.DailyReportEnabled)
@@ -1024,6 +1039,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			"bot_token_set":        s.cfg.Telegram.BotToken != "",
 			"admin_chat_ids":       s.cfg.Telegram.AdminChatIDs,
 			"public_url":           s.cfg.PublicURL,
+			"transport_priority":   s.hub.TransportPriority(),
 			"auto_public_base":     s.autoPublicBase,
 			"listen":               s.cfg.Listen,
 			"daily_report_enabled": s.cfg.DailyReport.IsEnabled(),

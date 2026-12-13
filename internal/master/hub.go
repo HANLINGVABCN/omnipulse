@@ -92,6 +92,13 @@ type Hub struct {
 	nodeTunnels map[string]map[string]*agentTunnelConn
 	sshBridges  map[string]*sshTunnelBridge
 
+	transportMu       sync.RWMutex
+	transportPriority string
+	meshDriveClient   *http.Client
+	meshDriveBackoff  map[string]time.Time
+	lastDriveRoute    map[string]string
+	lastSSHRoute      map[string]string
+
 	firstTakeoverMu   sync.Mutex
 	firstTakeoverBusy map[string]bool
 
@@ -156,14 +163,109 @@ func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier
 		tunnels:     make(map[string]*agentTunnelConn),
 		nodeTunnels:       make(map[string]map[string]*agentTunnelConn),
 		sshBridges:        make(map[string]*sshTunnelBridge),
-		firstTakeoverBusy:  make(map[string]bool),
+		transportPriority: config.NormalizeTransportPriority(cfg.TransportPriority),
+		meshDriveClient: &http.Client{
+			Timeout: 45 * time.Second,
+			Transport: &http.Transport{
+				DialContext:         (&net.Dialer{Timeout: 2 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+				MaxIdleConns:        64,
+				MaxIdleConnsPerHost: 16,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
+		meshDriveBackoff:  make(map[string]time.Time),
+		lastDriveRoute:    make(map[string]string),
+		lastSSHRoute:      make(map[string]string),
+		firstTakeoverBusy: make(map[string]bool),
 		blDiffWindow:       15 * time.Second,
 		blDiffUrgentWindow: 2 * time.Second,
 		correlator:         firewall.NewCorrelator(store, cfg.Firewall),
 	}
 	h.correlator.SetTenantID(cfg.TenantID)
 	h.LoadBanPolicy()
+	if store != nil {
+		if raw, ok, _ := store.GetKV("transport_priority"); ok && strings.TrimSpace(raw) != "" {
+			h.transportPriority = config.NormalizeTransportPriority(raw)
+		}
+	}
 	return h
+}
+
+func (h *Hub) TransportPriority() string {
+	if h == nil {
+		return config.TransportPriorityWSSFirst
+	}
+	h.transportMu.RLock()
+	mode := h.transportPriority
+	h.transportMu.RUnlock()
+	return config.NormalizeTransportPriority(mode)
+}
+
+func (h *Hub) PreferMeshTransport() bool {
+	return h.TransportPriority() == config.TransportPriorityMeshFirst
+}
+
+func (h *Hub) SetTransportPriority(mode string) string {
+	norm := config.NormalizeTransportPriority(mode)
+	if h == nil {
+		return norm
+	}
+	h.transportMu.Lock()
+	h.transportPriority = norm
+	clear(h.meshDriveBackoff)
+	h.transportMu.Unlock()
+	return norm
+}
+
+func (h *Hub) isMeshDriveBackedOff(nodeID string) bool {
+	h.transportMu.RLock()
+	until, ok := h.meshDriveBackoff[nodeID]
+	h.transportMu.RUnlock()
+	return ok && time.Now().Before(until)
+}
+
+func (h *Hub) markMeshDriveBackoff(nodeID string) {
+	h.transportMu.Lock()
+	h.meshDriveBackoff[nodeID] = time.Now().Add(15 * time.Second)
+	h.transportMu.Unlock()
+}
+
+func (h *Hub) clearMeshDriveBackoff(nodeID string) {
+	h.transportMu.Lock()
+	delete(h.meshDriveBackoff, nodeID)
+	h.transportMu.Unlock()
+}
+
+func (h *Hub) recordDriveRoute(nodeID, route string) {
+	h.transportMu.Lock()
+	h.lastDriveRoute[nodeID] = route
+	h.transportMu.Unlock()
+}
+
+func (h *Hub) LastDriveRoute(nodeID string) string {
+	if h == nil {
+		return ""
+	}
+	h.transportMu.RLock()
+	r := h.lastDriveRoute[nodeID]
+	h.transportMu.RUnlock()
+	return r
+}
+
+func (h *Hub) recordSSHRoute(nodeID, route string) {
+	h.transportMu.Lock()
+	h.lastSSHRoute[nodeID] = route
+	h.transportMu.Unlock()
+}
+
+func (h *Hub) LastSSHRoute(nodeID string) string {
+	if h == nil {
+		return ""
+	}
+	h.transportMu.RLock()
+	r := h.lastSSHRoute[nodeID]
+	h.transportMu.RUnlock()
+	return r
 }
 
 func (h *Hub) liveLocked(nodeID string) *nodeLiveActivity {

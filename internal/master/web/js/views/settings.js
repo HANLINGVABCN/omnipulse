@@ -31,11 +31,11 @@ function paintSettingsView(container, settings, authSt) {
     <div class="page-head" style="margin-bottom:10px">
       <div>
         <div class="page-title">系统设置</div>
-        <div class="page-desc">外观与版本更新、管理员账号与 2FA、公网访问入口与网站自身安全防护</div>
+        <div class="page-desc">外观与传输通道策略、版本更新、管理员账号与 2FA、公网访问入口与网站自身安全防护</div>
       </div>
     </div>
     <div class="sub-tabs" style="margin-bottom:12px" role="tablist">
-      <button class="tab-btn ${activeTab === 'theme' ? 'active' : ''}" data-set-tab="theme">🎨 外观与主题</button>
+      <button class="tab-btn ${activeTab === 'theme' ? 'active' : ''}" data-set-tab="theme">⚙️ 常规与外观</button>
       <button class="tab-btn ${activeTab === 'account' ? 'active' : ''}" data-set-tab="account">🔐 账号与 2FA</button>
       <button class="tab-btn ${activeTab === 'access' ? 'active' : ''}" data-set-tab="access">🌐 公网入口</button>
       <button class="tab-btn ${activeTab === 'security' ? 'active' : ''}" data-set-tab="security">🔒 网站安全防护</button>
@@ -59,6 +59,7 @@ function paintSettingsView(container, settings, authSt) {
 function renderThemeTab(host, rootContainer, settings, authSt) {
   const cur = getThemeState();
   const wm = getWorkModeState();
+  const tp = settings.transport_priority === 'mesh_first' ? 'mesh_first' : 'wss_first';
   host.innerHTML = `
     <div style="max-width:860px;display:grid;gap:12px">
       <div class="rule-list">
@@ -102,6 +103,28 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
         ` : ''}
       </div>
 
+      <div class="rule-list" id="transportPriorityBox">
+        <div class="compact-toolbar">
+          <span class="title">节点传输通道策略（SSH 终端与多机网盘）</span>
+          <span class="badge ${tp === 'mesh_first' ? 'accent' : 'ok'}">${tp === 'mesh_first' ? '🚀 EasyTier 组网优先' : '🟢 WSS 隧道优先'}</span>
+        </div>
+        <div class="rule-row">
+          <div class="rule-meta">
+            <div class="rule-name">大流量与终端优先路由</div>
+            <div class="rule-desc">
+              ${tp === 'mesh_first'
+                ? '已加入 EasyTier 组网的机器，网页 SSH 终端与多机网盘（含跨机传文件）优先走组网独立 TCP 直连，不挤占 WSS 控制通道；未开组网或组网不可达时自动无感回退 WSS（需中枢也加入同一组网）。'
+                : '默认全部走 Agent 主动出站的加密 WSS 专线（零公网端口、最稳最省心）；仅在 WSS 断线时自动回退 EasyTier 组网。'}
+              <div class="muted" style="font-size:11.5px;margin-top:4px">注：5 秒探针心跳与防火墙联防控制始终走 WSS 长连接，不受此开关影响。</div>
+            </div>
+          </div>
+          <div class="rule-ctrl">
+            <button class="btn sm ${tp === 'wss_first' ? 'primary' : ''}" data-set-transport="wss_first">🟢 WSS 隧道优先（默认）</button>
+            <button class="btn sm ${tp === 'mesh_first' ? 'primary' : ''}" data-set-transport="mesh_first">🚀 EasyTier 组网优先</button>
+          </div>
+        </div>
+      </div>
+
       <div class="rule-list" id="themeOtaBox">
         <div class="compact-toolbar">
           <span class="title">系统版本与集群更新 (OTA)</span>
@@ -120,6 +143,27 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
   });
   host.querySelectorAll('[data-set-mode]').forEach(b => {
     b.onclick = () => { applyTheme(getThemeState().theme, b.dataset.setMode, true); paintSettingsView(rootContainer, settings, authSt); };
+  });
+  host.querySelectorAll('[data-set-transport]').forEach(b => {
+    b.onclick = async () => {
+      const target = b.dataset.setTransport;
+      if (target === tp) return;
+      host.querySelectorAll('[data-set-transport]').forEach(btn => { btn.disabled = true; });
+      try {
+        await api('/api/settings', { method: 'PUT', json: { transport_priority: target } });
+        settings.transport_priority = target;
+        toast(
+          target === 'mesh_first'
+            ? '已切换为「EasyTier 组网优先」：已组网机器的 SSH 与多机网盘将优先走组网直连，不可达时自动回退 WSS'
+            : '已切换为「WSS 隧道优先」：SSH 与多机网盘默认走 Agent 加密 WSS 专线',
+          'ok'
+        );
+        paintSettingsView(rootContainer, settings, authSt);
+      } catch (err) {
+        toast(err.message || '切换失败', 'err');
+        host.querySelectorAll('[data-set-transport]').forEach(btn => { btn.disabled = false; });
+      }
+    };
   });
   host.querySelectorAll('[data-set-workmode]').forEach(b => {
     b.onclick = async () => {

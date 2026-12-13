@@ -13,10 +13,11 @@ import (
 
 // MasterConfig defines declarative configuration for the OmniPulse Master Control Plane.
 type MasterConfig struct {
-	ConfigPath      string               `yaml:"-" json:"-"`
-	Listen          string               `yaml:"listen"`
-	PublicURL       string               `yaml:"public_url,omitempty"`
-	AgentCertSHA256 string               `yaml:"agent_cert_sha256,omitempty"`
+	ConfigPath        string               `yaml:"-" json:"-"`
+	Listen            string               `yaml:"listen"`
+	PublicURL         string               `yaml:"public_url,omitempty"`
+	TransportPriority string               `yaml:"transport_priority,omitempty" json:"transport_priority,omitempty"`
+	AgentCertSHA256   string               `yaml:"agent_cert_sha256,omitempty"`
 	ReleasesDir     string               `yaml:"releases_dir"`
 	TenantID        string               `yaml:"tenant_id"`
 	DatabasePath    string               `yaml:"database_path"`
@@ -32,6 +33,29 @@ type MasterConfig struct {
 	Firewall        FirewallConfig       `yaml:"firewall,omitempty"`
 	SSH             SSHConfig            `yaml:"ssh,omitempty"`
 	ShellPilotSync  ShellPilotSyncConfig `yaml:"shellpilot_sync,omitempty"`
+}
+
+const (
+	TransportPriorityWSSFirst  = "wss_first"
+	TransportPriorityMeshFirst = "mesh_first"
+)
+
+func ParseTransportPriority(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", TransportPriorityWSSFirst, "wss":
+		return TransportPriorityWSSFirst, true
+	case TransportPriorityMeshFirst, "mesh", "easytier":
+		return TransportPriorityMeshFirst, true
+	default:
+		return "", false
+	}
+}
+
+func NormalizeTransportPriority(v string) string {
+	if mode, ok := ParseTransportPriority(v); ok {
+		return mode
+	}
+	return TransportPriorityWSSFirst
 }
 
 type MeshConfig struct {
@@ -422,6 +446,7 @@ func (c *MasterConfig) ApplyDefaults() {
 	if c.SSH.KeyPath == "" {
 		c.SSH.KeyPath = filepath.Join(filepath.Dir(c.DatabasePath), "id_ed25519")
 	}
+	c.TransportPriority = NormalizeTransportPriority(c.TransportPriority)
 }
 
 func (c *MasterConfig) Validate() error {

@@ -562,24 +562,15 @@ func (h *Hub) WarmupSSHTunnelBridges() {
 	}
 }
 
-// DialNodeSSHWithFallback opens an SSH TCP connection to nodeID using automatic 3-tier fallback:
-//   1. Unified Agent WSS Tunnel -> 127.0.0.1:<sshPort> (default; works across NAT/containers/closed ports)
-//   2. EasyTier Mesh private IP -> <meshIP>:<sshPort>  (automatic fallback if Agent WSS drops while mesh stays up)
-//   3. Direct Public IPv4/IPv6  -> <pubIP>:<sshPort>   (last resort if both Agent and mesh are unavailable)
+// DialNodeSSHWithFallback opens an SSH TCP connection to nodeID using automatic 3-tier fallback.
+//   - Default (wss_first):  Agent WSS Tunnel -> EasyTier Mesh IP -> Public IPv4/IPv6
+//   - Optional (mesh_first): EasyTier Mesh IP (running) -> Agent WSS Tunnel -> Public IPv4/IPv6
 func (h *Hub) DialNodeSSHWithFallback(ctx context.Context, nodeID string, sshPort int) (net.Conn, string, error) {
 	if sshPort <= 0 || sshPort > 65535 {
 		sshPort = 22
 	}
 	var errs []string
-
-	// Tier 1: Unified Agent WSS Tunnel
-	if h.NodeSupportsTunnel(nodeID) {
-		conn, err := h.DialNodeLoopback(ctx, nodeID, sshPort)
-		if err == nil {
-			return conn, "agent-tunnel", nil
-		}
-		errs = append(errs, "agent-tunnel: "+err.Error())
-	}
+	preferMesh := h.PreferMeshTransport()
 
 	dialDirect := func(host string, timeout time.Duration) (net.Conn, error) {
 		d := &net.Dialer{Timeout: timeout}
@@ -588,16 +579,64 @@ func (h *Hub) DialNodeSSHWithFallback(ctx context.Context, nodeID string, sshPor
 		return d.DialContext(dCtx, "tcp", net.JoinHostPort(host, strconv.Itoa(sshPort)))
 	}
 
-	// Tier 2: EasyTier Mesh private IP fallback
+	tryAgentTunnel := func() (net.Conn, string, bool) {
+		if !h.NodeSupportsTunnel(nodeID) {
+			return nil, "", false
+		}
+		conn, err := h.DialNodeLoopback(ctx, nodeID, sshPort)
+		if err == nil {
+			h.recordSSHRoute(nodeID, "agent-tunnel")
+			return conn, "agent-tunnel", true
+		}
+		errs = append(errs, "agent-tunnel: "+err.Error())
+		return nil, "", false
+	}
+
 	meshTried := ""
-	if mn, err := h.store.GetMeshNode(nodeID); err == nil && mn != nil && mn.Enabled {
-		if ip := strings.TrimSpace(mn.MeshIP); ip != "" {
-			meshTried = ip
-			conn, dErr := dialDirect(ip, 3*time.Second)
-			if dErr == nil {
-				return conn, "mesh:" + ip, nil
-			}
-			errs = append(errs, "mesh("+ip+"): "+dErr.Error())
+	tryMesh := func(requireRunning bool, timeout time.Duration) (net.Conn, string, bool) {
+		mn, err := h.store.GetMeshNode(nodeID)
+		if err != nil || mn == nil || !mn.Enabled {
+			return nil, "", false
+		}
+		if requireRunning && mn.Status != "running" {
+			return nil, "", false
+		}
+		ip := strings.TrimSpace(mn.MeshIP)
+		if ip == "" || ip == meshTried {
+			return nil, "", false
+		}
+		meshTried = ip
+		conn, dErr := dialDirect(ip, timeout)
+		if dErr == nil {
+			route := "mesh:" + ip
+			h.recordSSHRoute(nodeID, route)
+			return conn, route, true
+		}
+		errs = append(errs, "mesh("+ip+"): "+dErr.Error())
+		return nil, "", false
+	}
+
+	if preferMesh {
+		// Tier 1 (mesh_first): EasyTier Mesh private IP when running
+		if conn, route, ok := tryMesh(true, 2*time.Second); ok {
+			return conn, route, nil
+		}
+		// Tier 2 (mesh_first): Unified Agent WSS Tunnel fallback
+		if conn, route, ok := tryAgentTunnel(); ok {
+			return conn, route, nil
+		}
+		// Offline mesh fallback if status was stale/not marked running
+		if conn, route, ok := tryMesh(false, 3*time.Second); ok {
+			return conn, route, nil
+		}
+	} else {
+		// Tier 1 (wss_first): Unified Agent WSS Tunnel
+		if conn, route, ok := tryAgentTunnel(); ok {
+			return conn, route, nil
+		}
+		// Tier 2 (wss_first): EasyTier Mesh private IP fallback
+		if conn, route, ok := tryMesh(false, 3*time.Second); ok {
+			return conn, route, nil
 		}
 	}
 
@@ -609,7 +648,9 @@ func (h *Hub) DialNodeSSHWithFallback(ctx context.Context, nodeID string, sshPor
 			}
 			conn, dErr := dialDirect(pub, 3*time.Second)
 			if dErr == nil {
-				return conn, "public:" + pub, nil
+				route := "public:" + pub
+				h.recordSSHRoute(nodeID, route)
+				return conn, route, nil
 			}
 			errs = append(errs, "public("+pub+"): "+dErr.Error())
 		}

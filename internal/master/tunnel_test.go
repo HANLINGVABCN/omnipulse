@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -339,5 +340,328 @@ func TestDriveRPCMeshFallbackWhenAgentOffline(t *testing.T) {
 	decoded, err := base64.StdEncoding.DecodeString(rpcResp.BodyBase64)
 	if err != nil || !strings.Contains(string(decoded), "hello.txt") {
 		t.Fatalf("expected hello.txt in mesh fallback drive listing, got (%v): %s", err, string(decoded))
+	}
+}
+
+func TestTransportPriorityMeshFirstSSHAndFallback(t *testing.T) {
+	// Echo listener bound strictly to 127.0.0.1 so dialing 127.0.0.2 fails immediately with ECONNREFUSED
+	// while Agent WSS loopback dial (127.0.0.1) succeeds!
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen echo: %v", err)
+	}
+	defer func() { _ = echoLn.Close() }()
+	echoPort := echoLn.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			c, aErr := echoLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	srv, ts, tok := newTestMaster(t)
+	defer func() { _ = srv.hub.CloseAll() }()
+
+	// 1. Default transport_priority is wss_first, and invalid values are rejected with 400.
+	code, raw := apiDo(t, ts, tok, http.MethodGet, "/api/settings", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/settings failed (%d): %s", code, raw)
+	}
+	var stMap map[string]any
+	_ = json.Unmarshal(raw, &stMap)
+	if stMap["transport_priority"] != config.TransportPriorityWSSFirst {
+		t.Fatalf("expected default transport_priority=wss_first, got %v", stMap["transport_priority"])
+	}
+	code, _ = apiDo(t, ts, tok, http.MethodPut, "/api/settings", map[string]any{"transport_priority": "invalid_mode"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid transport_priority, got %d", code)
+	}
+
+	// 2. Provision node (pre-fill ssh_port/ssh_user so heartbeat won't trigger an async sshAdopted ConfigSync mid-test)
+	nodeID := "node-tp-ssh"
+	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/nodes/provision", map[string]any{
+		"node_id":  nodeID,
+		"alias":    "TP-SSH",
+		"ssh_port": 22,
+		"ssh_user": "root",
+		"capabilities": map[string]bool{
+			"mesh":       false, // keep Agent from spawning real easytier binary in test
+			"shellpilot": true,
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("provision failed (%d): %s", code, raw)
+	}
+	nodeSecret, exists, err := srv.store.GetNodeAuth("default", nodeID)
+	if err != nil || !exists {
+		t.Fatalf("GetNodeAuth failed: exists=%v err=%v", exists, err)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/agent"
+	agCfg := &config.AgentConfig{
+		NodeID:    nodeID,
+		NodeAlias: "TP-SSH",
+		Master: config.AgentMasterConfig{
+			URL:                  wsURL,
+			Secret:               nodeSecret,
+			HeartbeatIntervalSec: 60,
+			ReconnectMinSec:      1,
+			ReconnectMaxSec:      2,
+		},
+		Storage: config.AgentStorageConfig{DataDir: t.TempDir()},
+	}
+	agCfg.ApplyDefaults()
+	ag, err := agent.New(agCfg, agent.Options{
+		Version:            "1.0.0-test",
+		Logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+		InsecureSkipVerify: true,
+		FirewallDriver:     &firewall.MockDriver{},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	agCtx, agCancel := context.WithCancel(context.Background())
+	agDone := make(chan error, 1)
+	go func() { agDone <- ag.Run(agCtx) }()
+	defer func() {
+		agCancel()
+		<-agDone
+	}()
+
+	// Wait until Agent connects, advertises TunnelSupported=true, and settles initial ConfigSync heartbeat
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.hub.NodeSupportsTunnel(nodeID) {
+			if n, nErr := srv.store.GetNodeByID("default", nodeID); nErr == nil && n.ConfigRevision > 0 {
+				if rt := srv.hub.NodeRuntime(nodeID); rt.Mesh != nil {
+					break
+				}
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !srv.hub.NodeSupportsTunnel(nodeID) {
+		t.Fatalf("agent %s did not connect in time", nodeID)
+	}
+	// Let the initial ConfigSync ack heartbeat flush before we inject simulated Mesh runtime state
+	time.Sleep(150 * time.Millisecond)
+
+	setMesh := func(ip, status string) {
+		_ = srv.store.UpsertMeshNode(storage.MeshNodeRecord{
+			NodeID:  nodeID,
+			Enabled: true,
+			MeshIP:  ip,
+			Status:  status,
+		})
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 3. Under wss_first (default), SSH MUST choose agent-tunnel even when Mesh is running.
+	setMesh("127.0.0.1", "running")
+	conn1, route1, err := srv.hub.DialNodeSSHWithFallback(ctx, nodeID, echoPort)
+	if err != nil {
+		t.Fatalf("wss_first dial failed: %v", err)
+	}
+	_ = conn1.Close()
+	if route1 != "agent-tunnel" || srv.hub.LastSSHRoute(nodeID) != "agent-tunnel" {
+		t.Fatalf("expected agent-tunnel under wss_first, got route=%q last=%q", route1, srv.hub.LastSSHRoute(nodeID))
+	}
+
+	// 4. Switch to mesh_first via Settings API -> SSH MUST choose EasyTier Mesh first!
+	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/settings", map[string]any{"transport_priority": "mesh_first"})
+	if code != http.StatusOK {
+		t.Fatalf("PUT /api/settings mesh_first failed (%d): %s", code, raw)
+	}
+	setMesh("127.0.0.1", "running")
+	conn2, route2, err := srv.hub.DialNodeSSHWithFallback(ctx, nodeID, echoPort)
+	if err != nil {
+		t.Fatalf("mesh_first dial failed: %v", err)
+	}
+	_ = conn2.Close()
+	if route2 != "mesh:127.0.0.1" || srv.hub.LastSSHRoute(nodeID) != "mesh:127.0.0.1" {
+		t.Fatalf("expected mesh:127.0.0.1 under mesh_first, got route=%q last=%q", route2, srv.hub.LastSSHRoute(nodeID))
+	}
+
+	// 5. When Mesh status is "stopped", mesh_first MUST skip Mesh and immediately use WSS agent-tunnel!
+	setMesh("127.0.0.1", "stopped")
+	connStopped, routeStopped, err := srv.hub.DialNodeSSHWithFallback(ctx, nodeID, echoPort)
+	if err != nil {
+		t.Fatalf("mesh_first stopped-mesh dial failed: %v", err)
+	}
+	_ = connStopped.Close()
+	if routeStopped != "agent-tunnel" || srv.hub.LastSSHRoute(nodeID) != "agent-tunnel" {
+		t.Fatalf("expected agent-tunnel when mesh is stopped, got route=%q last=%q", routeStopped, srv.hub.LastSSHRoute(nodeID))
+	}
+
+	// 6. Make Mesh unreachable (running on 127.0.0.2 which has no listener on echoPort) -> MUST fall back seamlessly to WSS agent-tunnel!
+	setMesh("127.0.0.2", "running")
+	conn3, route3, err := srv.hub.DialNodeSSHWithFallback(ctx, nodeID, echoPort)
+	if err != nil {
+		t.Fatalf("mesh_first fallback to wss failed: %v", err)
+	}
+	_ = conn3.Close()
+	if route3 != "agent-tunnel" || srv.hub.LastSSHRoute(nodeID) != "agent-tunnel" {
+		t.Fatalf("expected automatic fallback to agent-tunnel, got route=%q last=%q", route3, srv.hub.LastSSHRoute(nodeID))
+	}
+}
+
+func TestTransportPriorityMeshFirstDriveAndBackoffFallback(t *testing.T) {
+	srv, ts, tok := newTestMaster(t)
+	defer func() { _ = srv.hub.CloseAll() }()
+
+	wssDriveRoot := t.TempDir()
+	meshDriveRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wssDriveRoot, "from-wss.txt"), []byte("wss"), 0644); err != nil {
+		t.Fatalf("write wss marker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(meshDriveRoot, "from-mesh.txt"), []byte("mesh"), 0644); err != nil {
+		t.Fatalf("write mesh marker: %v", err)
+	}
+
+	nodeID := "node-tp-drive"
+	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/nodes/provision", map[string]any{
+		"node_id":        nodeID,
+		"alias":          "TP-Drive",
+		"ssh_port":       22,
+		"ssh_user":       "root",
+		"drive_root_dir": wssDriveRoot,
+		"capabilities": map[string]bool{
+			"mesh":  false,
+			"drive": true,
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("provision failed (%d): %s", code, raw)
+	}
+	nodeSecret, exists, err := srv.store.GetNodeAuth("default", nodeID)
+	if err != nil || !exists {
+		t.Fatalf("GetNodeAuth failed: exists=%v err=%v", exists, err)
+	}
+
+	// Connect real Agent serving wssDriveRoot over WSS
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/agent"
+	agCfg := &config.AgentConfig{
+		NodeID:    nodeID,
+		NodeAlias: "TP-Drive",
+		Master: config.AgentMasterConfig{
+			URL:                  wsURL,
+			Secret:               nodeSecret,
+			HeartbeatIntervalSec: 60,
+			ReconnectMinSec:      1,
+			ReconnectMaxSec:      2,
+		},
+		Storage: config.AgentStorageConfig{DataDir: t.TempDir()},
+	}
+	agCfg.ApplyDefaults()
+	ag, err := agent.New(agCfg, agent.Options{
+		Version:            "1.0.0-test",
+		Logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+		InsecureSkipVerify: true,
+		FirewallDriver:     &firewall.MockDriver{},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	agCtx, agCancel := context.WithCancel(context.Background())
+	agDone := make(chan error, 1)
+	go func() { agDone <- ag.Run(agCtx) }()
+	defer func() {
+		agCancel()
+		<-agDone
+	}()
+
+	// Wait for Agent WSS + drive config sync
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.hub.NodeSupportsTunnel(nodeID) {
+			ctxCheck, cCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			r, rErr := srv.hub.SendRPC(ctxCheck, nodeID, protocol.RPCRequestPayload{
+				Service: "drive", Method: "list", Params: map[string]string{"path": "/"},
+			})
+			cCancel()
+			if rErr == nil && r.OK {
+				break
+			}
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+
+	// Start a separate real drive.Service listening on 127.0.0.1:<davPort> serving meshDriveRoot
+	probeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("free port: %v", err)
+	}
+	davPort := probeLn.Addr().(*net.TCPAddr).Port
+	_ = probeLn.Close()
+
+	meshDS := drive.NewService(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	meshDS.SetMeshRPCSecret(nodeSecret)
+	defer meshDS.Stop()
+	if err := meshDS.Apply(context.Background(), &protocol.DriveAgentConfig{
+		Enabled:       true,
+		RootDir:       meshDriveRoot,
+		WebDAVEnabled: true,
+		WebDAVBindIP:  "127.0.0.1",
+		WebDAVPort:    davPort,
+	}); err != nil {
+		t.Fatalf("mesh drive Apply: %v", err)
+	}
+	meshDS.ReconcileWebDAV(true, "127.0.0.1")
+
+	_ = srv.store.UpsertMeshNode(storage.MeshNodeRecord{NodeID: nodeID, Enabled: true, MeshIP: "127.0.0.1", Status: "running"})
+	_ = srv.store.SetKV("drive_mesh_port:"+nodeID, strconv.Itoa(davPort))
+
+	listDrive := func() string {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		resp, err := srv.hub.SendRPC(ctx, nodeID, protocol.RPCRequestPayload{
+			Service: "drive", Method: "list", Params: map[string]string{"path": "/"},
+		})
+		if err != nil || !resp.OK {
+			t.Fatalf("SendRPC drive list failed: err=%v resp=%+v", err, resp)
+		}
+		rawBody, err := base64.StdEncoding.DecodeString(resp.BodyBase64)
+		if err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		return string(rawBody)
+	}
+
+	// 1. Default wss_first -> MUST serve from WSS (from-wss.txt)
+	if body := listDrive(); !strings.Contains(body, "from-wss.txt") || srv.hub.LastDriveRoute(nodeID) != "wss" {
+		t.Fatalf("expected wss_first to serve from-wss.txt via wss, got route=%q body=%s", srv.hub.LastDriveRoute(nodeID), body)
+	}
+
+	// 2. Switch to mesh_first -> MUST serve from EasyTier Mesh (from-mesh.txt)
+	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/settings", map[string]any{"transport_priority": "mesh_first"})
+	if code != http.StatusOK {
+		t.Fatalf("PUT /api/settings mesh_first failed (%d): %s", code, raw)
+	}
+	_ = srv.store.UpsertMeshNode(storage.MeshNodeRecord{NodeID: nodeID, Enabled: true, MeshIP: "127.0.0.1", Status: "running"})
+	if body := listDrive(); !strings.Contains(body, "from-mesh.txt") || srv.hub.LastDriveRoute(nodeID) != "mesh" {
+		t.Fatalf("expected mesh_first to serve from-mesh.txt via mesh, got route=%q body=%s", srv.hub.LastDriveRoute(nodeID), body)
+	}
+
+	// 3. Stop Mesh listener while WSS stays up -> MUST seamlessly fall back to WSS and set backoff!
+	meshDS.Stop()
+	if body := listDrive(); !strings.Contains(body, "from-wss.txt") || srv.hub.LastDriveRoute(nodeID) != "wss" {
+		t.Fatalf("expected seamless fallback to wss, got route=%q body=%s", srv.hub.LastDriveRoute(nodeID), body)
+	}
+	if !srv.hub.isMeshDriveBackedOff(nodeID) {
+		t.Fatalf("expected mesh drive backoff to be active after unreachable mesh attempt")
+	}
+
+	// 4. Verify persistence across Hub reload from SQLite KV
+	reloadedHub := NewHub(srv.cfg, srv.store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if reloadedHub.TransportPriority() != config.TransportPriorityMeshFirst {
+		t.Fatalf("expected reloaded Hub to preserve mesh_first from KV, got %q", reloadedHub.TransportPriority())
 	}
 }

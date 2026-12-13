@@ -113,6 +113,11 @@ func (h *Hub) lockShellPilotSync(nodeID string) func() {
 }
 
 // SendRPC sends a synchronous RPC request to a connected Edge Agent over WSS and waits for its response.
+// For Drive RPC calls:
+//   - When TransportPriority == "mesh_first", prefers the node's running EasyTier private mesh listener
+//     (with automatic short-circuit backoff and instant seamless fallback to WSS if unreachable).
+//   - When TransportPriority == "wss_first" (default), sends over WSS and falls back to EasyTier Mesh
+//     if the Agent WSS connection is offline or write fails.
 func (h *Hub) SendRPC(ctx context.Context, nodeID string, req protocol.RPCRequestPayload) (protocol.RPCResponsePayload, error) {
 	if req.RequestID == "" {
 		id, _ := security.GenerateSecretHex(8)
@@ -121,9 +126,28 @@ func (h *Hub) SendRPC(ctx context.Context, nodeID string, req protocol.RPCReques
 	h.mu.RLock()
 	ac, ok := h.conns[nodeID]
 	h.mu.RUnlock()
+
+	// Optional mesh_first fast path for Drive RPC (avoids congesting the single WSS control channel during file transfers).
+	if req.Service == "drive" && h.PreferMeshTransport() && (!ok || !h.isMeshDriveBackedOff(nodeID)) {
+		resp, attempted, mErr := h.sendDriveRPCViaMeshWithOpts(ctx, nodeID, req, ok)
+		if mErr == nil {
+			h.clearMeshDriveBackoff(nodeID)
+			h.recordDriveRoute(nodeID, "mesh")
+			return resp, nil
+		}
+		if attempted && ok {
+			h.markMeshDriveBackoff(nodeID)
+			if h.logger != nil {
+				h.logger.Debug("mesh_first drive rpc failed; falling back to wss", "node_id", nodeID, "method", req.Method, "error", mErr)
+			}
+		}
+	}
+
 	if !ok {
 		if req.Service == "drive" {
-			if resp, mErr := h.sendDriveRPCViaMesh(ctx, nodeID, req); mErr == nil {
+			if resp, _, mErr := h.sendDriveRPCViaMeshWithOpts(ctx, nodeID, req, false); mErr == nil {
+				h.clearMeshDriveBackoff(nodeID)
+				h.recordDriveRoute(nodeID, "mesh")
 				return resp, nil
 			}
 		}
@@ -147,7 +171,9 @@ func (h *Hub) SendRPC(ctx context.Context, nodeID string, req protocol.RPCReques
 	}
 	if err := ac.writeJSON(raw); err != nil {
 		if req.Service == "drive" {
-			if resp, mErr := h.sendDriveRPCViaMesh(ctx, nodeID, req); mErr == nil {
+			if resp, _, mErr := h.sendDriveRPCViaMeshWithOpts(ctx, nodeID, req, false); mErr == nil {
+				h.clearMeshDriveBackoff(nodeID)
+				h.recordDriveRoute(nodeID, "mesh")
 				return resp, nil
 			}
 		}
@@ -156,6 +182,9 @@ func (h *Hub) SendRPC(ctx context.Context, nodeID string, req protocol.RPCReques
 
 	select {
 	case resp := <-ch:
+		if req.Service == "drive" {
+			h.recordDriveRoute(nodeID, "wss")
+		}
 		return resp, nil
 	case <-ctx.Done():
 		return protocol.RPCResponsePayload{}, ctx.Err()
@@ -296,6 +325,7 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 	}
 
 	if meshTransitioned {
+		h.clearMeshDriveBackoff(hb.NodeID)
 		go func(id string) { _ = h.PushDriveNode(id) }(hb.NodeID)
 	}
 
@@ -1389,61 +1419,72 @@ func (h *Hub) CanReachDriveViaMesh(nodeID string) bool {
 	return true
 }
 
-// sendDriveRPCViaMesh transparently falls back Drive RPC calls (Web Drive UI, Per-Drive WebDAV,
-// file download/management) over the encrypted EasyTier private mesh listener (<meshIP>:<port>)
-// authenticated by the node's own secret when the Agent WSS connection is offline.
+// sendDriveRPCViaMesh routes Drive RPC calls (Web Drive UI, Per-Drive WebDAV,
+// file download/management, cross-node transfers) over the encrypted EasyTier private mesh listener (<meshIP>:<port>)
+// authenticated by the node's own secret.
 func (h *Hub) sendDriveRPCViaMesh(ctx context.Context, nodeID string, req protocol.RPCRequestPayload) (protocol.RPCResponsePayload, error) {
+	resp, _, err := h.sendDriveRPCViaMeshWithOpts(ctx, nodeID, req, false)
+	return resp, err
+}
+
+func (h *Hub) sendDriveRPCViaMeshWithOpts(ctx context.Context, nodeID string, req protocol.RPCRequestPayload, requireRunning bool) (protocol.RPCResponsePayload, bool, error) {
 	mn, err := h.store.GetMeshNode(nodeID)
 	if err != nil || mn == nil || !mn.Enabled || strings.TrimSpace(mn.MeshIP) == "" {
-		return protocol.RPCResponsePayload{}, errors.New("mesh not enabled for drive fallback")
+		return protocol.RPCResponsePayload{}, false, errors.New("mesh not enabled for drive")
+	}
+	if requireRunning && mn.Status != "running" {
+		return protocol.RPCResponsePayload{}, false, errors.New("mesh not running on node")
 	}
 	di, err := h.store.GetDriveInstance(nodeID)
 	if err != nil || di == nil || !di.Enabled {
-		return protocol.RPCResponsePayload{}, errors.New("drive not enabled on node")
+		return protocol.RPCResponsePayload{}, false, errors.New("drive not enabled on node")
 	}
 	nodeSecret, exists, err := h.store.GetNodeAuth(h.cfg.TenantID, nodeID)
 	if err != nil || !exists || strings.TrimSpace(nodeSecret) == "" {
-		return protocol.RPCResponsePayload{}, errors.New("node secret unavailable for mesh drive fallback")
+		return protocol.RPCResponsePayload{}, false, errors.New("node secret unavailable for mesh drive")
 	}
 	port := h.driveMeshPort(nodeID)
 	bodyBytes, err := json.Marshal(req)
 	if err != nil {
-		return protocol.RPCResponsePayload{}, err
+		return protocol.RPCResponsePayload{}, false, err
 	}
 	targetURL := "http://" + net.JoinHostPort(strings.TrimSpace(mn.MeshIP), strconv.Itoa(port)) + drive.MeshRPCPath
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		return protocol.RPCResponsePayload{}, err
+		return protocol.RPCResponsePayload{}, false, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set(drive.MeshRPCHeader, drive.MeshRPCToken(nodeSecret))
 
-	client := &http.Client{
-		Timeout: 45 * time.Second,
-		Transport: &http.Transport{
-			DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
-		},
+	client := h.meshDriveClient
+	if client == nil {
+		client = &http.Client{
+			Timeout: 45 * time.Second,
+			Transport: &http.Transport{
+				DialContext: (&net.Dialer{Timeout: 2 * time.Second}).DialContext,
+			},
+		}
 	}
 	httpResp, err := client.Do(httpReq)
 	if err != nil {
-		return protocol.RPCResponsePayload{}, err
+		return protocol.RPCResponsePayload{}, true, err
 	}
 	defer func() { _ = httpResp.Body.Close() }()
 	if httpResp.StatusCode != http.StatusOK {
-		return protocol.RPCResponsePayload{}, fmt.Errorf("mesh drive fallback status %d", httpResp.StatusCode)
+		return protocol.RPCResponsePayload{}, true, fmt.Errorf("mesh drive status %d", httpResp.StatusCode)
 	}
 	rawResp, err := io.ReadAll(io.LimitReader(httpResp.Body, 64<<20))
 	if err != nil {
-		return protocol.RPCResponsePayload{}, err
+		return protocol.RPCResponsePayload{}, true, err
 	}
 	var rpcResp protocol.RPCResponsePayload
 	if err := json.Unmarshal(rawResp, &rpcResp); err != nil {
-		return protocol.RPCResponsePayload{}, err
+		return protocol.RPCResponsePayload{}, true, err
 	}
 	if h.logger != nil {
-		h.logger.Debug("drive rpc served via easytier mesh fallback", "node_id", nodeID, "method", req.Method)
+		h.logger.Debug("drive rpc served via easytier mesh", "node_id", nodeID, "method", req.Method)
 	}
-	return rpcResp, nil
+	return rpcResp, true, nil
 }
 
 func (h *Hub) driveMeshPort(nodeID string) int {

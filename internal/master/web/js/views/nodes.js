@@ -380,10 +380,12 @@ async function renderNodeListPage(container, ctx) {
           const stText = n.status === 'online' ? '在线' : (n.status === 'pending' ? '待安装' : '离线');
 
           const sshViaTunnel = !!ssh.via_tunnel || ssh.synced_addr === 'agent-tunnel';
+          const sshMeshActive = sshViaTunnel && !!ssh.via_mesh;
+          const sshTunnelLabel = sshMeshActive ? 'EasyTier 组网直连' : 'Agent 加密专线';
           const sshAddr = sshViaTunnel ? '' : (ssh.synced_addr || (mn.enabled && mn.status === 'running' && mn.mesh_ip ? mn.mesh_ip : (n.public_ipv4 || n.public_ipv6 || '')));
           const sshUser = ssh.ssh_user || n.ssh_user || '';
           const sshPort = ssh.ssh_port || n.ssh_port || 0;
-          const linkKind = sshViaTunnel ? 'Agent 专线' : (ssh.via_mesh ? '私网' : '公网');
+          const linkKind = sshViaTunnel ? sshTunnelLabel : (ssh.via_mesh ? '私网' : '公网');
           let sshStrip = '';
           if (ssh.state === 'disabled' || (!n.capabilities?.shellpilot)) {
             sshStrip = `<span class="muted">SSH 自动托管未开启</span>`;
@@ -391,11 +393,11 @@ async function renderNodeListPage(container, ctx) {
             sshStrip = `<span>⏳ SSH 等待上线自动探测端口与用户</span>`;
           } else if (ssh.state === 'online') {
             sshStrip = sshViaTunnel
-              ? `<span>🟢 SSH <strong>Agent 加密专线</strong> <span class="mono muted">(${esc(sshUser || 'root')} :${sshPort})</span> · 免密</span>`
+              ? `<span>🟢 SSH <strong>${sshTunnelLabel}</strong> <span class="mono muted">(${esc(sshUser || 'root')} :${sshPort})</span> · 免密</span>`
               : `<span>🟢 SSH <strong class="mono">${esc(sshUser)}@${esc(sshAddr)}:${sshPort}</strong> · ${linkKind} · 公钥免密</span>`;
           } else if (ssh.state === 'connecting' || ssh.state === 'pending') {
             sshStrip = sshViaTunnel
-              ? `<span>🟡 SSH <strong>Agent 加密专线</strong> · 正在探测...</span>`
+              ? `<span>🟡 SSH <strong>${sshTunnelLabel}</strong> · 正在探测...</span>`
               : `<span>🟡 SSH ${sshAddr ? `<span class="mono">${esc(sshUser || 'auto')}@${esc(sshAddr)}:${sshPort || '?'}</span> · ` : ''}正在探测...</span>`;
           } else {
             sshStrip = `<span style="color:var(--ui-danger)">🔴 SSH 离线 · ${esc(ssh.error_zh || ssh.error || '连接失败')}</span><button class="btn sm" data-act="resync-ssh" data-id="${esc(n.id)}" style="margin-left:auto">重同步</button>`;
@@ -639,7 +641,7 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
           <div class="card-head"><div class="card-title">各模块实时挂载状态</div></div>
           <div style="display:grid;gap:8px;font-size:12.5px">
             <div><span class="muted">统一连接通道：</span><span class="badge ${n.status === 'online' ? 'ok' : 'warn'}">${n.status === 'online' ? '⚡ Agent 加密专线（在线）' : '离线'}</span> <span class="muted" style="font-size:11.5px">监控 · 防火墙 · 网盘 · WebDAV · SSH 均默认走专线（断联时自动切组网/公网兜底）</span></div>
-            <div><span class="muted">SSH 终端托管：</span>${(ssh.via_tunnel || ssh.synced_addr === 'agent-tunnel') ? `<strong>Agent 加密专线</strong> <span class="mono muted">(${esc(ssh.ssh_user || n.ssh_user || 'root')} · :${ssh.ssh_port || n.ssh_port || '?'})</span>` : `<strong class="mono">${esc(ssh.ssh_user || n.ssh_user || '自动')}@${esc(ssh.synced_addr || n.public_ipv4 || '-')}:${ssh.ssh_port || n.ssh_port || '?'}</strong>`} <span class="badge ${ssh.state === 'online' ? 'ok' : 'warn'}">${esc(ssh.state || 'pending')}</span></div>
+            <div><span class="muted">SSH 终端托管：</span>${(ssh.via_tunnel || ssh.synced_addr === 'agent-tunnel') ? `<strong>${ssh.via_mesh ? 'EasyTier 组网直连' : 'Agent 加密专线'}</strong> <span class="mono muted">(${esc(ssh.ssh_user || n.ssh_user || 'root')} · :${ssh.ssh_port || n.ssh_port || '?'})</span>` : `<strong class="mono">${esc(ssh.ssh_user || n.ssh_user || '自动')}@${esc(ssh.synced_addr || n.public_ipv4 || '-')}:${ssh.ssh_port || n.ssh_port || '?'}</strong>`} <span class="badge ${ssh.state === 'online' ? 'ok' : 'warn'}">${esc(ssh.state || 'pending')}</span></div>
             <div><span class="muted">防火墙联防：</span><span>${fp.takeover_enabled ? `${fp.strict_whitelist ? '严格白名单' : '接管中'} (${(fp.public_ports || []).length} 端口 · ${esc(fp.state || 'active')})` : (fp.state === 'rolled_back' ? '已自动回滚' : '未接管')}</span>${rt.firewall?.last_err ? ` <span style="color:var(--ui-danger)">· ${esc(rt.firewall.last_err)}</span>` : ''}</div>
             <div><span class="muted">代理协议：</span><span>${inbs.filter(x => x.enabled).length} 个已开启</span>${rt.proxy?.last_err ? ` <span style="color:var(--ui-danger)">· ${esc(rt.proxy.last_err)}</span>` : ''}</div>
             <div><span class="muted">多机网盘：</span><span class="mono">${di.enabled ? esc(driveEffective) : '未开启'}</span>${di.enabled ? ` <span class="badge ok">网页与域名 WebDAV 走专线</span>` : ''}${rt.drive?.webdav_on ? ` <span class="badge mono" title="仅加入 EasyTier 局域网的机器可内网直连">内网直连 ${esc(rt.drive.webdav_addr || '')}</span>` : ''}</div>
