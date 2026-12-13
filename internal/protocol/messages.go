@@ -72,6 +72,24 @@ type NodeCapabilities struct {
 	ShellPilot  bool `json:"shellpilot"`
 }
 
+// RequiresManagedPrivilege reports whether any enabled capability needs host-level
+// managed privileges (root when installed via sudo) instead of the locked-down
+// unprivileged `omnipulse` service account (ProtectHome=yes, no home directory).
+// ShellPilot is included because automatic authorized_keys injection needs write
+// access to the login user's ~/.ssh directory.
+func (c NodeCapabilities) RequiresManagedPrivilege() bool {
+	return c.Mesh || c.Firewall || c.Drive || c.ProxyDeploy || c.ShellPilot
+}
+
+// PrivilegeTier returns "managed" when any enabled capability requires host-level
+// privileges, or "nonroot" for probe/ip_care-only nodes.
+func (c NodeCapabilities) PrivilegeTier() string {
+	if c.RequiresManagedPrivilege() {
+		return "managed"
+	}
+	return "nonroot"
+}
+
 type SysMetrics struct {
 	Hostname        string   `json:"hostname"`
 	OS              string   `json:"os"`

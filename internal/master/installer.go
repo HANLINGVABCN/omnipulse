@@ -14,7 +14,7 @@ func hashInstallToken(rawToken string) string {
 
 // renderInstallScript generates a SHA256-verified one-click installer script.
 // privilegeTier == "nonroot" installs under locked unprivileged user `omnipulse` (for probe / ip_care only).
-// privilegeTier == "managed" installs with network/service permissions (for mesh / firewall / drive / proxy_deploy).
+// privilegeTier == "managed" installs with host/service permissions (for mesh / firewall / drive / proxy_deploy / shellpilot).
 func renderInstallScript(publicBaseURL, wsURL, nodeID, nodeSecret, certSHA256, privilegeTier, pinnedAMD64SHA, pinnedARM64SHA, installToken string) string {
 	base := strings.TrimRight(publicBaseURL, "/")
 	certLine := ""
@@ -145,7 +145,7 @@ YAML
     fi
     chown -R omnipulse:omnipulse "$CONF_DIR" "$DATA_DIR" 2>/dev/null || chown -R omnipulse "$CONF_DIR" "$DATA_DIR"
   else
-    echo "🛡️ [2/3] 已勾选网络/防火墙/网盘/代理托管能力，正在配置受控系统服务..."
+    echo "🛡️ [2/3] 已勾选 SSH 免密/网络/防火墙/网盘/代理托管能力，正在配置受控系统服务..."
     chown -R root:root "$CONF_DIR" "$DATA_DIR"
   fi
 
@@ -254,7 +254,7 @@ UNIT
   echo "🗑️  手动卸载命令: /usr/local/lib/omnipulse-uninstall.sh"
 else
   if [ "$PRIV_TIER" = "managed" ]; then
-    echo "⚠️  当前勾选了组网/防火墙等系统网络能力，建议使用 sudo / root 运行以获得完整权限；正在尝试用户态启动..." >&2
+    echo "ℹ️  当前以普通用户态启动（本用户 SSH 免密注入与探针可用；若需组网/防火墙或为其他用户注入公钥，建议使用 sudo / root 运行）..." >&2
   fi
   BASE_DIR="${HOME}/.local/share/omnipulse"
   BIN_DIR="${HOME}/.local/bin"

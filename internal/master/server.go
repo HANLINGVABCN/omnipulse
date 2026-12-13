@@ -1297,10 +1297,7 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 			caps.ProxyDeploy = false
 			caps.Mesh = false
 		}
-		tier := "nonroot"
-		if caps.Mesh || caps.Firewall || caps.Drive || caps.ProxyDeploy {
-			tier = "managed"
-		}
+		tier := caps.PrivilegeTier()
 		_ = s.store.SetNodeCapabilities(s.cfg.TenantID, res.NodeID, caps, req.ProtectedLock, tier, req.SSHPort, req.SSHUser)
 		res.PrivilegeTier = tier
 
@@ -1590,8 +1587,13 @@ func (s *Server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	pin := s.certPin
 	s.rtMu.RUnlock()
 	tier := "nonroot"
-	if n, err := s.store.GetNodeByID(s.cfg.TenantID, nodeID); err == nil && n.PrivilegeTier != "" {
-		tier = n.PrivilegeTier
+	if n, err := s.store.GetNodeByID(s.cfg.TenantID, nodeID); err == nil {
+		if n.PrivilegeTier != "" {
+			tier = n.PrivilegeTier
+		}
+		if tier != "managed" && n.Capabilities.RequiresManagedPrivilege() {
+			tier = "managed"
+		}
 	}
 	amd64SHA, _ := security.FileSHA256Hex(filepath.Join(s.cfg.ReleasesDir, "omnipulse-linux-amd64"))
 	arm64SHA, _ := security.FileSHA256Hex(filepath.Join(s.cfg.ReleasesDir, "omnipulse-linux-arm64"))

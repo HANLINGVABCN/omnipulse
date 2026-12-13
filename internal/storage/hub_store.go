@@ -172,11 +172,7 @@ CREATE TABLE IF NOT EXISTS kv_settings (
 
 func (s *Store) SetNodeCapabilities(tenantID, nodeID string, caps protocol.NodeCapabilities, protectedLock bool, tier string, sshPort int, sshUser string) error {
 	if tier == "" {
-		if caps.Mesh || caps.Firewall || caps.Drive || caps.ProxyDeploy {
-			tier = "managed"
-		} else {
-			tier = "nonroot"
-		}
+		tier = caps.PrivilegeTier()
 	}
 	if sshPort < 0 {
 		sshPort = 0
