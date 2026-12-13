@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -80,6 +80,48 @@ async fn mcp_config(State(st):State<App>,Query(query):Query<HashMap<String,Strin
         Ok(Ok(config))=>Json(config).into_response(),
         Ok(Err(error))=>err400(error),
         Err(_)=>err400("MCP运行配置尚未就绪，请重试")
+    }
+}
+async fn mcp_oauth_status(State(st): State<App>) -> Response {
+    match crate::mcp_oauth::admin_status(&st).await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => err400(error),
+    }
+}
+async fn mcp_oauth_rotate_client(State(st): State<App>) -> Response {
+    match crate::mcp_oauth::admin_rotate_static_client(&st).await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => err400(error),
+    }
+}
+async fn mcp_oauth_revoke_one(State(st): State<App>, Path(id): Path<String>) -> Response {
+    match crate::mcp_oauth::admin_revoke_grant(&st, &id).await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => err400(error),
+    }
+}
+async fn mcp_oauth_revoke_all(State(st): State<App>) -> Response {
+    match crate::mcp_oauth::admin_revoke_all(&st).await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => err400(error),
+    }
+}
+async fn mcp_cli_tokens_list(State(st): State<App>) -> Response {
+    match crate::mcp_cli::admin_list_tokens(&st).await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => err400(error),
+    }
+}
+async fn mcp_cli_tokens_create(State(st): State<App>, Json(body): Json<Value>) -> Response {
+    match crate::mcp_cli::admin_create_token(&st, &body).await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => err400(error),
+    }
+}
+async fn mcp_cli_tokens_revoke(State(st): State<App>, Path(id): Path<String>) -> Response {
+    match crate::mcp_cli::admin_revoke_token(&st, &id).await {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => err400(error),
     }
 }
 async fn ssh_keys() -> Response {
@@ -1428,12 +1470,49 @@ pub fn router(st: App) -> Router {
     let auth_state = st.clone();
     Router::new()
         .merge(Router::new()
-            .route("/{prefix}/mcp",post(crate::mcp_http::post).get(crate::mcp_http::get).delete(crate::mcp_http::delete))
-            .route("/{prefix}/mcp/sse",get(crate::mcp_http::sse))
-            .route("/{prefix}/mcp/messages",post(crate::mcp_http::messages))
-            .route("/shellpilot/{prefix}/mcp",post(crate::mcp_http::post).get(crate::mcp_http::get).delete(crate::mcp_http::delete))
-            .route("/shellpilot/{prefix}/mcp/sse",get(crate::mcp_http::sse))
-            .route("/shellpilot/{prefix}/mcp/messages",post(crate::mcp_http::messages))
+            // Streamable HTTP & legacy SSE MCP endpoints
+            .route("/{prefix}/mcp",post(crate::mcp_http::post).get(crate::mcp_http::get).delete(crate::mcp_http::delete).options(crate::mcp_oauth::cors_preflight))
+            .route("/{prefix}/mcp/sse",get(crate::mcp_http::sse).options(crate::mcp_oauth::cors_preflight))
+            .route("/{prefix}/mcp/messages",post(crate::mcp_http::messages).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/mcp",post(crate::mcp_http::post).get(crate::mcp_http::get).delete(crate::mcp_http::delete).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/mcp/sse",get(crate::mcp_http::sse).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/mcp/messages",post(crate::mcp_http::messages).options(crate::mcp_oauth::cors_preflight))
+            // RFC 9728 Protected Resource Metadata
+            .route("/.well-known/oauth-protected-resource/{prefix}/mcp",get(crate::mcp_oauth::protected_resource_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/.well-known/oauth-protected-resource/shellpilot/{prefix}/mcp",get(crate::mcp_oauth::protected_resource_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/.well-known/oauth-protected-resource/{prefix}/mcp/sse",get(crate::mcp_oauth::protected_resource_metadata_sse).options(crate::mcp_oauth::cors_preflight))
+            .route("/.well-known/oauth-protected-resource/shellpilot/{prefix}/mcp/sse",get(crate::mcp_oauth::protected_resource_metadata_sse).options(crate::mcp_oauth::cors_preflight))
+            .route("/{prefix}/mcp/.well-known/oauth-protected-resource",get(crate::mcp_oauth::protected_resource_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/mcp/.well-known/oauth-protected-resource",get(crate::mcp_oauth::protected_resource_metadata).options(crate::mcp_oauth::cors_preflight))
+            // RFC 8414 & OIDC Discovery Authorization Server Metadata
+            .route("/.well-known/oauth-authorization-server/{prefix}/oauth",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/.well-known/oauth-authorization-server/shellpilot/{prefix}/oauth",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/.well-known/openid-configuration/{prefix}/oauth",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/.well-known/openid-configuration/shellpilot/{prefix}/oauth",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/{prefix}/oauth/.well-known/oauth-authorization-server",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/{prefix}/oauth/.well-known/openid-configuration",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/oauth/.well-known/oauth-authorization-server",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/oauth/.well-known/openid-configuration",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/.well-known/oauth-authorization-server/{prefix}/mcp",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/.well-known/oauth-authorization-server/shellpilot/{prefix}/mcp",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/{prefix}/mcp/.well-known/oauth-authorization-server",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/mcp/.well-known/oauth-authorization-server",get(crate::mcp_oauth::authorization_server_metadata).options(crate::mcp_oauth::cors_preflight))
+            // OAuth 2.1 Core Endpoints
+            .route("/{prefix}/oauth/register",post(crate::mcp_oauth::register_client).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/oauth/register",post(crate::mcp_oauth::register_client).options(crate::mcp_oauth::cors_preflight))
+            .route("/{prefix}/oauth/authorize",get(crate::mcp_oauth::authorize_get).post(crate::mcp_oauth::authorize_post))
+            .route("/shellpilot/{prefix}/oauth/authorize",get(crate::mcp_oauth::authorize_get).post(crate::mcp_oauth::authorize_post))
+            .route("/{prefix}/oauth/token",post(crate::mcp_oauth::token_exchange).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/oauth/token",post(crate::mcp_oauth::token_exchange).options(crate::mcp_oauth::cors_preflight))
+            .route("/{prefix}/oauth/revoke",post(crate::mcp_oauth::revoke_token).options(crate::mcp_oauth::cors_preflight))
+            .route("/shellpilot/{prefix}/oauth/revoke",post(crate::mcp_oauth::revoke_token).options(crate::mcp_oauth::cors_preflight))
+            // Stateless CLI HTTP API (independent scoped spcli_ tokens)
+            .route("/{prefix}/cli/check",get(crate::mcp_cli::check))
+            .route("/shellpilot/{prefix}/cli/check",get(crate::mcp_cli::check))
+            .route("/{prefix}/cli/hosts",get(crate::mcp_cli::hosts))
+            .route("/shellpilot/{prefix}/cli/hosts",get(crate::mcp_cli::hosts))
+            .route("/{prefix}/cli/{act}",post(crate::mcp_cli::action))
+            .route("/shellpilot/{prefix}/cli/{act}",post(crate::mcp_cli::action))
             .layer(axum::extract::DefaultBodyLimit::max(1024*1024)))
         .route("/api/health", get(crate::web_auth::health))
         .route("/api/auth/local-enter", get(crate::web_auth::local_enter))
@@ -1476,6 +1555,12 @@ pub fn router(st: App) -> Router {
         .route("/api/mcp/domains", axum::routing::put(mcp_domains_put))
         .route("/api/mcp/rotate", post(mcp_rotate))
         .route("/api/mcp/test", post(mcp_test))
+        .route("/api/mcp/oauth", get(mcp_oauth_status))
+        .route("/api/mcp/oauth/rotate-client", post(mcp_oauth_rotate_client))
+        .route("/api/mcp/oauth/grants", delete(mcp_oauth_revoke_all))
+        .route("/api/mcp/oauth/grants/{id}", delete(mcp_oauth_revoke_one))
+        .route("/api/mcp/cli-tokens", get(mcp_cli_tokens_list).post(mcp_cli_tokens_create))
+        .route("/api/mcp/cli-tokens/{id}", delete(mcp_cli_tokens_revoke))
         .route("/api/ssh/host-keys", get(ssh_keys))
         .route("/api/ssh/trust", post(ssh_trust))
         .route("/api/terminal/history",get(crate::terminal_history::list))

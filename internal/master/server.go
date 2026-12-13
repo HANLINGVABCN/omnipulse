@@ -43,6 +43,7 @@ var webFS embed.FS
 // Strict Zero-Leak CSP: completely blocks external fonts, Google telemetry, or CDN scripts.
 const strictCSP = "default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self';"
 const embedCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self';"
+const oauthCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; form-action 'self' https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'self';"
 
 var safeNodeIDRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,40}$`)
 
@@ -642,6 +643,8 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/embed/") {
 			w.Header().Set("Content-Security-Policy", embedCSP)
+		} else if isShellPilotOAuthAuthorizePath(r.URL.Path) {
+			w.Header().Set("Content-Security-Policy", oauthCSP)
 		} else {
 			w.Header().Set("Content-Security-Policy", strictCSP)
 		}
@@ -665,7 +668,8 @@ func (s *Server) Handler() http.Handler {
 			authed := s.isRequestAuthenticated(r)
 			if !authed && !s.guard.IsWhitelisted(client.IP) {
 				isWebDAV := isWebDAVPath(r.URL.Path)
-				allowEmptyUA := isWebDAV || strings.HasPrefix(r.URL.Path, "/install/") || strings.HasPrefix(r.URL.Path, "/dl/")
+				isShellPilotPublic := isValidShellPilotMCPPath(r.URL.Path)
+				allowEmptyUA := isWebDAV || isShellPilotPublic || strings.HasPrefix(r.URL.Path, "/install/") || strings.HasPrefix(r.URL.Path, "/dl/")
 				if isBadUA, uaReason := s.guard.CheckBadUserAgent(client.UserAgent, allowEmptyUA); isBadUA {
 					s.guard.RecordFailure(client, "bad_ua", r.Method, r.URL.Path, uaReason)
 					s.rejectBlockedRequest(w, r)
@@ -742,6 +746,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/install/", s.handleInstallScript)
 	s.mux.HandleFunc("/dl/", s.handleDownloadBinary)
 	s.mux.HandleFunc("/shellpilot/", s.handleShellPilotPublicMCP)
+	s.mux.HandleFunc("/.well-known/oauth-protected-resource/", s.handleShellPilotPublicMCP)
+	s.mux.HandleFunc("/.well-known/oauth-authorization-server/", s.handleShellPilotPublicMCP)
+	s.mux.HandleFunc("/.well-known/openid-configuration/", s.handleShellPilotPublicMCP)
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "online_nodes": s.hub.OnlineCount()})
 	})
@@ -828,6 +835,7 @@ func (s *Server) routes() {
 				!strings.HasPrefix(clean, "ws/") &&
 				!strings.HasPrefix(clean, "embed/") &&
 				!strings.HasPrefix(clean, "shellpilot/") &&
+				!strings.HasPrefix(clean, ".well-known/") &&
 				len(indexHTML) > 0 {
 				serveIndex(w, r)
 				return
@@ -859,28 +867,37 @@ func (s *Server) extractAuthToken(r *http.Request) string {
 	return strings.TrimSpace(r.URL.Query().Get("token"))
 }
 
-func (s *Server) isRequestAuthenticated(r *http.Request) bool {
+func (s *Server) authenticatedAdminUser(r *http.Request) (string, bool) {
 	token := s.extractAuthToken(r)
 	if token == "" {
-		return false
+		return "", false
 	}
-	if _, ok := security.VerifySessionTokenEpoch(s.sessionSecret, token, s.currentSessionEpoch()); ok {
+	if user, ok := security.VerifySessionTokenEpoch(s.sessionSecret, token, s.currentSessionEpoch()); ok {
 		if s.guard != nil {
 			s.guard.ProtectAdminIP(s.guard.ExtractClient(r).IP)
 		}
-		return true
+		return user, true
 	}
 	s.rtMu.RLock()
 	hasPass := s.cfg.Web.PasswordHash != ""
 	staticTok := s.cfg.Auth.WebToken
+	wantUser := s.cfg.Web.Username
 	s.rtMu.RUnlock()
 	if !hasPass && staticTok != "" && subtle.ConstantTimeCompare([]byte(token), []byte(staticTok)) == 1 {
 		if s.guard != nil {
 			s.guard.ProtectAdminIP(s.guard.ExtractClient(r).IP)
 		}
-		return true
+		if strings.TrimSpace(wantUser) == "" {
+			wantUser = "admin"
+		}
+		return wantUser, true
 	}
-	return false
+	return "", false
+}
+
+func (s *Server) isRequestAuthenticated(r *http.Request) bool {
+	_, ok := s.authenticatedAdminUser(r)
+	return ok
 }
 
 func (s *Server) requireAPIAuth(next http.HandlerFunc) http.HandlerFunc {

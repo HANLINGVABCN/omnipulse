@@ -512,18 +512,52 @@ pub async fn inspect_caller(st: &Arc<AppState>, headers: &HeaderMap) -> CallerAu
     CallerAuth::Unauthenticated
 }
 
+fn valid_prefix_seg(prefix: &str) -> bool {
+    !prefix.is_empty() && !matches!(prefix, "api" | "shellpilot" | "ws" | "assets" | ".well-known")
+}
+
 fn is_mcp_path(path: &str) -> bool {
     let trimmed = path.trim_start_matches('/');
     let parts: Vec<&str> = trimmed.split('/').collect();
+    let tail = match parts.as_slice() {
+        [".well-known", "oauth-protected-resource", rest @ ..] => {
+            return matches!(
+                rest,
+                [p, "mcp"]
+                    | [p, "mcp", "sse"]
+                    | ["shellpilot", p, "mcp"]
+                    | ["shellpilot", p, "mcp", "sse"]
+                    if valid_prefix_seg(p)
+            );
+        }
+        [".well-known", "oauth-authorization-server" | "openid-configuration", rest @ ..] => {
+            return matches!(
+                rest,
+                [p, "oauth"]
+                    | [p, "mcp"]
+                    | ["shellpilot", p, "oauth"]
+                    | ["shellpilot", p, "mcp"]
+                    if valid_prefix_seg(p)
+            );
+        }
+        ["shellpilot", rest @ ..] => rest,
+        other => other,
+    };
     matches!(
-        parts.as_slice(),
-        [prefix, "mcp"]
-            | [prefix, "mcp", "sse"]
-            | [prefix, "mcp", "messages"]
-            | ["shellpilot", prefix, "mcp"]
-            | ["shellpilot", prefix, "mcp", "sse"]
-            | ["shellpilot", prefix, "mcp", "messages"]
-            if !prefix.is_empty() && *prefix != "api" && *prefix != "shellpilot"
+        tail,
+        [p, "mcp"]
+            | [p, "mcp", "sse"]
+            | [p, "mcp", "messages"]
+            | [p, "mcp", ".well-known", "oauth-protected-resource"]
+            | [p, "mcp", ".well-known", "oauth-authorization-server"]
+            | [p, "oauth", "authorize"]
+            | [p, "oauth", "token"]
+            | [p, "oauth", "register"]
+            | [p, "oauth", "revoke"]
+            | [p, "oauth", ".well-known", "oauth-authorization-server"]
+            | [p, "oauth", ".well-known", "openid-configuration"]
+            | [p, "cli", "check" | "hosts" | "call" | "exec" | "batch" | "read" | "write" | "metrics" | "diagnose" | "logs" | "add-host"]
+            if valid_prefix_seg(p)
     )
 }
 

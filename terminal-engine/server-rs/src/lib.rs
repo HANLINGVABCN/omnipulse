@@ -33,6 +33,8 @@ pub mod ws; pub use ws::*;
 pub mod mcp; pub use mcp::*;
 pub mod mcp_runtime;
 pub mod mcp_http;
+pub mod mcp_oauth;
+pub mod mcp_cli;
 pub mod operations;
 pub mod memories;
 pub mod jobs;
@@ -103,6 +105,8 @@ pub struct AppState {
     pub auth: crate::web_auth::AuthHub,
     pub updater: crate::updater::UpdateHub,
     pub mcp_http:crate::mcp_http::Hub,
+    pub mcp_oauth: crate::mcp_oauth::OAuthHub,
+    pub mcp_cli: crate::mcp_cli::CliHub,
     pub workspace:crate::workspace::WorkspaceHub,
     pub folder_picker:std::sync::RwLock<Option<Arc<dyn Fn()->Result<Option<String>,String>+Send+Sync>>>,
     pub backup_saver:std::sync::RwLock<Option<crate::backup_save::Saver>>,
@@ -129,6 +133,8 @@ impl AppState {
             auth: crate::web_auth::AuthHub::new(),
             updater: crate::updater::UpdateHub::new(),
             mcp_http:crate::mcp_http::Hub::new(),
+            mcp_oauth: crate::mcp_oauth::OAuthHub::new(),
+            mcp_cli: crate::mcp_cli::CliHub::new(),
             workspace:crate::workspace::WorkspaceHub::new(),
             folder_picker:std::sync::RwLock::new(None),
             backup_saver:std::sync::RwLock::new({

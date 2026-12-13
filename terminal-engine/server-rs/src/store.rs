@@ -27,7 +27,7 @@ fn read_json_file(path:&std::path::Path)->Result<Option<Value>,String> {
     let name=path.file_name().unwrap_or_default().to_string_lossy();
     let shape=match name.as_ref(){
         "hosts.json"|"memories.json"|"forward-rules.json"=>value.is_array(),
-        "settings.json"|"agent-jobs.json"|"trusted-host-keys.json"|"observed-host-keys.json"|"web-auth.json"|"mcp-http-auth.json"|"web-auth-pending-2fa.json"=>value.is_object(),
+        "settings.json"|"agent-jobs.json"|"trusted-host-keys.json"|"observed-host-keys.json"|"web-auth.json"|"mcp-http-auth.json"|"mcp-oauth.json"|"cli-tokens.json"|"web-auth-pending-2fa.json"=>value.is_object(),
         "chats.json"=>value.as_object().is_some_and(|chats|chats.values().all(Value::is_array)),
         _=>true,
     };
@@ -66,6 +66,19 @@ pub fn data_dir() -> PathBuf {
         .get()
         .cloned()
         .unwrap_or_else(|| PathBuf::from("data"))
+}
+
+#[cfg(test)]
+pub static TEST_STORE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub fn ensure_test_data_dir() -> PathBuf {
+    let dir = DATA_DIR
+        .get_or_init(|| std::env::temp_dir().join(format!("shellpilot_test_{}", std::process::id())))
+        .clone();
+    let _ = std::fs::create_dir_all(&dir);
+    clear_storage_fault();
+    dir
 }
 
 pub fn load_json(name: &str) -> Option<Value> {

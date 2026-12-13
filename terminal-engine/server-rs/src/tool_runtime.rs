@@ -416,8 +416,8 @@ mod tests {
 
     #[tokio::test]
     async fn vps_add_host_validates_and_respects_readonly() {
-        let tmp = std::env::temp_dir().join(format!("sp_add_host_test_{}", crate::rand_id("t")));
-        crate::init_data_dir(tmp.clone());
+        let _lock = crate::store::TEST_STORE_LOCK.lock().await;
+        let _dir = crate::store::ensure_test_data_dir();
         let st = crate::AppState::new();
         let ro_ctx = ToolContext {
             st: st.clone(),
@@ -478,6 +478,5 @@ mod tests {
             )
             .await
             .is_err());
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

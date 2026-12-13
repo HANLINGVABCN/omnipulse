@@ -320,6 +320,9 @@ pub async fn rotate(st: &App, rotate_prefix: bool, rotate_token: bool) -> Result
     *cached = Some(cfg.clone());
     drop(cached);
     clear_sessions(st).await;
+    if rotate_prefix {
+        crate::mcp_oauth::clear_all_grants(st, true).await;
+    }
     Ok(cfg)
 }
 
@@ -328,6 +331,51 @@ fn loopback_url(text: &str) -> bool {
         matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
             && matches!(u.scheme(), "http" | "https")
     })
+}
+
+pub fn resolve_public_origin(headers: &HeaderMap, allowed_domains: &[String]) -> Option<String> {
+    let host_val = headers.get(header::HOST).and_then(|v| v.to_str().ok())?;
+    let parsed_host = reqwest::Url::parse(&format!("http://{host_val}")).ok()?;
+    let req_host = parsed_host.host_str()?;
+    let req_host_lower = req_host.to_ascii_lowercase();
+    let req_port = parsed_host.port();
+
+    for allowed in allowed_domains {
+        let Ok(u) = reqwest::Url::parse(allowed) else {
+            continue;
+        };
+        let Some(allowed_host) = u.host_str() else {
+            continue;
+        };
+        if !allowed_host.eq_ignore_ascii_case(&req_host_lower) {
+            continue;
+        }
+        let default_port = if u.scheme() == "https" { 443 } else { 80 };
+        let allowed_effective_port = u.port().unwrap_or(default_port);
+        let port_ok = match req_port {
+            None => u.port().is_none(),
+            Some(p) => p == allowed_effective_port,
+        };
+        if port_ok {
+            return Some(allowed.clone());
+        }
+    }
+
+    if matches!(req_host_lower.as_str(), "127.0.0.1" | "localhost" | "[::1]") {
+        let scheme = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|p| p.split(',').next())
+            .map(str::trim)
+            .filter(|s| s.eq_ignore_ascii_case("https"))
+            .map(|_| "https")
+            .unwrap_or("http");
+        return Some(match req_port {
+            Some(p) => format!("{scheme}://{req_host_lower}:{p}"),
+            None => format!("{scheme}://{req_host_lower}"),
+        });
+    }
+    None
 }
 
 fn host_matches_allowed_domains(host_header: &str, allowed_domains: &[String]) -> bool {
@@ -378,9 +426,9 @@ fn origin_matches_allowed_domains(origin_header: &str, allowed_domains: &[String
 
 /// 3-layer MCP access gate:
 /// 1. Secret random path prefix (mismatch -> generic 404 to hide MCP existence)
-/// 2. Host & Origin allowlist (loopback OR strictly manual `allowedDomains`)
-/// 3. Enabled flag + constant-time Bearer token + protocol version
-async fn access(st: &App, prefix: &str, headers: &HeaderMap) -> Result<McpAuthConfig, Response> {
+/// 2. Host allowlist (loopback OR strictly manual `allowedDomains`)
+/// 3. Enabled flag + Bearer token (static 64-hex token OR OAuth 2.1 access token) + Origin + protocol version
+async fn access(st: &App, prefix: &str, headers: &HeaderMap, is_sse: bool) -> Result<McpAuthConfig, Response> {
     if let Some(error) = crate::storage_fault() {
         return Err(http_error(StatusCode::SERVICE_UNAVAILABLE, &error));
     }
@@ -393,7 +441,7 @@ async fn access(st: &App, prefix: &str, headers: &HeaderMap) -> Result<McpAuthCo
         return Err(not_found_response());
     }
 
-    // Layer 2: Host & Origin check (loopback OR explicitly added remote domains only)
+    // Layer 2: Host check (loopback OR explicitly added remote domains only)
     let Some(host_val) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return Err(http_error(StatusCode::FORBIDDEN, "缺少 Host 请求头"));
     };
@@ -404,16 +452,8 @@ async fn access(st: &App, prefix: &str, headers: &HeaderMap) -> Result<McpAuthCo
             "当前域名未加入 MCP 白名单，仅允许本机或已手动添加的域名连接",
         ));
     }
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        let ok = origin.to_str().ok().is_some_and(|val| {
-            loopback_url(val) || origin_matches_allowed_domains(val, &cfg.allowed_domains)
-        });
-        if !ok {
-            return Err(http_error(StatusCode::FORBIDDEN, "不允许此来源访问 MCP"));
-        }
-    }
 
-    // Layer 3: Enabled check + Bearer token + protocol version
+    // Layer 3: Enabled check + Bearer token (Static Bearer OR OAuth 2.1 access_token)
     if crate::get_settings()["mcpEnabled"] != true {
         return Err(http_error(StatusCode::FORBIDDEN, "请先开启 MCP"));
     }
@@ -422,9 +462,41 @@ async fn access(st: &App, prefix: &str, headers: &HeaderMap) -> Result<McpAuthCo
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if !constant_time_eq(provided.as_bytes(), expected_auth.as_bytes()) {
-        return Err(http_error(StatusCode::UNAUTHORIZED, "MCP 连接密钥无效"));
+    let static_ok = constant_time_eq(provided.as_bytes(), expected_auth.as_bytes());
+    let oauth_origin = if static_ok {
+        None
+    } else if let Some(raw_token) = provided.strip_prefix("Bearer ").map(str::trim) {
+        crate::mcp_oauth::verify_access_token(st, raw_token, &cfg.path_prefix).await
+    } else {
+        None
+    };
+
+    if !static_ok && oauth_origin.is_none() {
+        let mut resp = http_error(StatusCode::UNAUTHORIZED, "MCP 认证失败或需要 OAuth 授权");
+        let www = crate::mcp_oauth::www_authenticate_header(st, headers, &cfg, is_sse);
+        if let Ok(val) = HeaderValue::from_str(&www) {
+            resp.headers_mut().insert(header::WWW_AUTHENTICATE, val);
+        }
+        resp.headers_mut().insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("WWW-Authenticate, Mcp-Session-Id"),
+        );
+        return Err(resp);
     }
+
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let ok = origin.to_str().ok().is_some_and(|val| {
+            loopback_url(val)
+                || origin_matches_allowed_domains(val, &cfg.allowed_domains)
+                || oauth_origin
+                    .as_deref()
+                    .is_some_and(|granted| !granted.is_empty() && granted.eq_ignore_ascii_case(val.trim_end_matches('/')))
+        });
+        if !ok {
+            return Err(http_error(StatusCode::FORBIDDEN, "不允许此来源访问 MCP"));
+        }
+    }
+
     if let Some(version) = headers.get("mcp-protocol-version") {
         if !version
             .to_str()
@@ -737,7 +809,7 @@ pub async fn post(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    if let Err(response) = access(&st, &prefix, &headers).await {
+    if let Err(response) = access(&st, &prefix, &headers, false).await {
         return response;
     }
     if headers
@@ -793,7 +865,7 @@ pub async fn get(
     Path(prefix): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = access(&st, &prefix, &headers).await {
+    if let Err(r) = access(&st, &prefix, &headers, false).await {
         return r;
     }
     mark_authed((StatusCode::METHOD_NOT_ALLOWED, [("allow", "POST, DELETE")]).into_response())
@@ -804,7 +876,7 @@ pub async fn delete(
     Path(prefix): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = access(&st, &prefix, &headers).await {
+    if let Err(r) = access(&st, &prefix, &headers, false).await {
         return r;
     }
     let session = match find(
@@ -832,7 +904,7 @@ pub async fn sse(
     Path(prefix): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let cfg = match access(&st, &prefix, &headers).await {
+    let cfg = match access(&st, &prefix, &headers, true).await {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -896,7 +968,7 @@ pub async fn messages(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    if let Err(r) = access(&st, &prefix, &headers).await {
+    if let Err(r) = access(&st, &prefix, &headers, true).await {
         return r;
     }
     if headers
@@ -987,16 +1059,25 @@ pub async fn configuration(st: &App, transport: &str) -> Result<Value, String> {
         .map(str::to_string)
         .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
     let (http, sse) = endpoint_pair_with_mount(&local_base, mount, &cfg.path_prefix, &cfg.token);
+    let cli_local = json!({
+        "type": "cli",
+        "url": format!("{}{mount}/{}/cli", local_base.trim_end_matches('/'), cfg.path_prefix)
+    });
 
     let remote_endpoints: Vec<Value> = cfg
         .allowed_domains
         .iter()
         .map(|origin| {
             let (r_http, r_sse) = endpoint_pair_with_mount(origin, mount, &cfg.path_prefix, &cfg.token);
+            let r_cli = json!({
+                "type": "cli",
+                "url": format!("{}{mount}/{}/cli", origin.trim_end_matches('/'), cfg.path_prefix)
+            });
             json!({
                 "origin": origin,
                 "http": r_http,
-                "sse": r_sse
+                "sse": r_sse,
+                "cli": r_cli
             })
         })
         .collect();
@@ -1004,11 +1085,12 @@ pub async fn configuration(st: &App, transport: &str) -> Result<Value, String> {
     match transport {
         "http" => Ok(http),
         "sse" => Ok(sse),
+        "cli" => Ok(cli_local),
         "all" => {
             let mut value = json!({
                 "enabled": crate::get_settings()["mcpEnabled"] == true,
                 "backgroundActive": st.mcp_http.background.load(Ordering::SeqCst),
-                "supported": if cfg!(target_os = "android") { vec!["http", "sse"] } else { vec!["stdio", "http", "sse"] },
+                "supported": if cfg!(target_os = "android") { vec!["http", "sse", "cli"] } else { vec!["stdio", "http", "sse", "cli"] },
                 "pathPrefix": cfg.path_prefix,
                 "mcpMount": mount,
                 "embeddedMode": st.auth.is_embedded(),
@@ -1016,6 +1098,7 @@ pub async fn configuration(st: &App, transport: &str) -> Result<Value, String> {
                 "localBaseUrl": local_base,
                 "http": http,
                 "sse": sse,
+                "cli": cli_local,
                 "remoteEndpoints": remote_endpoints
             });
             if !cfg!(target_os = "android") {

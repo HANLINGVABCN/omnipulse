@@ -99,43 +99,201 @@ h2{margin:0 0 10px;font-size:18px;color:#e2a85c;} p{color:#b4bac4;line-height:1.
 </style></head><body><div class="box"><h2>%s</h2><p>%s</p><p>OmniPulse 默认通过本机 Unix Socket 原生内置托管 ShellPilot（零独立端口，共享网页端口并提供 <code>/shellpilot/&lt;随机长字符&gt;/mcp</code>）。请确认 <code>/usr/local/bin/shellpilot</code> 二进制已就绪，或前往「系统设置 → ShellPilot 同步」查看引擎状态。</p></div></body></html>`, html.EscapeString(title), html.EscapeString(detail))
 }
 
-// isValidShellPilotMCPPath strictly permits only /shellpilot/<prefix>/mcp, /mcp/sse, and /mcp/messages.
+func isValidShellPilotPrefixSeg(prefix string) bool {
+	return prefix != "" &&
+		prefix != "api" &&
+		prefix != "shellpilot" &&
+		prefix != ".well-known" &&
+		!strings.Contains(prefix, "..") &&
+		!strings.ContainsAny(prefix, " \t\r\n")
+}
+
+// extractShellPilotPublicPrefix validates and returns the secret prefix segment for all
+// ShellPilot public endpoints (MCP, OAuth 2.1, RFC 9728/8414 discovery, and stateless CLI API).
+func extractShellPilotPublicPrefix(p string) (string, bool) {
+	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/shellpilot/") {
+		rest := strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/shellpilot/")
+		parts := strings.Split(rest, "/")
+		if len(parts) < 2 || len(parts) > 3 || !isValidShellPilotPrefixSeg(parts[0]) || parts[1] != "mcp" {
+			return "", false
+		}
+		if len(parts) == 2 || parts[2] == "sse" {
+			return parts[0], true
+		}
+		return "", false
+	}
+	for _, wk := range []string{"/.well-known/oauth-authorization-server/shellpilot/", "/.well-known/openid-configuration/shellpilot/"} {
+		if strings.HasPrefix(p, wk) {
+			rest := strings.TrimPrefix(p, wk)
+			parts := strings.Split(rest, "/")
+			if len(parts) == 2 && isValidShellPilotPrefixSeg(parts[0]) && (parts[1] == "oauth" || parts[1] == "mcp") {
+				return parts[0], true
+			}
+			return "", false
+		}
+	}
+	if !strings.HasPrefix(p, "/shellpilot/") {
+		return "", false
+	}
+	rest := strings.TrimPrefix(p, "/shellpilot/")
+	parts := strings.Split(rest, "/")
+	if len(parts) < 2 || !isValidShellPilotPrefixSeg(parts[0]) {
+		return "", false
+	}
+	prefix := parts[0]
+	switch parts[1] {
+	case "mcp":
+		if len(parts) == 2 {
+			return prefix, true
+		}
+		if len(parts) == 3 && (parts[2] == "sse" || parts[2] == "messages") {
+			return prefix, true
+		}
+		if len(parts) == 4 && parts[2] == ".well-known" &&
+			(parts[3] == "oauth-protected-resource" || parts[3] == "oauth-authorization-server") {
+			return prefix, true
+		}
+		return "", false
+	case "oauth":
+		if len(parts) == 3 {
+			switch parts[2] {
+			case "authorize", "token", "register", "revoke":
+				return prefix, true
+			}
+		}
+		if len(parts) == 4 && parts[2] == ".well-known" &&
+			(parts[3] == "oauth-authorization-server" || parts[3] == "openid-configuration") {
+			return prefix, true
+		}
+		return "", false
+	case "cli":
+		if len(parts) == 3 {
+			switch parts[2] {
+			case "check", "hosts", "call", "exec", "batch", "read", "write", "metrics", "diagnose", "logs", "add-host":
+				return prefix, true
+			}
+		}
+		return "", false
+	default:
+		return "", false
+	}
+}
+
+// isValidShellPilotMCPPath strictly permits only ShellPilot public MCP, OAuth 2.1, discovery, and CLI endpoints.
 func isValidShellPilotMCPPath(p string) bool {
+	_, ok := extractShellPilotPublicPrefix(p)
+	return ok
+}
+
+func isShellPilotOAuthAuthorizePath(p string) bool {
 	if !strings.HasPrefix(p, "/shellpilot/") {
 		return false
 	}
 	rest := strings.TrimPrefix(p, "/shellpilot/")
 	parts := strings.Split(rest, "/")
-	if len(parts) < 2 || len(parts) > 3 {
-		return false
-	}
-	prefix := parts[0]
-	if prefix == "" || prefix == "api" || prefix == "shellpilot" || strings.Contains(prefix, "..") || strings.ContainsAny(prefix, " \t\r\n") {
-		return false
-	}
-	if parts[1] != "mcp" {
-		return false
-	}
-	if len(parts) == 2 {
-		return true
-	}
-	return parts[2] == "sse" || parts[2] == "messages"
+	return len(parts) == 3 && isValidShellPilotPrefixSeg(parts[0]) && parts[1] == "oauth" && parts[2] == "authorize"
 }
 
-// handleShellPilotPublicMCP exposes ShellPilot MCP directly on OmniPulse's main web port at:
-//   /shellpilot/<random-prefix>/mcp
-//   /shellpilot/<random-prefix>/mcp/sse
-//   /shellpilot/<random-prefix>/mcp/messages
-// Security is enforced natively by ShellPilot's 3-layer MCP gate (constant-time prefix + Host/Origin allowlist + Bearer token).
+func writeOmniPulseOAuthLoginHTML(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>管理员登录 — OmniPulse MCP OAuth 授权</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#0a0b0d;color:#e6e8ec;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.card{width:100%;max-width:420px;background:#13161b;border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:24px;box-shadow:0 18px 48px rgba(0,0,0,.45)}
+.badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:11.5px;background:rgba(226,168,92,.14);color:#e2a85c;margin-bottom:10px}
+h1{margin:0 0 6px;font-size:18px;color:#fff}
+.sub{margin:0 0 18px;font-size:13px;color:#9aa3b2;line-height:1.55}
+label{display:block;margin:0 0 12px;font-size:12.5px;color:#b4bac4}
+input{width:100%;margin-top:6px;padding:10px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#0c0e12;color:#fff;font-size:14px}
+button{width:100%;margin-top:8px;padding:11px 14px;border:none;border-radius:8px;background:#e2a85c;color:#111;font-weight:700;font-size:14px;cursor:pointer}
+.err{margin:10px 0 0;font-size:12.5px;color:#f07178;min-height:18px}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<div class="card">
+  <span class="badge">OmniPulse · OAuth 2.1</span>
+  <h1>管理员登录以继续 MCP 授权</h1>
+  <p class="sub">外部 AI 正在请求通过标准 OAuth 2.1 连接 ShellPilot MCP。请先验证 OmniPulse 管理员身份，登录成功后将自动进入授权确认页。</p>
+  <form id="f">
+    <label>管理员账号<input id="u" autocomplete="username" placeholder="管理员账号"></label>
+    <label>密码<input id="p" type="password" autocomplete="current-password" required></label>
+    <label id="totpWrap" class="hidden">两步验证码 (2FA)<input id="t" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位动态码或恢复码"></label>
+    <button id="btn" type="submit">登录并继续授权</button>
+    <div id="err" class="err"></div>
+  </form>
+</div>
+<script>
+const f=document.getElementById('f'),err=document.getElementById('err'),tw=document.getElementById('totpWrap'),btn=document.getElementById('btn');
+f.addEventListener('submit',async e=>{
+  e.preventDefault(); err.textContent=''; btn.disabled=true;
+  const body={username:document.getElementById('u').value.trim(),password:document.getElementById('p').value};
+  const code=document.getElementById('t').value.trim();
+  if(code) body.totp_code=code;
+  try{
+    const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){
+      if(d.totp_required){tw.classList.remove('hidden');document.getElementById('t').focus();}
+      err.textContent=d.error||'登录失败，请核对账号和密码';
+      btn.disabled=false;
+      return;
+    }
+    window.location.reload();
+  }catch(ex){err.textContent='网络异常，请重试';btn.disabled=false;}
+});
+</script>
+</body>
+</html>`)
+}
+
+// handleShellPilotPublicMCP exposes ShellPilot MCP, OAuth 2.1, discovery metadata, and stateless CLI endpoints
+// directly on OmniPulse's main web port.
+// Security is enforced natively by ShellPilot's 3-layer gate (constant-time prefix + Host allowlist + token/OAuth),
+// and interactive /oauth/authorize strictly requires a verified OmniPulse admin session.
 func (s *Server) handleShellPilotPublicMCP(w http.ResponseWriter, r *http.Request) {
-	if !isValidShellPilotMCPPath(r.URL.Path) {
+	prefix, ok := extractShellPilotPublicPrefix(r.URL.Path)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
 		return
 	}
 
+	isAuthorize := isShellPilotOAuthAuthorizePath(r.URL.Path)
+	embedded := s.useEmbeddedShellPilot()
+	var adminUser string
+	if isAuthorize {
+		if !s.IsWebEnabled() {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		if embedded && !s.shellPilotEngine.MatchesMCPPrefix(prefix) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+			return
+		}
+		var authed bool
+		adminUser, authed = s.authenticatedAdminUser(r)
+		if !authed {
+			if r.Method == http.MethodGet {
+				writeOmniPulseOAuthLoginHTML(w)
+			} else {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "请先登录 OmniPulse 管理员账号"})
+			}
+			return
+		}
+	}
+
 	var transport http.RoundTripper
 	var targetURL *url.URL
-	if s.useEmbeddedShellPilot() {
+	var externalCookie string
+	if embedded {
 		transport = s.shellPilotEngine.Transport()
 		targetURL, _ = url.Parse("http://shellpilot.local")
 	} else {
@@ -151,10 +309,14 @@ func (s *Server) handleShellPilotPublicMCP(w http.ResponseWriter, r *http.Reques
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": "invalid shellpilot upstream"})
 			return
 		}
+		if isAuthorize {
+			_, externalCookie, _, _ = s.shellPilotBaseAndCookie(r.Context(), false)
+		}
 		transport = http.DefaultTransport
 	}
 
 	origHost := r.Host
+	origIsTLS := r.TLS != nil
 	proxy := &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1,
@@ -163,17 +325,31 @@ func (s *Server) handleShellPilotPublicMCP(w http.ResponseWriter, r *http.Reques
 			req.URL.Host = targetURL.Host
 			// Preserve client Host header so ShellPilot's Host/allowedDomains allowlist validates authentically.
 			req.Host = origHost
+			if origIsTLS && strings.TrimSpace(req.Header.Get("X-Forwarded-Proto")) == "" {
+				req.Header.Set("X-Forwarded-Proto", "https")
+			}
 			// Never allow untrusted callers to spoof internal OmniPulse headers.
 			req.Header.Del("X-OmniPulse-Secret")
 			req.Header.Del("X-OmniPulse-Sync")
+			req.Header.Del("X-OmniPulse-Admin-User")
 			req.Header.Del("Cookie")
+			if isAuthorize && adminUser != "" {
+				if embedded {
+					req.Header.Set("X-OmniPulse-Secret", s.shellPilotEngine.Secret())
+					req.Header.Set("X-OmniPulse-Admin-User", adminUser)
+				} else if externalCookie != "" {
+					req.Header.Set("Cookie", "sp_session="+externalCookie)
+				}
+			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			authed := resp.Header.Get("X-ShellPilot-MCP-Authed") == "1"
 			resp.Header.Del("X-ShellPilot-MCP-Authed")
-			if !authed && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) && s.guard != nil {
+			// Standard OAuth 2.1 discovery challenge (401 with WWW-Authenticate on a valid prefix) is benign.
+			isOAuthChallenge := resp.StatusCode == http.StatusUnauthorized && strings.TrimSpace(resp.Header.Get("WWW-Authenticate")) != ""
+			if !authed && !isOAuthChallenge && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound) && s.guard != nil {
 				client := s.guard.ExtractClient(r)
-				s.guard.RecordFailure(client, "api", r.Method, r.URL.Path, fmt.Sprintf("MCP 外部端点鉴权/前缀探测失败 (HTTP %d)", resp.StatusCode))
+				s.guard.RecordFailure(client, "api", r.Method, r.URL.Path, fmt.Sprintf("MCP/CLI 外部端点鉴权或前缀探测失败 (HTTP %d)", resp.StatusCode))
 			}
 			return nil
 		},

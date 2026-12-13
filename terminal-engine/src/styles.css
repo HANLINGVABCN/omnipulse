@@ -2123,6 +2123,36 @@ body.sorting * { cursor: grabbing !important; }
 .sp-hosts-block { margin-top: 14px; padding-top: 12px; border-top: 1px dashed rgba(255, 255, 255, 0.06); }
 .sp-mcp-test-status { font-size: 12px; color: var(--text); }
 
+/* OAuth 2.1 & CLI 子模块 */
+.sp-oauth-block, .sp-cli-prompt-box, .sp-cli-tokens-box { margin-top: 12px; }
+.sp-oauth-details { margin-top: 8px; }
+.sp-wrap-pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; line-height: 1.55; }
+.sp-cli-form { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 12px; }
+.sp-cli-form-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sp-cli-form-row input { flex: 1; min-width: 180px; }
+.sp-cli-form-row select {
+  padding: 6px 9px; border-radius: 6px; border: 1px solid var(--border2);
+  background: var(--bg); color: var(--text); font-size: 12px;
+}
+.sp-cli-form-opts { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.sp-inline-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; }
+.sp-cli-host-picker { margin-top: 4px; padding: 8px 10px; border-radius: 6px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border); }
+.sp-cli-reveal {
+  margin: 10px 0 12px; padding: 12px 14px; border-radius: var(--radius);
+  background: rgba(226, 168, 92, 0.08); border: 1px solid rgba(226, 168, 92, 0.45);
+}
+.sp-cli-reveal-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 6px; font-size: 13px; color: var(--text);
+}
+.sp-cli-reveal-warn {
+  font-size: 12px; color: #f5b971; line-height: 1.55; margin-bottom: 10px;
+}
+.sp-cli-reveal-warn code { font-family: var(--mono); color: var(--text); }
+.sp-tok-name { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.sp-tok-meta { font-size: 11.5px; color: var(--muted); }
+.sp-pill.danger { background: rgba(240, 113, 120, 0.16); color: var(--red); border-color: rgba(240, 113, 120, 0.35); }
+
 /* 软件更新卡片 */
 .sp-update-card { display: flex; flex-direction: column; gap: 10px; }
 .sp-update-head {
@@ -2210,6 +2240,7 @@ body.sorting * { cursor: grabbing !important; }
   .sp-2fa-setup { grid-template-columns: minmax(0, 1fr); justify-items: center; }
   .sp-2fa-steps { width: 100%; }
   .sp-domain-form { flex-direction: column; align-items: stretch; }
+  .sp-cli-form-row { flex-direction: column; align-items: stretch; }
   .sp-summary-row { flex-direction: column; align-items: stretch; gap: 10px; }
   .sp-summary-main { flex-direction: column; align-items: flex-start; gap: 6px; }
   .sp-summary-ops { justify-content: flex-start; }

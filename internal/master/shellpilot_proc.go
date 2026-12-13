@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -157,6 +158,24 @@ func (e *ShellPilotEngine) MCPMount() string {
 	return e.mcpMount
 }
 
+// MatchesMCPPrefix checks whether prefix matches the current ShellPilot MCP random prefix in constant time.
+func (e *ShellPilotEngine) MatchesMCPPrefix(prefix string) bool {
+	if e == nil || prefix == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(e.dataDir, "mcp-http-auth.json"))
+	if err != nil {
+		return false
+	}
+	var m struct {
+		PathPrefix string `json:"pathPrefix"`
+	}
+	if json.Unmarshal(raw, &m) != nil || m.PathPrefix == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(prefix), []byte(m.PathPrefix)) == 1
+}
+
 func (e *ShellPilotEngine) Transport() *http.Transport {
 	if e == nil {
 		return nil
@@ -297,7 +316,7 @@ func (e *ShellPilotEngine) supervise(ctx context.Context) {
 			}
 		}
 		_ = os.Chmod(e.dataDir, 0700)
-		for _, sf := range []string{"hosts.json", "mcp-http-auth.json", "web-auth.json", "settings.json", "audit.log"} {
+		for _, sf := range []string{"hosts.json", "mcp-http-auth.json", "mcp-oauth.json", "cli-tokens.json", "web-auth.json", "settings.json", "audit.log"} {
 			_ = os.Chmod(filepath.Join(e.dataDir, sf), 0600)
 		}
 		_ = os.MkdirAll(filepath.Dir(e.sockPath), 0700)
