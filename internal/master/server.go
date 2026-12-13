@@ -118,6 +118,12 @@ type Server struct {
 	cloudQuotaMu    sync.RWMutex
 	cloudQuotaCache map[string]cloudQuotaEntry
 
+	cloudProvMu    sync.Mutex
+	cloudProviders map[string]cachedCloudProvider
+
+	cloudArchiveMu   sync.Mutex
+	cloudArchiveJobs map[string]*cloudArchiveJob
+
 	transferMu   sync.Mutex
 	transferJobs map[string]*driveTransferJob
 

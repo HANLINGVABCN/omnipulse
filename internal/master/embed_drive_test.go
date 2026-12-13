@@ -542,6 +542,57 @@ func TestCloudArchivePreviewAndCustomRemoteDest(t *testing.T) {
 	if c != http.StatusOK || !strings.Contains(string(raw), "custom-dest-payload") {
 		t.Fatalf("expected remote file in /box/picked.txt (%d): %s", c, raw)
 	}
+
+	// 4. Async cloud compress + global /api/drive/archive-jobs progress polling
+	c, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/archive", map[string]any{
+		"sources": []string{"/box"}, "dest": "/", "name": "async-bundle.zip", "async": true,
+	})
+	if c != http.StatusOK || !strings.Contains(string(raw), `"async":true`) {
+		t.Fatalf("async archive start failed (%d): %s", c, raw)
+	}
+	var asyncResp struct {
+		Job struct {
+			ID string `json:"id"`
+		} `json:"job"`
+	}
+	_ = json.Unmarshal(raw, &asyncResp)
+	if asyncResp.Job.ID == "" {
+		t.Fatalf("expected async job id, got %s", raw)
+	}
+	arcDeadline := time.Now().Add(5 * time.Second)
+	arcDone := false
+	for time.Now().Before(arcDeadline) {
+		_, jr := apiDo(t, ts, tok, http.MethodGet, "/api/drive/archive-jobs", nil)
+		var listResp struct {
+			Jobs []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+				Error  string `json:"error"`
+			} `json:"jobs"`
+		}
+		_ = json.Unmarshal(jr, &listResp)
+		for _, jb := range listResp.Jobs {
+			if jb.ID == asyncResp.Job.ID {
+				if jb.Status == "done" {
+					arcDone = true
+				} else if jb.Status == "error" || jb.Status == "canceled" {
+					t.Fatalf("async cloud archive job %s failed (%s): %s", jb.ID, jb.Status, jb.Error)
+				}
+				break
+			}
+		}
+		if arcDone {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !arcDone {
+		t.Fatalf("async cloud archive job %s did not finish in time", asyncResp.Job.ID)
+	}
+	c, raw = apiDo(t, ts, tok, http.MethodGet, base+"/api/archive-list?path=/async-bundle.zip", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), "box/readme.txt") || !strings.Contains(string(raw), "box/picked.txt") {
+		t.Fatalf("async archive-list verify failed (%d): %s", c, raw)
+	}
 }
 
 func TestParseSingleByteRangeAndMediaMIME(t *testing.T) {

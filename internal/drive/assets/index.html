@@ -1969,6 +1969,60 @@ body {
     display: none;
 }
 
+.archive-progress-box {
+    display: none;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid var(--glass-border);
+}
+.archive-progress-box.show { display: flex; }
+.archive-progress-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: var(--text-primary);
+}
+.archive-progress-pct {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-weight: 700;
+    color: var(--accent);
+    flex-shrink: 0;
+}
+.archive-progress-bar {
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.08);
+    overflow: hidden;
+}
+.archive-progress-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 0.25s ease;
+}
+.archive-progress-fill.indeterminate {
+    width: 42% !important;
+    animation: opArcIndet 1.2s ease-in-out infinite;
+}
+@keyframes opArcIndet {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(260%); }
+}
+.archive-progress-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* Inline Cross-Drive Per-File Breakdown inside Transfer Center */
 .cross-files-box {
     margin-top: 10px;
@@ -3009,11 +3063,19 @@ body {
             <label>压缩位置</label>
             <div class="path-select-row">
                 <input type="text" class="modal-input" id="archiveDestInput" value="/" readonly>
-                <button class="btn" onclick="openDirectoryPicker('archiveDestInput')">选择</button>
+                <button class="btn" id="archiveDestPickBtn" onclick="openDirectoryPicker('archiveDestInput')">选择</button>
             </div>
         </div>
+        <div class="archive-progress-box" id="archiveProgressBox">
+            <div class="archive-progress-top">
+                <span id="archiveProgressText">准备压缩...</span>
+                <span class="archive-progress-pct" id="archiveProgressPct">0%</span>
+            </div>
+            <div class="archive-progress-bar"><div class="archive-progress-fill" id="archiveProgressFill"></div></div>
+            <div class="archive-progress-sub" id="archiveProgressSub">正在初始化任务</div>
+        </div>
         <div class="modal-actions">
-            <button class="btn" onclick="hideModal('archiveModal')">取消</button>
+            <button class="btn" id="archiveCancelBtn" onclick="hideModal('archiveModal')">取消</button>
             <button class="btn btn-primary" id="archiveConfirmBtn" onclick="doCompress()">压缩</button>
         </div>
     </div>
@@ -3028,12 +3090,20 @@ body {
             <label>解压位置</label>
             <div class="path-select-row">
                 <input type="text" class="modal-input" id="extractDestInput" value="/" readonly>
-                <button class="btn" onclick="openDirectoryPicker('extractDestInput')">选择</button>
+                <button class="btn" id="extractDestPickBtn" onclick="openDirectoryPicker('extractDestInput')">选择</button>
             </div>
         </div>
+        <div class="archive-progress-box" id="extractProgressBox">
+            <div class="archive-progress-top">
+                <span id="extractProgressText">准备解压...</span>
+                <span class="archive-progress-pct" id="extractProgressPct">0%</span>
+            </div>
+            <div class="archive-progress-bar"><div class="archive-progress-fill" id="extractProgressFill"></div></div>
+            <div class="archive-progress-sub" id="extractProgressSub">正在初始化任务</div>
+        </div>
         <div class="modal-actions">
-            <button class="btn" onclick="hideModal('extractModal')">取消</button>
-            <button class="btn btn-primary" onclick="doExtract()">解压</button>
+            <button class="btn" id="extractCancelBtn" onclick="hideModal('extractModal')">取消</button>
+            <button class="btn btn-primary" id="extractConfirmBtn" onclick="doExtract()">解压</button>
         </div>
     </div>
 </div>
@@ -5380,6 +5450,7 @@ function openCompressModal() {
     document.getElementById('archiveNameInput').value = defaultArchiveName();
     document.getElementById('archiveDestInput').value = curPath || '/';
     setArchiveBusy(false);
+    resetArchiveProgressUI('archive');
     showModal('archiveModal');
     setTimeout(() => document.getElementById('archiveNameInput').select(), 60);
 }
@@ -5393,6 +5464,8 @@ function openExtractModal() {
     extractSourcePath = path;
     document.getElementById('extractSourceText').textContent = f.path;
     document.getElementById('extractDestInput').value = curPath || '/';
+    setExtractBusy(false);
+    resetArchiveProgressUI('extract');
     showModal('extractModal');
 }
 
@@ -5526,11 +5599,168 @@ function makeDownloadTask(f) {
     };
 }
 
+let localArchiveOps = [];
+let activeArchivePollTimer = null;
+let activeExtractPollTimer = null;
+
+function isCloudDriveEmbed() {
+    return !!(window.__OP_DRIVE_KIND && window.__OP_DRIVE_KIND !== 'node');
+}
+
+function notifyParentArchiveJobEvent(job) {
+    if (!window.parent || window.parent === window) return;
+    try {
+        window.parent.postMessage({
+            type: 'omnipulse-archive-job-update',
+            mountId: window.__OP_DRIVE_MOUNT_ID || '',
+            mountName: window.__OP_DRIVE_MOUNT_NAME || '',
+            job: job || null,
+        }, window.location.origin);
+    } catch {}
+}
+
+function resetArchiveProgressUI(prefix) {
+    const box = document.getElementById(prefix + 'ProgressBox');
+    const txt = document.getElementById(prefix + 'ProgressText');
+    const pct = document.getElementById(prefix + 'ProgressPct');
+    const fill = document.getElementById(prefix + 'ProgressFill');
+    const sub = document.getElementById(prefix + 'ProgressSub');
+    if (box) box.classList.remove('show');
+    if (txt) txt.textContent = prefix === 'archive' ? '准备压缩...' : '准备解压...';
+    if (pct) pct.textContent = '0%';
+    if (fill) { fill.classList.remove('indeterminate'); fill.style.width = '0%'; }
+    if (sub) sub.textContent = '';
+}
+
+function updateArchiveProgressUI(prefix, opts = {}) {
+    const box = document.getElementById(prefix + 'ProgressBox');
+    const txt = document.getElementById(prefix + 'ProgressText');
+    const pct = document.getElementById(prefix + 'ProgressPct');
+    const fill = document.getElementById(prefix + 'ProgressFill');
+    const sub = document.getElementById(prefix + 'ProgressSub');
+    if (box) box.classList.add('show');
+    if (txt && opts.text !== undefined) txt.textContent = opts.text;
+    if (pct && opts.pctText !== undefined) pct.textContent = opts.pctText;
+    if (fill) {
+        fill.classList.toggle('indeterminate', !!opts.indeterminate);
+        if (!opts.indeterminate && typeof opts.percent === 'number') {
+            fill.style.width = Math.max(0, Math.min(100, opts.percent)).toFixed(1) + '%';
+        }
+    }
+    if (sub && opts.sub !== undefined) sub.textContent = opts.sub;
+}
+
+function formatCloudArchiveJobSub(job) {
+    if (!job) return '';
+    const parts = [];
+    if (job.total_files > 0) parts.push(`${job.done_files || 0}/${job.total_files} 个文件`);
+    if (job.phase === 'uploading' && job.archive_bytes > 0) {
+        parts.push(`上传 ${fmtSize(job.uploaded_bytes || 0)} / ${fmtSize(job.archive_bytes)}`);
+    } else if (job.done_bytes > 0 && job.total_bytes > 0) {
+        parts.push(`${fmtSize(job.done_bytes)} / ${fmtSize(job.total_bytes)}`);
+    } else if (job.done_bytes > 0) {
+        parts.push(fmtSize(job.done_bytes));
+    }
+    if (job.current_item) parts.push(job.current_item);
+    return parts.join(' · ') || '后台处理中，关闭弹窗仍可在右下角「进度」查看';
+}
+
 function setArchiveBusy(busy) {
     const btn = document.getElementById('archiveConfirmBtn');
-    if (!btn) return;
-    btn.disabled = busy;
-    btn.textContent = busy ? '压缩中...' : '压缩';
+    const cancelBtn = document.getElementById('archiveCancelBtn');
+    const nameIn = document.getElementById('archiveNameInput');
+    const pickBtn = document.getElementById('archiveDestPickBtn');
+    if (btn) {
+        btn.disabled = busy;
+        btn.textContent = busy ? '压缩中...' : '压缩';
+    }
+    if (cancelBtn) cancelBtn.textContent = busy ? '后台继续' : '取消';
+    if (nameIn) nameIn.disabled = busy;
+    if (pickBtn) pickBtn.disabled = busy;
+}
+
+function setExtractBusy(busy) {
+    const btn = document.getElementById('extractConfirmBtn');
+    const cancelBtn = document.getElementById('extractCancelBtn');
+    const pickBtn = document.getElementById('extractDestPickBtn');
+    if (btn) {
+        btn.disabled = busy;
+        btn.textContent = busy ? '解压中...' : '解压';
+    }
+    if (cancelBtn) cancelBtn.textContent = busy ? '后台继续' : '取消';
+    if (pickBtn) pickBtn.disabled = busy;
+}
+
+function watchCloudArchiveJob(jobId, prefix, targetDest) {
+    const isCompress = prefix === 'archive';
+    const clearTimer = () => {
+        if (isCompress && activeArchivePollTimer) { clearInterval(activeArchivePollTimer); activeArchivePollTimer = null; }
+        if (!isCompress && activeExtractPollTimer) { clearInterval(activeExtractPollTimer); activeExtractPollTimer = null; }
+    };
+    clearTimer();
+    let inFlight = false;
+    const poll = async () => {
+        if (inFlight) return;
+        inFlight = true;
+        try {
+            const res = await apiFetch('/api/archive-jobs');
+            const jobs = Array.isArray(res.jobs) ? res.jobs : [];
+            const job = jobs.find(j => j.id === jobId);
+            if (!job) {
+                clearTimer();
+                if (isCompress) setArchiveBusy(false); else setExtractBusy(false);
+                return;
+            }
+            const pctNum = Math.max(0, Math.min(100, Number(job.percent) || 0));
+            updateArchiveProgressUI(prefix, {
+                text: job.phase_text || (isCompress ? '正在压缩...' : '正在解压...'),
+                pctText: `${pctNum.toFixed(0)}%`,
+                percent: pctNum,
+                indeterminate: false,
+                sub: formatCloudArchiveJobSub(job),
+            });
+            notifyParentArchiveJobEvent(job);
+
+            if (job.status === 'done') {
+                clearTimer();
+                if (isCompress) {
+                    setArchiveBusy(false);
+                    hideModal('archiveModal');
+                    archiveSources = [];
+                    selected.clear();
+                } else {
+                    setExtractBusy(false);
+                    hideModal('extractModal');
+                    extractSourcePath = '';
+                }
+                toast(job.message || (isCompress ? '压缩完成' : '解压完成'), 'success');
+                try {
+                    const destDir = job.dest || targetDest || curPath || '/';
+                    if (curPath === destDir) await loadFiles(destDir);
+                } catch {}
+                loadDiskInfo(true);
+            } else if (job.status === 'error' || job.status === 'canceled') {
+                clearTimer();
+                if (isCompress) setArchiveBusy(false); else setExtractBusy(false);
+                updateArchiveProgressUI(prefix, {
+                    text: job.status === 'canceled' ? '已取消' : (isCompress ? '压缩失败' : '解压失败'),
+                    pctText: job.status === 'canceled' ? '已取消' : '失败',
+                    percent: pctNum,
+                    indeterminate: false,
+                    sub: job.error || '任务未完成',
+                });
+                toast(job.error || (job.status === 'canceled' ? '任务已取消' : '操作失败'), job.status === 'canceled' ? 'info' : 'error');
+            }
+        } catch (err) {
+            // Keep polling on transient hiccups
+        } finally {
+            inFlight = false;
+        }
+    };
+    poll();
+    const timer = setInterval(poll, 700);
+    if (isCompress) activeArchivePollTimer = timer;
+    else activeExtractPollTimer = timer;
 }
 
 async function doCompress() {
@@ -5539,6 +5769,65 @@ async function doCompress() {
     const dest = document.getElementById('archiveDestInput').value || '/';
     if (!name) return toast('请输入压缩包名称', 'warning');
     setArchiveBusy(true);
+
+    if (isCloudDriveEmbed()) {
+        updateArchiveProgressUI('archive', {
+            text: '正在提交云盘压缩任务...',
+            pctText: '0%',
+            percent: 2,
+            indeterminate: true,
+            sub: '关闭此弹窗后任务仍会在后台执行，可在右下角「进度」查看',
+        });
+        try {
+            const data = await apiFetch('/api/archive', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sources: archiveSources, dest, name, async: true }),
+            });
+            if (data.async && data.job && data.job.id) {
+                toast('已开始后台压缩，可在右下角「进度」查看', 'info');
+                notifyParentArchiveJobEvent(data.job);
+                watchCloudArchiveJob(data.job.id, 'archive', data.dest || dest);
+                return;
+            }
+            if (!data.success) {
+                setArchiveBusy(false);
+                toast((data.errors || []).join('\n') || '压缩失败', 'error');
+                return;
+            }
+            setArchiveBusy(false);
+            hideModal('archiveModal');
+            archiveSources = [];
+            selected.clear();
+            toast(data.message || '压缩完成', 'success');
+            await loadFiles(data.dest || dest).catch(() => {});
+            loadDiskInfo(true);
+        } catch (e) {
+            setArchiveBusy(false);
+            resetArchiveProgressUI('archive');
+            toast(e.message, 'error');
+        }
+        return;
+    }
+
+    const opId = 'loc_arc_' + Date.now();
+    const op = {
+        id: opId,
+        kind: 'compress',
+        name,
+        status: 'running',
+        percent: 0,
+        phaseText: '正在服务器打包...',
+        startedAt: Date.now(),
+    };
+    localArchiveOps.unshift(op);
+    notifyParentDriveState();
+    updateArchiveProgressUI('archive', {
+        text: '正在服务器本地打包...',
+        pctText: '处理中',
+        indeterminate: true,
+        sub: `目标：${dest.replace(/\/$/, '')}/${name}（可在右下角「进度」查看状态）`,
+    });
     try {
         const data = await apiFetch('/api/archive', {
             method: 'POST',
@@ -5546,9 +5835,17 @@ async function doCompress() {
             body: JSON.stringify({ sources: archiveSources, dest, name }),
         });
         if (!data.success) {
-            toast((data.errors || []).join('\n') || '压缩失败', 'error');
+            op.status = 'error';
+            op.phaseText = '压缩失败';
+            op.error = (data.errors || []).join('；') || '压缩失败';
+            notifyParentDriveState();
+            toast(op.error, 'error');
             return;
         }
+        op.status = 'done';
+        op.percent = 100;
+        op.phaseText = data.message || '压缩完成';
+        notifyParentDriveState();
         hideModal('archiveModal');
         archiveSources = [];
         selected.clear();
@@ -5560,28 +5857,105 @@ async function doCompress() {
         }
         loadDiskInfo(true);
     } catch (e) {
+        op.status = 'error';
+        op.phaseText = '压缩失败';
+        op.error = e.message;
+        notifyParentDriveState();
         toast(e.message, 'error');
     } finally {
         setArchiveBusy(false);
+        setTimeout(() => {
+            localArchiveOps = localArchiveOps.filter(x => x.status === 'running' || (Date.now() - x.startedAt < 120000));
+            notifyParentDriveState();
+        }, 4000);
     }
 }
 
 async function doExtract() {
     if (!extractSourcePath) return toast('请选择要解压的文件', 'warning');
     const dest = document.getElementById('extractDestInput').value || '/';
+    const arcName = extractSourcePath.split('/').filter(Boolean).pop() || extractSourcePath;
+    setExtractBusy(true);
+
+    if (isCloudDriveEmbed()) {
+        updateArchiveProgressUI('extract', {
+            text: '正在提交云盘解压任务...',
+            pctText: '0%',
+            percent: 2,
+            indeterminate: true,
+            sub: '关闭此弹窗后任务仍会在后台执行，可在右下角「进度」查看',
+        });
+        try {
+            const data = await apiFetch('/api/extract', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: extractSourcePath, dest, async: true }),
+            });
+            if (data.async && data.job && data.job.id) {
+                toast('已开始后台解压，可在右下角「进度」查看', 'info');
+                notifyParentArchiveJobEvent(data.job);
+                watchCloudArchiveJob(data.job.id, 'extract', data.dest || dest);
+                return;
+            }
+            setExtractBusy(false);
+            hideModal('extractModal');
+            extractSourcePath = '';
+            toast(data.message || '解压完成', 'success');
+            await loadFiles(data.dest || dest).catch(() => {});
+            loadDiskInfo(true);
+        } catch (e) {
+            setExtractBusy(false);
+            resetArchiveProgressUI('extract');
+            toast(e.message, 'error');
+        }
+        return;
+    }
+
+    const opId = 'loc_ext_' + Date.now();
+    const op = {
+        id: opId,
+        kind: 'extract',
+        name: arcName,
+        status: 'running',
+        percent: 0,
+        phaseText: '正在服务器解压...',
+        startedAt: Date.now(),
+    };
+    localArchiveOps.unshift(op);
+    notifyParentDriveState();
+    updateArchiveProgressUI('extract', {
+        text: '正在服务器本地解压...',
+        pctText: '处理中',
+        indeterminate: true,
+        sub: `目标目录：${dest}（可在右下角「进度」查看状态）`,
+    });
     try {
         const data = await apiFetch('/api/extract', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path: extractSourcePath, dest }),
         });
+        op.status = 'done';
+        op.percent = 100;
+        op.phaseText = data.message || '解压完成';
+        notifyParentDriveState();
         hideModal('extractModal');
         extractSourcePath = '';
         toast(data.message || '解压完成', 'success');
         await loadFiles(data.dest || dest);
         loadDiskInfo(true);
     } catch (e) {
+        op.status = 'error';
+        op.phaseText = '解压失败';
+        op.error = e.message;
+        notifyParentDriveState();
         toast(e.message, 'error');
+    } finally {
+        setExtractBusy(false);
+        setTimeout(() => {
+            localArchiveOps = localArchiveOps.filter(x => x.status === 'running' || (Date.now() - x.startedAt < 120000));
+            notifyParentDriveState();
+        }, 4000);
     }
 }
 
@@ -10050,20 +10424,77 @@ function renderTrashList() {
 }
 
 /* ---- Parent OmniPulse Floating Dock State Sync ---- */
+let _parentStateSyncTimer = null;
 function notifyParentDriveState() {
     if (!window.parent || window.parent === window) return;
     try {
-        const activeLocal = downloadTasks.filter(t => !t.trashed && (t.status === 'downloading' || t.status === 'queued'));
+        const visibleTasks = downloadTasks.filter(t => !t.trashed);
+        const activeLocal = visibleTasks.filter(t => t.status === 'downloading' || t.status === 'queued' || t.status === 'paused');
         const localBps = activeLocal.reduce((sum, t) => sum + (t.status === 'downloading' ? (Number(t.lastBps) || 0) : 0), 0);
+        const localTasks = [];
+        // Include active + recent local node compress/extract ops
+        (localArchiveOps || []).slice(0, 8).forEach(op => {
+            localTasks.push({
+                id: op.id,
+                kind: op.kind, // 'compress' | 'extract'
+                name: op.name || '归档任务',
+                status: op.status === 'running' ? 'running' : op.status,
+                percent: Number(op.percent) || 0,
+                loaded: 0,
+                size: 0,
+                bps: 0,
+                phaseText: op.phaseText || '',
+                error: op.error || '',
+                indeterminate: op.status === 'running',
+            });
+        });
+        // Include upload / remote download / browser download tasks (active first, then recent finished)
+        const sortedTransfer = [...visibleTasks].sort((a, b) => {
+            const aa = (a.status === 'downloading' || a.status === 'queued' || a.status === 'paused') ? 0 : 1;
+            const ba = (b.status === 'downloading' || b.status === 'queued' || b.status === 'paused') ? 0 : 1;
+            if (aa !== ba) return aa - ba;
+            return (b.createdAt || 0) - (a.createdAt || 0);
+        });
+        sortedTransfer.slice(0, 15).forEach(t => {
+            const sz = Number(t.size) || 0;
+            const ld = Number(t.loaded) || 0;
+            const pct = t.status === 'done' ? 100 : (sz > 0 ? Math.min(100, (ld / sz) * 100) : 0);
+            localTasks.push({
+                id: t.id,
+                kind: t.kind || 'download', // 'upload' | 'remote' | 'download'
+                name: t.name || '未命名任务',
+                status: t.status === 'downloading' ? 'running' : (t.status || 'queued'),
+                percent: pct,
+                loaded: ld,
+                size: sz,
+                bps: t.status === 'downloading' ? (Number(t.lastBps) || 0) : 0,
+                phaseText: '',
+                error: t.error || '',
+            });
+        });
+        const runningArchiveCnt = (localArchiveOps || []).filter(op => op.status === 'running').length;
         window.parent.postMessage({
             type: 'omnipulse-drive-state',
             mountId: window.__OP_DRIVE_MOUNT_ID || '',
             mountName: window.__OP_DRIVE_MOUNT_NAME || '',
             curPath: curPath || '/',
             selectedCount: selected.size,
-            activeLocalCount: activeLocal.length,
+            activeLocalCount: activeLocal.length + runningArchiveCnt,
             localBps,
+            localTasks,
         }, window.location.origin);
+
+        // Keep parent progress tab smoothly updated while any upload/download is active
+        const needPulse = activeLocal.some(t => t.status === 'downloading' || t.status === 'queued');
+        if (needPulse && !_parentStateSyncTimer) {
+            _parentStateSyncTimer = setTimeout(() => {
+                _parentStateSyncTimer = null;
+                notifyParentDriveState();
+            }, 650);
+        } else if (!needPulse && _parentStateSyncTimer) {
+            clearTimeout(_parentStateSyncTimer);
+            _parentStateSyncTimer = null;
+        }
     } catch {}
 }
 

@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -188,10 +189,39 @@ func (s *Server) saveCloudPinned(mountID string, pinned []string) {
 	_ = s.store.SetKV(s.cloudPinnedKey(mountID), string(b))
 }
 
+type cachedCloudProvider struct {
+	fingerprint string
+	prov        drive.CloudProvider
+}
+
 func (s *Server) openCloudMountProvider(mount *storage.DriveMountRecord) (drive.CloudProvider, error) {
+	rawCfg := s.decryptSecret(mount.ConfigJSON)
+	sum := sha256.Sum256([]byte(mount.Kind + "\x00" + rawCfg))
+	fp := hex.EncodeToString(sum[:])
+
+	s.cloudProvMu.Lock()
+	if s.cloudProviders != nil {
+		if hit, ok := s.cloudProviders[mount.ID]; ok && hit.fingerprint == fp && hit.prov != nil {
+			s.cloudProvMu.Unlock()
+			return hit.prov, nil
+		}
+	}
+	s.cloudProvMu.Unlock()
+
 	var cfg drive.CloudMountConfig
-	_ = json.Unmarshal([]byte(s.decryptSecret(mount.ConfigJSON)), &cfg)
-	return drive.NewCloudProvider(mount.Kind, cfg)
+	_ = json.Unmarshal([]byte(rawCfg), &cfg)
+	prov, err := drive.NewCloudProvider(mount.Kind, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	s.cloudProvMu.Lock()
+	if s.cloudProviders == nil {
+		s.cloudProviders = make(map[string]cachedCloudProvider)
+	}
+	s.cloudProviders[mount.ID] = cachedCloudProvider{fingerprint: fp, prov: prov}
+	s.cloudProvMu.Unlock()
+	return prov, nil
 }
 
 func (s *Server) serveEmbeddedCloudDriveFastShell(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord, prov drive.CloudProvider) bool {
@@ -412,6 +442,10 @@ func (s *Server) handleEmbedCloudDrive(w http.ResponseWriter, r *http.Request, r
 		s.handleCloudFMArchive(w, r, mount, prov)
 	case r.Method == http.MethodPost && lp == "/api/extract":
 		s.handleCloudFMExtract(w, r, mount, prov)
+	case r.Method == http.MethodGet && lp == "/api/archive-jobs":
+		s.handleCloudFMArchiveJobs(w, r, mount)
+	case r.Method == http.MethodPost && lp == "/api/archive-job-cancel":
+		s.handleCloudFMArchiveJobCancel(w, r, mount)
 	case r.Method == http.MethodGet && lp == "/api/archive-list":
 		s.handleCloudFMArchiveList(w, r, prov)
 	case (r.Method == http.MethodGet || r.Method == http.MethodHead) && lp == "/api/archive-entry":

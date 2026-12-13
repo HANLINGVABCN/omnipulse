@@ -20,7 +20,7 @@ let marqueeEl = null;
 
 let visible = false;
 let expanded = false;
-let activeTab = 'basket'; // 'basket' | 'transfers' | 'quick' | 'tools'
+let activeTab = 'basket'; // 'basket' | 'transfers' | 'progress' | 'tools'
 let transferMode = 'copy'; // 'copy' | 'move'
 let transferUnit = (() => {
   try { return localStorage.getItem(SPEED_UNIT_KEY) === 'Mbps' ? 'Mbps' : 'MB'; } catch { return 'MB'; }
@@ -47,6 +47,12 @@ let transferPollTimer = null;
 let transferPollIntervalMs = 0;
 let prevRunningJobIds = new Set();
 
+// Unified Archive (Compress / Extract) Jobs across all cloud drives
+let archiveJobs = [];
+let archivePollTimer = null;
+let archivePollIntervalMs = 0;
+let prevRunningArchiveIds = new Set();
+
 // Live context reported by active drive view / iframe
 let mountsCache = [];
 let activeDriveContext = {
@@ -56,6 +62,7 @@ let activeDriveContext = {
   selectedCount: 0,
   activeLocalCount: 0,
   localBps: 0,
+  localTasks: [],
 };
 let driveActionsHook = {
   openMountAtPath: null,
@@ -180,7 +187,7 @@ export function registerDriveDockHooks(hooks = {}) {
 export function updateDriveDockMounts(mounts) {
   if (Array.isArray(mounts)) {
     mountsCache = mounts;
-    if (expanded && (activeTab === 'quick' || activeTab === 'tools')) {
+    if (expanded && (activeTab === 'progress' || activeTab === 'tools')) {
       renderShelf();
     }
   }
@@ -259,12 +266,94 @@ async function fetchTransferJobs(silent = true) {
 
     scheduleTransferPoll();
     if (visible) {
-      if (!expanded || activeTab === 'transfers') renderShelf();
+      if (!expanded || activeTab === 'transfers' || activeTab === 'progress') renderShelf();
       else updateShelfTabBadges();
     }
     if (transferModalOpen) renderTransferModal();
   } catch (err) {
-    if (!silent) toast(`刷新传输列表失败：${err.message}`, 'err');
+    if (!silent) toast(`刷新移动列表失败：${err.message}`, 'err');
+  }
+}
+
+async function fetchArchiveJobs(silent = true) {
+  try {
+    const res = await api('/api/drive/archive-jobs');
+    const jobs = Array.isArray(res?.jobs) ? res.jobs : [];
+    const nowRunning = new Set();
+    let reloadMountId = '';
+
+    for (const j of jobs) {
+      if (j.status === 'running') {
+        nowRunning.add(j.id);
+      } else if (prevRunningArchiveIds.has(j.id)) {
+        const label = j.kind === 'extract' ? '解压' : '压缩';
+        if (j.status === 'done') {
+          if (activeDriveContext.mountId !== j.mount_id) {
+            toast(`${j.mount_name || '云盘'} ${label}完成：${j.message || j.name}`, 'ok');
+          }
+          reloadMountId = j.mount_id || '';
+        } else if (j.status === 'error') {
+          if (activeDriveContext.mountId !== j.mount_id) {
+            toast(`${j.mount_name || '云盘'} ${label}失败：${j.error || j.name}`, 'err');
+          }
+        }
+      }
+    }
+    prevRunningArchiveIds = nowRunning;
+    archiveJobs = jobs;
+
+    if (reloadMountId && activeDriveContext.mountId === reloadMountId) {
+      const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+      if (fr && fr.contentWindow) {
+        try {
+          fr.contentWindow.postMessage({ type: 'omnipulse-drive-reload' }, window.location.origin);
+        } catch {}
+      }
+    }
+
+    scheduleArchivePoll();
+    if (visible) {
+      if (!expanded || activeTab === 'progress') renderShelf();
+      else updateShelfTabBadges();
+    }
+  } catch (err) {
+    if (!silent) toast(`刷新压缩/解压进度失败：${err.message}`, 'err');
+  }
+}
+
+function scheduleArchivePoll() {
+  const hasRunning = archiveJobs.some((j) => j.status === 'running');
+  const wantMs = hasRunning ? 850 : ((expanded && activeTab === 'progress') ? 4000 : 0);
+  if (wantMs === archivePollIntervalMs && archivePollTimer) return;
+  if (archivePollTimer) {
+    clearInterval(archivePollTimer);
+    archivePollTimer = null;
+  }
+  archivePollIntervalMs = wantMs;
+  if (wantMs > 0) {
+    archivePollTimer = setInterval(() => fetchArchiveJobs(true), wantMs);
+  }
+}
+
+async function runArchiveJobAction(id, action) {
+  try {
+    const res = await api('/api/drive/archive-jobs/action', {
+      method: 'POST',
+      json: { id, action },
+    });
+    if (Array.isArray(res?.jobs)) {
+      archiveJobs = res.jobs;
+    } else {
+      await fetchArchiveJobs(true);
+      return;
+    }
+    prevRunningArchiveIds = new Set(archiveJobs.filter((j) => j.status === 'running').map((j) => j.id));
+    if (action === 'cancel') toast('已取消归档任务', 'info');
+    else if (action === 'clear_finished') toast('已清除已结束的压缩/解压记录', 'ok');
+    scheduleArchivePoll();
+    renderShelf();
+  } catch (err) {
+    toast(err.message || '操作失败', 'err');
   }
 }
 
@@ -511,13 +600,129 @@ function sendDriveIframeAction(action, extra = {}) {
 
 // ==================== Floating Dock Rendering ====================
 
+function getActiveProgressItems() {
+  const rows = [];
+  const runningArchiveIds = new Set();
+
+  // 1. Cloud archive (compress/extract) jobs across all cloud drives
+  for (const j of archiveJobs) {
+    runningArchiveIds.add(j.id);
+    const isExt = j.kind === 'extract';
+    const pct = j.status === 'done' ? 100 : Math.max(0, Math.min(100, Number(j.percent) || 0));
+    const subParts = [];
+    if (j.mount_name) subParts.push(j.mount_name);
+    if (j.status === 'running') {
+      if (j.phase_text) subParts.push(j.phase_text);
+      if (j.total_files > 0 && j.phase === 'packing') subParts.push(`${j.done_files || 0}/${j.total_files}`);
+      if (j.phase === 'uploading' && j.archive_bytes > 0) subParts.push(`${fmtBytes(j.uploaded_bytes || 0)}/${fmtBytes(j.archive_bytes)}`);
+      else if (j.done_bytes > 0 && j.total_bytes > 0) subParts.push(`${fmtBytes(j.done_bytes)}/${fmtBytes(j.total_bytes)}`);
+    } else if (j.status === 'done') {
+      subParts.push(j.message || (isExt ? '解压完成' : '压缩完成'));
+    } else if (j.status === 'error') {
+      subParts.push(j.error || '失败');
+    } else if (j.status === 'canceled') {
+      subParts.push('已取消');
+    }
+    rows.push({
+      id: j.id,
+      source: 'cloud-archive',
+      kind: isExt ? 'extract' : 'compress',
+      icon: isExt ? '🗂️' : '📦',
+      tag: isExt ? '解压' : '压缩',
+      name: j.name || (isExt ? '解压任务' : '压缩任务'),
+      status: j.status,
+      percent: pct,
+      sub: subParts.join(' · '),
+      mountId: j.mount_id || '',
+      destDir: j.dest || '/',
+      indeterminate: false,
+    });
+  }
+
+  // 2. Current opened drive local tasks (upload / remote download / browser download / local node compress & extract)
+  const localList = Array.isArray(activeDriveContext.localTasks) ? activeDriveContext.localTasks : [];
+  for (const t of localList) {
+    if (runningArchiveIds.has(t.id)) continue;
+    let icon = '📥';
+    let tag = '下载';
+    let tabHint = 'download';
+    if (t.kind === 'upload') { icon = '📤'; tag = '上传'; tabHint = 'upload'; }
+    else if (t.kind === 'remote') { icon = '🌐'; tag = '离线'; tabHint = 'upload'; }
+    else if (t.kind === 'compress') { icon = '📦'; tag = '压缩'; tabHint = ''; }
+    else if (t.kind === 'extract') { icon = '🗂️'; tag = '解压'; tabHint = ''; }
+    const st = t.status === 'downloading' ? 'running' : (t.status || 'queued');
+    const pct = st === 'done' ? 100 : Math.max(0, Math.min(100, Number(t.percent) || 0));
+    const subParts = [];
+    if (activeDriveContext.mountName) subParts.push(activeDriveContext.mountName);
+    if (t.phaseText) subParts.push(t.phaseText);
+    if (t.size > 0) subParts.push(`${fmtBytes(t.loaded || 0)}/${fmtBytes(t.size)}`);
+    else if (t.loaded > 0) subParts.push(fmtBytes(t.loaded));
+    if (st === 'running' && t.bps > 0) subParts.push(fmtSpeed(t.bps));
+    if (st === 'paused') subParts.push('已暂停');
+    if (st === 'error' && t.error) subParts.push(t.error);
+    rows.push({
+      id: t.id,
+      source: 'local',
+      kind: t.kind,
+      icon,
+      tag,
+      name: t.name || '未命名任务',
+      status: st,
+      percent: pct,
+      sub: subParts.join(' · '),
+      tabHint,
+      indeterminate: !!t.indeterminate,
+    });
+  }
+
+  // 3. Cross-drive move/copy summary entries
+  for (const j of transferJobs.slice(0, 8)) {
+    const pct = jobProgressPct(j);
+    const verb = j.mode === 'move' ? '移动' : '复制';
+    const subParts = [`→ ${j.dest_name || ''}:${j.dest_dir || '/'}`];
+    if (j.status === 'running' && j.current_bps > 0) subParts.push(fmtSpeed(j.current_bps));
+    else if (j.status === 'paused') subParts.push('已暂停');
+    else if (j.status === 'done') subParts.push('已完成');
+    else if (j.status === 'error') subParts.push(j.errors?.[0] || '异常');
+    rows.push({
+      id: j.id,
+      source: 'cross',
+      kind: 'cross',
+      icon: '⇄',
+      tag: verb,
+      name: j.source_summary || `跨盘${verb}`,
+      status: j.status,
+      percent: pct,
+      sub: subParts.join(' · '),
+      indeterminate: false,
+    });
+  }
+
+  const weight = (s) => (s === 'running' ? 0 : (s === 'queued' || s === 'paused' ? 1 : 2));
+  rows.sort((a, b) => weight(a.status) - weight(b.status));
+  return rows;
+}
+
+function getActiveProgressCount() {
+  const archiveActive = archiveJobs.filter((j) => j.status === 'running').length;
+  const localActive = Number(activeDriveContext.activeLocalCount || 0);
+  const crossActive = transferJobs.filter((j) => j.status === 'running' || j.status === 'paused').length;
+  return archiveActive + localActive + crossActive;
+}
+
 function updateShelfTabBadges() {
   if (!shelfEl) return;
   const runningCnt = transferJobs.filter((j) => j.status === 'running' || j.status === 'paused').length;
   const tBadge = shelfEl.querySelector('#dockTabTransferBadge');
   if (tBadge) {
     tBadge.textContent = String(runningCnt);
-    tBadge.classList.toggle('has', runningCnt > 0);
+    tBadge.classList.toggle('has-xfr', runningCnt > 0);
+  }
+  const progCnt = getActiveProgressCount();
+  const pBadge = shelfEl.querySelector('#dockTabProgressBadge');
+  if (pBadge) {
+    pBadge.textContent = String(progCnt);
+    pBadge.classList.toggle('has-xfr', progCnt > 0);
   }
 }
 
@@ -690,70 +895,64 @@ function renderDockTransfersTabHTML() {
   `;
 }
 
-function renderDockQuickTabHTML() {
-  const curId = activeDriveContext.mountId;
-  const curPath = activeDriveContext.curPath || '/';
+function renderDockProgressTabHTML() {
+  const rows = getActiveProgressItems();
+  const activeRows = rows.filter((r) => r.status === 'running' || r.status === 'queued' || r.status === 'paused');
+  const hasFinishedArchive = archiveJobs.some((j) => j.status !== 'running');
+
   return `
-    <div class="shelf-body dock-quick-body">
-      <div class="dock-sec-head">
-        <span>⭐ 快捷目录收藏</span>
-        ${curId ? `<button type="button" class="shelf-icon-btn" id="dockBookmarkCurrent">＋ 收藏当前目录</button>` : ''}
+    <div class="dock-subbar">
+      <div class="dock-prog-summary">
+        <span>进行中 <strong>${activeRows.length}</strong></span>
+        <span class="muted">· 共 ${rows.length} 项</span>
       </div>
-      ${bookmarks.length === 0 ? `
-        <div class="dock-empty-inline">打开任意目录后点击右上角「收藏当前目录」，以后一键直达</div>
-      ` : `
-        <div class="dock-chip-list">
-          ${bookmarks.map((b, idx) => `
-            <div class="dock-loc-row" data-jump-loc-mount="${esc(b.mount_id)}" data-jump-loc-path="${esc(b.path)}">
-              <span>⭐</span>
-              <div class="dock-loc-info">
-                <div class="dock-loc-title">${esc(b.mount_name)}</div>
-                <div class="dock-loc-path">${esc(b.path)}</div>
-              </div>
-              <button type="button" class="shelf-item-del" data-del-bm="${idx}" title="取消收藏">×</button>
-            </div>
-          `).join('')}
+      <div class="dock-subbar-right">
+        <button type="button" class="shelf-icon-btn" id="dockRefreshProgress" title="刷新全部进度">↻ 刷新</button>
+        ${hasFinishedArchive ? `<button type="button" class="shelf-icon-btn" id="dockClearArchiveJobs" title="清除已结束的压缩/解压记录">🧹 清归档</button>` : ''}
+      </div>
+    </div>
+    <div class="shelf-body dock-progress-body">
+      ${rows.length === 0 ? `
+        <div class="shelf-empty">
+          <div style="font-size:26px;opacity:0.45">📊</div>
+          <div style="font-weight:600;color:var(--ui-text-2)">暂无进行中的任务</div>
+          <div>下载、上传、离线下载、压缩、解压与跨盘移动的简略进度都会实时汇总在此</div>
         </div>
-      `}
-
-      <div class="dock-sec-head" style="margin-top:8px;">
-        <span>💽 驱动器快速切换 (${mountsCache.length})</span>
-        <button type="button" class="shelf-icon-btn" id="dockGoRoot">🏠 全部</button>
-      </div>
-      <div class="dock-chip-list">
-        ${mountsCache.length === 0 ? `<div class="dock-empty-inline">正在加载驱动器列表...</div>` : mountsCache.map((m) => {
-          const isCur = curId && (m.id === curId || m.node_id === curId);
-          const online = m.kind === 'node'
-            ? (m.enabled && (m.node_status === 'online' || m.mesh_fallback_reachable))
-            : m.enabled !== false;
-          const pct = m.disk_total > 0 ? Math.min(100, Math.round((m.disk_used / m.disk_total) * 100)) : 0;
-          return `
-            <div class="dock-loc-row ${isCur ? 'current' : ''}" data-jump-loc-mount="${esc(m.id)}" data-jump-loc-path="/">
-              <span class="drive-dot ${online ? 'on' : 'off'}"></span>
-              <div class="dock-loc-info">
-                <div class="dock-loc-title">${esc(m.mount_name)}</div>
-                <div class="dock-loc-path">${m.disk_total > 0 ? `已用 ${pct}% · 共 ${fmtBytes(m.disk_total)}` : (m.kind_label || '云盘')}</div>
-              </div>
-              ${isCur ? `<span class="dock-cur-tag">当前</span>` : ''}
+      ` : rows.map((r) => {
+        const isRun = r.status === 'running';
+        const isPaused = r.status === 'paused';
+        const isDone = r.status === 'done';
+        const isErr = r.status === 'error';
+        const isCancel = r.status === 'canceled';
+        const rightTxt = isDone
+          ? '完成'
+          : (isErr ? '失败' : (isCancel ? '已取消' : (isPaused ? '暂停' : (r.indeterminate ? '处理中' : `${r.percent.toFixed(0)}%`))));
+        const fillCls = isDone ? 'done' : (isErr ? 'error' : (isPaused ? 'paused' : (r.indeterminate ? 'indeterminate' : '')));
+        return `
+          <div class="dock-prog-row ${isErr ? 'is-err' : (isDone ? 'is-done' : '')}"
+            data-prog-source="${esc(r.source)}"
+            data-prog-id="${esc(r.id)}"
+            data-prog-tab="${esc(r.tabHint || '')}">
+            <div class="dock-prog-top">
+              <span class="dock-prog-ic">${r.icon}</span>
+              <span class="dock-prog-tag">${esc(r.tag)}</span>
+              <span class="dock-prog-name" title="${esc(r.name)}">${esc(r.name)}</span>
+              <span class="dock-prog-pct ${isErr ? 'err' : (isDone ? 'done' : '')}">${esc(rightTxt)}</span>
+              ${r.source === 'cloud-archive' && isRun ? `<button type="button" class="dock-prog-mini-btn danger" data-arc-act="cancel" data-arc-id="${esc(r.id)}" title="取消任务">✕</button>` : ''}
+              ${r.source === 'cloud-archive' && isDone && r.mountId ? `<button type="button" class="dock-prog-mini-btn" data-arc-open-mount="${esc(r.mountId)}" data-arc-open-dir="${esc(r.destDir || '/')}" title="打开目标目录">📂</button>` : ''}
+              ${r.source === 'cloud-archive' && !isRun ? `<button type="button" class="dock-prog-mini-btn" data-arc-act="delete" data-arc-id="${esc(r.id)}" title="移除记录">×</button>` : ''}
             </div>
-          `;
-        }).join('')}
-      </div>
-
-      ${recentDirs.length > 0 ? `
-        <div class="dock-sec-head" style="margin-top:8px;"><span>🕒 最近访问</span></div>
-        <div class="dock-chip-list">
-          ${recentDirs.slice(0, 5).map((r) => `
-            <div class="dock-loc-row" data-jump-loc-mount="${esc(r.mount_id)}" data-jump-loc-path="${esc(r.path)}">
-              <span>📂</span>
-              <div class="dock-loc-info">
-                <div class="dock-loc-title">${esc(r.mount_name)}</div>
-                <div class="dock-loc-path">${esc(r.path)}</div>
-              </div>
+            <div class="dock-prog-bar">
+              <div class="dock-prog-fill ${fillCls}" style="width:${r.indeterminate ? 40 : r.percent.toFixed(1)}%"></div>
             </div>
-          `).join('')}
-        </div>
-      ` : ''}
+            ${r.sub ? `<div class="dock-prog-sub" title="${esc(r.sub)}">${esc(r.sub)}</div>` : ''}
+          </div>
+        `;
+      }).join('')}
+    </div>
+    <div class="shelf-foot-actions">
+      <button type="button" class="shelf-foot-btn" id="dockProgOpenLocal">📤 本盘传输明细</button>
+      <button type="button" class="shelf-foot-btn primary" id="dockProgOpenCross">⇄ 移动中队列</button>
     </div>
   `;
 }
@@ -824,8 +1023,13 @@ function renderShelf() {
   const pausedJobs = transferJobs.filter((j) => j.status === 'paused');
   const activeCount = runningJobs.length + pausedJobs.length;
   const totalBps = runningJobs.reduce((s, j) => s + (Number(j.current_bps) || 0), 0);
+  const progressActiveCount = getActiveProgressCount();
+  const runningArchiveJob = archiveJobs.find((j) => j.status === 'running') || null;
   const leadJob = runningJobs[0] || pausedJobs[0] || null;
-  const leadPct = leadJob ? jobProgressPct(leadJob) : 0;
+  const leadPct = leadJob
+    ? jobProgressPct(leadJob)
+    : (runningArchiveJob ? Math.max(0, Math.min(100, Number(runningArchiveJob.percent) || 0)) : 0);
+  const showCapProgress = !!(leadJob || runningArchiveJob);
 
   if (!expanded) {
     shelfEl.innerHTML = `
@@ -836,14 +1040,18 @@ function renderShelf() {
           <span class="shelf-pill-badge ${items.length > 0 ? 'has' : ''}">${items.length}</span>
         </button>
         <span class="dock-cap-sep"></span>
-        <button type="button" class="dock-cap-seg ${activeCount > 0 ? 'active-xfr' : ''}" id="dockCapTransfers" title="查看独立传输列表（实时速度/暂停/取消）">
+        <button type="button" class="dock-cap-seg ${activeCount > 0 ? 'active-xfr' : ''}" id="dockCapTransfers" title="查看跨盘移动/复制列表（实时速度/暂停/取消）">
           <span>⇅</span>
-          <span class="dock-cap-txt">${runningJobs.length > 0 ? esc(fmtSpeed(totalBps)) : (pausedJobs.length > 0 ? '已暂停' : '传输')}</span>
+          <span class="dock-cap-txt">${runningJobs.length > 0 ? esc(fmtSpeed(totalBps)) : (pausedJobs.length > 0 ? '已暂停' : '移动中')}</span>
           <span class="shelf-pill-badge ${activeCount > 0 ? 'has-xfr' : ''}">${activeCount}</span>
         </button>
         <span class="dock-cap-sep"></span>
-        <button type="button" class="dock-cap-seg icon-only" id="dockCapQuick" title="快捷切盘 / 收藏 / 工具">⚡</button>
-        ${leadJob ? `<div class="dock-cap-progress"><div class="dock-cap-progress-fill ${leadJob.status === 'paused' ? 'paused' : ''}" style="width:${leadPct.toFixed(1)}%"></div></div>` : ''}
+        <button type="button" class="dock-cap-seg ${progressActiveCount > 0 ? 'active-xfr' : ''}" id="dockCapProgress" title="查看下载、上传、压缩等全部进度">
+          <span>📊</span>
+          <span class="dock-cap-txt">进度</span>
+          <span class="shelf-pill-badge ${progressActiveCount > 0 ? 'has-xfr' : ''}">${progressActiveCount}</span>
+        </button>
+        ${showCapProgress ? `<div class="dock-cap-progress"><div class="dock-cap-progress-fill ${leadJob && leadJob.status === 'paused' ? 'paused' : ''}" style="width:${leadPct.toFixed(1)}%"></div></div>` : ''}
       </div>
     `;
     bindCollapsedEvents();
@@ -854,7 +1062,7 @@ function renderShelf() {
   let bodyHTML = '';
   if (activeTab === 'basket') bodyHTML = renderDockBasketTabHTML();
   else if (activeTab === 'transfers') bodyHTML = renderDockTransfersTabHTML();
-  else if (activeTab === 'quick') bodyHTML = renderDockQuickTabHTML();
+  else if (activeTab === 'progress') bodyHTML = renderDockProgressTabHTML();
   else bodyHTML = renderDockToolsTabHTML();
 
   const sz = clampDockSize(dockSize.width, dockSize.height);
@@ -884,11 +1092,12 @@ function renderShelf() {
           <span class="dock-tab-cnt ${items.length > 0 ? 'has' : ''}">${items.length}</span>
         </button>
         <button type="button" class="dock-tab ${activeTab === 'transfers' ? 'active' : ''}" data-dock-tab="transfers">
-          <span>⇅ 传输</span>
+          <span>⇅ 移动中</span>
           <span class="dock-tab-cnt ${activeCount > 0 ? 'has-xfr' : ''}" id="dockTabTransferBadge">${activeCount}</span>
         </button>
-        <button type="button" class="dock-tab ${activeTab === 'quick' ? 'active' : ''}" data-dock-tab="quick">
-          <span>⚡ 切盘</span>
+        <button type="button" class="dock-tab ${activeTab === 'progress' ? 'active' : ''}" data-dock-tab="progress">
+          <span>📊 进度</span>
+          <span class="dock-tab-cnt ${progressActiveCount > 0 ? 'has-xfr' : ''}" id="dockTabProgressBadge">${progressActiveCount}</span>
         </button>
         <button type="button" class="dock-tab ${activeTab === 'tools' ? 'active' : ''}" data-dock-tab="tools">
           <span>🛠️ 工具</span>
@@ -1270,8 +1479,10 @@ function bindCollapsedEvents() {
     if (target && target.closest('#dockCapTransfers')) {
       activeTab = 'transfers';
       fetchTransferJobs(true);
-    } else if (target && target.closest('#dockCapQuick')) {
-      activeTab = 'quick';
+    } else if (target && target.closest('#dockCapProgress')) {
+      activeTab = 'progress';
+      fetchArchiveJobs(true);
+      fetchTransferJobs(true);
     } else {
       activeTab = 'basket';
     }
@@ -1414,13 +1625,18 @@ function bindExpandedEvents() {
     btn.onclick = () => {
       activeTab = btn.dataset.dockTab;
       if (activeTab === 'transfers') fetchTransferJobs(true);
+      else if (activeTab === 'progress') {
+        fetchArchiveJobs(true);
+        fetchTransferJobs(true);
+      }
+      scheduleArchivePoll();
       renderShelf();
     };
   });
 
   if (activeTab === 'basket') bindBasketTabEvents();
   else if (activeTab === 'transfers') bindTransfersTabEvents();
-  else if (activeTab === 'quick') bindQuickTabEvents();
+  else if (activeTab === 'progress') bindProgressTabEvents();
   else if (activeTab === 'tools') bindToolsTabEvents();
 }
 
@@ -1481,24 +1697,53 @@ function bindTransfersTabEvents() {
   });
 }
 
-function bindQuickTabEvents() {
-  const bmBtn = shelfEl.querySelector('#dockBookmarkCurrent');
-  if (bmBtn) {
-    bmBtn.onclick = () => addBookmark(activeDriveContext.mountId, activeDriveContext.mountName, activeDriveContext.curPath || '/');
+function bindProgressTabEvents() {
+  const refBtn = shelfEl.querySelector('#dockRefreshProgress');
+  if (refBtn) {
+    refBtn.onclick = () => {
+      fetchArchiveJobs(false);
+      fetchTransferJobs(true);
+    };
   }
-  const rootBtn = shelfEl.querySelector('#dockGoRoot');
-  if (rootBtn) rootBtn.onclick = () => navigateTo('drive');
-
-  shelfEl.querySelectorAll('[data-del-bm]').forEach((btn) => {
+  const clrBtn = shelfEl.querySelector('#dockClearArchiveJobs');
+  if (clrBtn) {
+    clrBtn.onclick = () => runArchiveJobAction('', 'clear_finished');
+  }
+  const openLocal = shelfEl.querySelector('#dockProgOpenLocal');
+  if (openLocal) {
+    openLocal.onclick = () => sendDriveIframeAction('transfers', { tab: 'upload' });
+  }
+  const openCross = shelfEl.querySelector('#dockProgOpenCross');
+  if (openCross) {
+    openCross.onclick = () => {
+      activeTab = 'transfers';
+      fetchTransferJobs(true);
+      renderShelf();
+    };
+  }
+  shelfEl.querySelectorAll('[data-arc-act]').forEach((btn) => {
     btn.onclick = (e) => {
       e.stopPropagation();
-      removeBookmark(Number(btn.dataset.delBm));
+      runArchiveJobAction(btn.dataset.arcId || '', btn.dataset.arcAct || 'cancel');
     };
   });
-  shelfEl.querySelectorAll('[data-jump-loc-mount]').forEach((row) => {
+  shelfEl.querySelectorAll('[data-arc-open-mount]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      jumpToDriveLocation(btn.dataset.arcOpenMount, btn.dataset.arcOpenDir || '/');
+    };
+  });
+  shelfEl.querySelectorAll('.dock-prog-row').forEach((row) => {
     row.onclick = (e) => {
       if (e.target.closest('button')) return;
-      jumpToDriveLocation(row.dataset.jumpLocMount, row.dataset.jumpLocPath || '/');
+      const src = row.dataset.progSource;
+      if (src === 'cross') {
+        activeTab = 'transfers';
+        fetchTransferJobs(true);
+        renderShelf();
+      } else if (src === 'local' && row.dataset.progTab) {
+        sendDriveIframeAction('transfers', { tab: row.dataset.progTab });
+      }
     };
   });
 }
@@ -2029,6 +2274,22 @@ function handleWindowMessage(e) {
     return;
   }
 
+  if (msg.type === 'omnipulse-archive-job-update') {
+    if (msg.job && msg.job.id) {
+      const idx = archiveJobs.findIndex((j) => j.id === msg.job.id);
+      if (idx >= 0) archiveJobs[idx] = msg.job;
+      else archiveJobs.unshift(msg.job);
+      if (msg.job.status === 'running') prevRunningArchiveIds.add(msg.job.id);
+    }
+    fetchArchiveJobs(true);
+    scheduleArchivePoll();
+    if (visible) {
+      if (!expanded || activeTab === 'progress') renderShelf();
+      else updateShelfTabBadges();
+    }
+    return;
+  }
+
   if (msg.type === 'omnipulse-drive-state') {
     const prevKey = `${activeDriveContext.mountId}::${activeDriveContext.curPath}`;
     activeDriveContext = {
@@ -2038,13 +2299,16 @@ function handleWindowMessage(e) {
       selectedCount: Number(msg.selectedCount) || 0,
       activeLocalCount: Number(msg.activeLocalCount) || 0,
       localBps: Number(msg.localBps) || 0,
+      localTasks: Array.isArray(msg.localTasks) ? msg.localTasks : (activeDriveContext.localTasks || []),
     };
     const nextKey = `${activeDriveContext.mountId}::${activeDriveContext.curPath}`;
     if (activeDriveContext.mountId && nextKey !== prevKey) {
       recordRecentDir(activeDriveContext.mountId, activeDriveContext.mountName, activeDriveContext.curPath);
     }
-    if (expanded && (activeTab === 'transfers' || activeTab === 'tools' || activeTab === 'quick')) {
+    if (!expanded || activeTab === 'transfers' || activeTab === 'tools' || activeTab === 'progress') {
       renderShelf();
+    } else {
+      updateShelfTabBadges();
     }
     return;
   }
@@ -2170,8 +2434,10 @@ export function clearActiveDriveContext() {
     selectedCount: 0,
     activeLocalCount: 0,
     localBps: 0,
+    localTasks: [],
   };
-  if (expanded && (activeTab === 'quick' || activeTab === 'tools')) renderShelf();
+  if (!expanded || activeTab === 'progress' || activeTab === 'tools') renderShelf();
+  else updateShelfTabBadges();
 }
 
 export function initDriveShelf() {
@@ -2225,6 +2491,7 @@ export function initDriveShelf() {
 
   renderShelf();
   fetchTransferJobs(true);
+  fetchArchiveJobs(true);
 }
 
 export function setDriveShelfVisible(show) {
@@ -2235,6 +2502,7 @@ export function setDriveShelfVisible(show) {
     if (visible) {
       clampShelfIntoViewport();
       fetchTransferJobs(true);
+      fetchArchiveJobs(true);
     }
   }
 }

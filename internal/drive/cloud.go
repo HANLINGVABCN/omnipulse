@@ -487,6 +487,9 @@ type googleDriveProvider struct {
 	cfg          CloudMountConfig
 	client       *http.Client
 	streamClient *http.Client
+	tokMu        sync.Mutex
+	cachedTok    string
+	tokExpiry    time.Time
 }
 
 func newGoogleDriveProvider(cfg CloudMountConfig) (*googleDriveProvider, error) {
@@ -510,6 +513,14 @@ func newGoogleDriveProvider(cfg CloudMountConfig) (*googleDriveProvider, error) 
 
 func (g *googleDriveProvider) token(ctx context.Context) (string, error) {
 	if g.cfg.RefreshToken != "" && g.cfg.ClientID != "" && g.cfg.ClientSecret != "" {
+		g.tokMu.Lock()
+		if g.cachedTok != "" && time.Now().Before(g.tokExpiry) {
+			tok := g.cachedTok
+			g.tokMu.Unlock()
+			return tok, nil
+		}
+		g.tokMu.Unlock()
+
 		form := url.Values{
 			"client_id":     {g.cfg.ClientID},
 			"client_secret": {g.cfg.ClientSecret},
@@ -525,12 +536,23 @@ func (g *googleDriveProvider) token(ctx context.Context) (string, error) {
 		defer func() { _ = resp.Body.Close() }()
 		var out struct {
 			AccessToken string `json:"access_token"`
+			ExpiresIn   int    `json:"expires_in"`
 			Error       string `json:"error_description"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&out)
 		if resp.StatusCode >= 300 || out.AccessToken == "" {
 			return "", fmt.Errorf("Google OAuth2 refresh failed (%d): %s", resp.StatusCode, out.Error)
 		}
+		ttl := time.Duration(out.ExpiresIn) * time.Second
+		if ttl <= 3*time.Minute {
+			ttl = 45 * time.Minute
+		} else {
+			ttl -= 2 * time.Minute
+		}
+		g.tokMu.Lock()
+		g.cachedTok = out.AccessToken
+		g.tokExpiry = time.Now().Add(ttl)
+		g.tokMu.Unlock()
 		return out.AccessToken, nil
 	}
 	return g.cfg.AccessToken, nil
@@ -583,42 +605,55 @@ func (g *googleDriveProvider) List(ctx context.Context, relPath string) ([]Cloud
 		return nil, err
 	}
 	q := fmt.Sprintf("'%s' in parents and trashed = false", dirID)
-	u := "https://www.googleapis.com/drive/v3/files?fields=files(id,name,mimeType,size,modifiedTime)&pageSize=200&q=" + url.QueryEscape(q)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := g.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("Google Drive list failed (%d): %s", resp.StatusCode, string(raw))
-	}
-	var res struct {
-		Files []struct {
-			ID           string `json:"id"`
-			Name         string `json:"name"`
-			MimeType     string `json:"mimeType"`
-			Size         string `json:"size"`
-			ModifiedTime string `json:"modifiedTime"`
-		} `json:"files"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
 	cleanDir := cleanRelPath(relPath)
-	out := make([]CloudEntry, 0, len(res.Files))
-	for _, f := range res.Files {
-		sz, _ := strconv.ParseInt(f.Size, 10, 64)
-		mod, _ := time.Parse(time.RFC3339, f.ModifiedTime)
-		ep := f.Name
-		if cleanDir != "" {
-			ep = cleanDir + "/" + f.Name
+	out := make([]CloudEntry, 0, 64)
+	pageToken := ""
+	for page := 0; page < 200; page++ {
+		u := "https://www.googleapis.com/drive/v3/files?fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&pageSize=200&q=" + url.QueryEscape(q)
+		if pageToken != "" {
+			u += "&pageToken=" + url.QueryEscape(pageToken)
 		}
-		out = append(out, CloudEntry{
-			Name: f.Name, Path: ep, IsDir: f.MimeType == "application/vnd.google-apps.folder", Size: sz, ModTime: mod, Mime: f.MimeType,
-		})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := g.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode >= 300 {
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			_ = resp.Body.Close()
+			return nil, fmt.Errorf("Google Drive list failed (%d): %s", resp.StatusCode, string(raw))
+		}
+		var res struct {
+			NextPageToken string `json:"nextPageToken"`
+			Files         []struct {
+				ID           string `json:"id"`
+				Name         string `json:"name"`
+				MimeType     string `json:"mimeType"`
+				Size         string `json:"size"`
+				ModifiedTime string `json:"modifiedTime"`
+			} `json:"files"`
+		}
+		decErr := json.NewDecoder(resp.Body).Decode(&res)
+		_ = resp.Body.Close()
+		if decErr != nil {
+			return nil, decErr
+		}
+		for _, f := range res.Files {
+			sz, _ := strconv.ParseInt(f.Size, 10, 64)
+			mod, _ := time.Parse(time.RFC3339, f.ModifiedTime)
+			ep := f.Name
+			if cleanDir != "" {
+				ep = cleanDir + "/" + f.Name
+			}
+			out = append(out, CloudEntry{
+				Name: f.Name, Path: ep, IsDir: f.MimeType == "application/vnd.google-apps.folder", Size: sz, ModTime: mod, Mime: f.MimeType,
+			})
+		}
+		if res.NextPageToken == "" {
+			break
+		}
+		pageToken = res.NextPageToken
 	}
 	sortCloudEntries(out)
 	return out, nil
@@ -995,6 +1030,9 @@ type oneDriveProvider struct {
 	cfg          CloudMountConfig
 	client       *http.Client
 	streamClient *http.Client
+	tokMu        sync.Mutex
+	cachedTok    string
+	tokExpiry    time.Time
 }
 
 func newOneDriveProvider(cfg CloudMountConfig) (*oneDriveProvider, error) {
@@ -1024,6 +1062,14 @@ func newOneDriveProvider(cfg CloudMountConfig) (*oneDriveProvider, error) {
 
 func (o *oneDriveProvider) token(ctx context.Context) (string, error) {
 	if o.cfg.RefreshToken != "" && o.cfg.ClientID != "" {
+		o.tokMu.Lock()
+		if o.cachedTok != "" && time.Now().Before(o.tokExpiry) {
+			tok := o.cachedTok
+			o.tokMu.Unlock()
+			return tok, nil
+		}
+		o.tokMu.Unlock()
+
 		form := url.Values{
 			"client_id":     {o.cfg.ClientID},
 			"refresh_token": {o.cfg.RefreshToken},
@@ -1043,12 +1089,23 @@ func (o *oneDriveProvider) token(ctx context.Context) (string, error) {
 		defer func() { _ = resp.Body.Close() }()
 		var out struct {
 			AccessToken string `json:"access_token"`
+			ExpiresIn   int    `json:"expires_in"`
 			Error       string `json:"error_description"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&out)
 		if resp.StatusCode >= 300 || out.AccessToken == "" {
 			return "", fmt.Errorf("OneDrive OAuth2 refresh failed (%d): %s", resp.StatusCode, out.Error)
 		}
+		ttl := time.Duration(out.ExpiresIn) * time.Second
+		if ttl <= 3*time.Minute {
+			ttl = 45 * time.Minute
+		} else {
+			ttl -= 2 * time.Minute
+		}
+		o.tokMu.Lock()
+		o.cachedTok = out.AccessToken
+		o.tokExpiry = time.Now().Add(ttl)
+		o.tokMu.Unlock()
 		return out.AccessToken, nil
 	}
 	return o.cfg.AccessToken, nil

@@ -9,7 +9,7 @@ import {
   registerDriveDockHooks,
   setDriveShelfVisible,
   updateDriveDockMounts,
-} from '../drive-shelf.js?v=100';
+} from '../drive-shelf.js?v=109';
 
 let driveContainer = null;
 let driveMounts = [];
@@ -118,8 +118,74 @@ function closeContextMenu() {
   }
 }
 
+function openDriveSwitcherMenu(currentMountId, x, y) {
+  closeContextMenu();
+  const menu = document.createElement('div');
+  menu.className = 'drive-ctx-menu drive-switcher-menu';
+  const cur = currentMountId
+    ? driveMounts.find((m) => m.id === currentMountId || m.node_id === currentMountId)
+    : (selectedMountKey ? findMountByKey(selectedMountKey) : null);
+
+  menu.innerHTML = `
+    <div class="drive-switcher-head">切换机器 / 云盘</div>
+    <button type="button" class="drive-ctx-item" data-sw-root="1">
+      <span>🏠</span>
+      <span class="drive-sw-name">全部存储（首页）</span>
+    </button>
+    <div class="drive-ctx-sep"></div>
+    <div class="drive-switcher-list">
+      ${driveMounts.length === 0 ? `<div class="muted" style="padding:8px 10px;font-size:12px;">暂无驱动器</div>` : driveMounts.map((item) => {
+        const st = driveStatusInfo(item);
+        const km = kindMeta(item.kind);
+        const isCur = cur && item.id === cur.id;
+        return `
+          <button type="button" class="drive-ctx-item ${isCur ? 'active' : ''}" data-sw-mount="${esc(item.mount_name)}">
+            <span class="drive-dot ${st.led === 'online' ? 'on' : (st.led === 'offline' ? 'err' : 'off')}"></span>
+            <span class="drive-sw-name" title="${esc(item.mount_name)}">${esc(item.mount_name)}</span>
+            <span class="drive-sw-kind">${esc(km.short)}</span>
+            ${isCur ? '<span class="drive-sw-check">✓</span>' : ''}
+          </button>
+        `;
+      }).join('')}
+    </div>
+  `;
+
+  positionMenu(menu, x, y);
+  menu.onclick = (e) => {
+    e.stopPropagation();
+    const rootBtn = e.target.closest('[data-sw-root]');
+    if (rootBtn) {
+      closeContextMenu();
+      navigateTo('drive');
+      return;
+    }
+    const itemBtn = e.target.closest('[data-sw-mount]');
+    if (itemBtn) {
+      const target = itemBtn.dataset.swMount;
+      closeContextMenu();
+      if (target) navigateTo(`drive/${encodeURIComponent(target)}`);
+    }
+  };
+}
+
 document.addEventListener('click', () => closeContextMenu());
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeContextMenu(); });
+window.addEventListener('message', (e) => {
+  if (e.origin !== window.location.origin || !e.data) return;
+  if (e.data.type === 'omnipulse-drive-close-menus') {
+    closeContextMenu();
+    return;
+  }
+  if (e.data.type === 'omnipulse-drive-host-menu') {
+    const fr = driveContainer?.querySelector('iframe[data-embed-frame="drive"]');
+    if (!fr) return;
+    const frRect = fr.getBoundingClientRect();
+    const r = e.data.rect || null;
+    const px = r ? (frRect.left + Number(r.left || 0)) : (frRect.left + Number(e.data.clientX || 0));
+    const py = r ? (frRect.top + Number(r.bottom || 0) + 4) : (frRect.top + Number(e.data.clientY || 0));
+    openDriveSwitcherMenu(e.data.mountId || '', px, py);
+  }
+});
 
 // ==================== Crisp Drive & Cloud SVG Icons ====================
 
@@ -1233,7 +1299,7 @@ function renderDriveOpened(m) {
             <div class="opfm-breadcrumb">
               <a class="opfm-crumb opfm-crumb-home" data-nav href="/drive" title="返回全部存储首页">🏠</a>
               <span class="opfm-crumb-sep">›</span>
-              <span class="opfm-crumb-host">${esc(m.mount_name)}</span>
+              <span class="opfm-crumb-host" id="opfmOpenedHostCrumb" title="右键切换机器/云盘">${esc(m.mount_name)}</span>
               <span class="opfm-crumb-colon">:</span>
               <span class="opfm-crumb opfm-crumb-slash active">/</span>
             </div>
@@ -1263,6 +1329,15 @@ function renderDriveOpened(m) {
     driveContainer.querySelector('#opfmSettingsBtn').onclick = () => openPerDriveWebDAVSettingsModal(m, false);
     driveContainer.querySelector('#btnOpenedRefresh').onclick = () => refreshDriveView(true);
     driveContainer.querySelector('#btnNodeCfg').onclick = () => openNodeDriveCfgModal(m);
+    const hostCrumbNode = driveContainer.querySelector('#opfmOpenedHostCrumb');
+    if (hostCrumbNode) {
+      hostCrumbNode.oncontextmenu = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const r = hostCrumbNode.getBoundingClientRect();
+        openDriveSwitcherMenu(m.id, r.left, r.bottom + 4);
+      };
+    }
     const qBtn = driveContainer.querySelector('#btnQuickEnable');
     if (qBtn) qBtn.onclick = () => openNodeDriveCfgModal(m);
     return;
@@ -1318,4 +1393,13 @@ function renderDriveOpened(m) {
   driveContainer.querySelector('#btnOpenedRefresh').onclick = () => refreshDriveView(true);
   driveContainer.querySelector('#btnCloudCfg').onclick = () => openExternalMountModal(m);
   driveContainer.querySelector('#btnQuickCloudCfg').onclick = () => openExternalMountModal(m);
+  const hostCrumbCloud = driveContainer.querySelector('#opfmOpenedHostCrumb');
+  if (hostCrumbCloud) {
+    hostCrumbCloud.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const r = hostCrumbCloud.getBoundingClientRect();
+      openDriveSwitcherMenu(m.id, r.left, r.bottom + 4);
+    };
+  }
 }

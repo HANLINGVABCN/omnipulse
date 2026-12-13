@@ -26,6 +26,8 @@ func (s *Server) registerDriveMountRoutes() {
 	s.mux.HandleFunc("/api/drive/mounts/", s.requireWebEnabled(s.requireAPIAuth(s.handleDriveMountItem)))
 	s.mux.HandleFunc("/api/drive/transfer", s.requireWebEnabled(s.requireAPIAuth(s.handleDriveTransfer)))
 	s.mux.HandleFunc("/api/drive/transfer/action", s.requireWebEnabled(s.requireAPIAuth(s.handleDriveTransferAction)))
+	s.mux.HandleFunc("/api/drive/archive-jobs", s.requireWebEnabled(s.requireAPIAuth(s.handleDriveArchiveJobs)))
+	s.mux.HandleFunc("/api/drive/archive-jobs/action", s.requireWebEnabled(s.requireAPIAuth(s.handleDriveArchiveJobsAction)))
 }
 
 func driveKindLabel(kind string) string {

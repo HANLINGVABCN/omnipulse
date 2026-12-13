@@ -164,10 +164,27 @@
       }
     });
 
-    // Special highlighted host/drive badge (clicking returns to this drive's "/")
+    // Special highlighted host/drive badge:
+    // - Left click -> return to this drive's root (/)
+    // - Right click -> open machine / drive switcher menu in parent
     nodeRootBtn.className = 'crumb op-crumb-host';
     nodeRootBtn.textContent = MOUNT_NAME;
-    nodeRootBtn.title = `返回「${MOUNT_NAME}」根目录 (/)`;
+    nodeRootBtn.title = `左键返回「${MOUNT_NAME}」根目录 (/) · 右键切换机器/云盘`;
+    nodeRootBtn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = nodeRootBtn.getBoundingClientRect();
+      try {
+        window.parent.postMessage({
+          type: 'omnipulse-drive-host-menu',
+          mountId: MOUNT_ID,
+          mountName: MOUNT_NAME,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+        }, window.location.origin);
+      } catch {}
+    });
 
     // Compact 🏠 button before host badge -> returns to all-drives home (/drive)
     const homeBtn = document.createElement('button');
@@ -424,7 +441,17 @@
       e.preventDefault();
       e.stopPropagation();
     }
+    try {
+      window.parent.postMessage({ type: 'omnipulse-drive-close-menus' }, window.location.origin);
+    } catch {}
   }, true);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      try {
+        window.parent.postMessage({ type: 'omnipulse-drive-close-menus' }, window.location.origin);
+      } catch {}
+    }
+  });
   document.addEventListener('contextmenu', (e) => {
     if (activeIframeDrag || Date.now() < suppressNextCtxUntil) {
       e.preventDefault();
