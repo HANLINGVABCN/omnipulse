@@ -746,6 +746,10 @@ function syncShelfSelectionDOM() {
       ? `📥 ${verb}已选 (${selectedKeys.size})`
       : `📥 ${verb}到此目录`;
   }
+  const selAllBtn = shelfEl.querySelector('#shelfSelectAll');
+  if (selAllBtn) {
+    selAllBtn.textContent = (items.length > 0 && selectedKeys.size === items.length) ? '全不选' : '全选';
+  }
 }
 
 function renderDockBasketTabHTML() {
@@ -759,7 +763,7 @@ function renderDockBasketTabHTML() {
       </div>
       <div class="dock-subbar-right">
         <span class="shelf-sel-chip ${selectedKeys.size > 0 ? '' : 'hidden'}" id="shelfSelCount">${selectedKeys.size > 0 ? `已选 ${selectedKeys.size}` : ''}</span>
-        ${items.length > 0 ? `<button type="button" class="shelf-icon-btn" id="shelfSelectAll">全选</button>` : ''}
+        ${items.length > 0 ? `<button type="button" class="shelf-icon-btn" id="shelfSelectAll">${selectedKeys.size === items.length ? '全不选' : '全选'}</button>` : ''}
         ${items.length > 0 ? `<button type="button" class="shelf-icon-btn danger" id="shelfClearAll" title="仅清空暂存清单，绝不中断正在进行的传输">清空</button>` : ''}
       </div>
     </div>
@@ -1967,18 +1971,15 @@ function bindBasketTabEvents() {
       hideGhost();
 
       if (!draggingOut) {
-        if (e.ctrlKey || e.metaKey) {
-          if (selectedKeys.has(key)) selectedKeys.delete(key);
-          else selectedKeys.add(key);
-        } else if (e.shiftKey && lastClickedIdx >= 0) {
+        if (e.shiftKey && lastClickedIdx >= 0) {
           const lo = Math.min(lastClickedIdx, idx);
           const hi = Math.max(lastClickedIdx, idx);
           for (let i = lo; i <= hi; i++) {
             if (items[i]) selectedKeys.add(itemKey(items[i]));
           }
         } else {
-          selectedKeys.clear();
-          selectedKeys.add(key);
+          if (selectedKeys.has(key)) selectedKeys.delete(key);
+          else selectedKeys.add(key);
         }
         lastClickedIdx = idx;
         syncShelfSelectionDOM();
@@ -2170,7 +2171,7 @@ function clearOutboundHover() {
   }
 }
 
-function updateOutboundHover(px, py, count, allowOverShelf = false) {
+function updateOutboundHover(px, py, count, allowOverShelf = false, mode = transferMode) {
   if (!allowOverShelf && isPointOverShelf(px, py, 0)) {
     clearOutboundHover();
     return;
@@ -2215,6 +2216,7 @@ function updateOutboundHover(px, py, count, allowOverShelf = false) {
           x: px - r.left,
           y: py - r.top,
           count,
+          mode,
         }, window.location.origin);
       } catch {}
       return;
@@ -2357,13 +2359,21 @@ function handleWindowMessage(e) {
     const r = fr.getBoundingClientRect();
     const px = r.left + Number(msg.clientX || 0);
     const py = r.top + Number(msg.clientY || 0);
-    const lbl = msg.items.length === 1
+    const shelfPad = msg.localDropDest ? 0 : (isTouch ? 34 : 20);
+    const overShelf = isPointOverShelf(px, py, shelfPad);
+    const baseLbl = msg.items.length === 1
       ? `${msg.items[0].is_dir ? '📁' : '📄'} ${msg.items[0].name}`
       : `📦 ${msg.items.length} 个项目`;
+    const lbl = overShelf
+      ? `🧺 放入中转篮 · ${baseLbl}`
+      : (msg.localDropLabel ? `📁 移动到「${msg.localDropLabel}」· ${baseLbl}` : baseLbl);
     showGhost(lbl, px, py, isTouch);
+    if (overShelf && fr.contentWindow) {
+      try { fr.contentWindow.postMessage({ type: 'omnipulse-local-drop-clear' }, window.location.origin); } catch {}
+    }
     if (shelfEl) {
       shelfEl.classList.add('shelf-drop-ready');
-      shelfEl.classList.toggle('shelf-drop-hot', isPointOverShelf(px, py, isTouch ? 34 : 20));
+      shelfEl.classList.toggle('shelf-drop-hot', overShelf);
     }
     return;
   }
@@ -2374,12 +2384,20 @@ function handleWindowMessage(e) {
     const r = fr.getBoundingClientRect();
     const px = r.left + Number(msg.clientX || 0);
     const py = r.top + Number(msg.clientY || 0);
-    const lbl = inboundDrag.items.length === 1
+    const shelfPad = msg.localDropDest ? 0 : (isTouch ? 34 : 20);
+    const overShelf = isPointOverShelf(px, py, shelfPad);
+    const baseLbl = inboundDrag.items.length === 1
       ? `${inboundDrag.items[0].is_dir ? '📁' : '📄'} ${inboundDrag.items[0].name}`
       : `📦 ${inboundDrag.items.length} 个项目`;
+    const lbl = overShelf
+      ? `🧺 放入中转篮 · ${baseLbl}`
+      : (msg.localDropLabel ? `📁 移动到「${msg.localDropLabel}」· ${baseLbl}` : baseLbl);
     showGhost(lbl, px, py, isTouch);
+    if (overShelf && fr.contentWindow) {
+      try { fr.contentWindow.postMessage({ type: 'omnipulse-local-drop-clear' }, window.location.origin); } catch {}
+    }
     if (shelfEl) {
-      shelfEl.classList.toggle('shelf-drop-hot', isPointOverShelf(px, py, isTouch ? 34 : 20));
+      shelfEl.classList.toggle('shelf-drop-hot', overShelf);
     }
     return;
   }
@@ -2393,13 +2411,23 @@ function handleWindowMessage(e) {
     const r = fr.getBoundingClientRect();
     const px = r.left + Number(msg.clientX || 0);
     const py = r.top + Number(msg.clientY || 0);
-    const hit = isPointOverShelf(px, py, isTouch ? 34 : 20);
+    const shelfPad = msg.localDropDest ? 0 : (isTouch ? 34 : 20);
+    const hit = isPointOverShelf(px, py, shelfPad);
     if (shelfEl) shelfEl.classList.remove('shelf-drop-ready', 'shelf-drop-hot');
     if (hit) {
       const added = addItemsToShelf(dragged);
       if (added > 0) toast(`已放入中转篮（+${added} 项）`, 'ok');
       else toast('所选项目已在中转篮中', 'info');
       setUnderlyingHoverSuppressed(true);
+    } else if (msg.localDropDest && fr.contentWindow) {
+      setUnderlyingHoverSuppressed(false);
+      try {
+        fr.contentWindow.postMessage({
+          type: 'omnipulse-local-move-execute',
+          sources: dragged.map((it) => it.path).filter(Boolean),
+          dest: msg.localDropDest,
+        }, window.location.origin);
+      } catch {}
     } else {
       setUnderlyingHoverSuppressed(false);
     }
@@ -2464,12 +2492,17 @@ export function initDriveShelf() {
 
   window.addEventListener('mousemove', (ev) => {
     if (!inboundDrag) return;
-    const lbl = inboundDrag.items.length === 1
+    const overShelf = isPointOverShelf(ev.clientX, ev.clientY, 20);
+    const baseLbl = inboundDrag.items.length === 1
       ? `${inboundDrag.items[0].is_dir ? '📁' : '📄'} ${inboundDrag.items[0].name}`
       : `📦 ${inboundDrag.items.length} 个项目`;
-    showGhost(lbl, ev.clientX, ev.clientY);
+    showGhost(overShelf ? `🧺 放入中转篮 · ${baseLbl}` : baseLbl, ev.clientX, ev.clientY);
+    const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+    if (fr && fr.contentWindow) {
+      try { fr.contentWindow.postMessage({ type: 'omnipulse-local-drop-clear' }, window.location.origin); } catch {}
+    }
     if (shelfEl) {
-      shelfEl.classList.toggle('shelf-drop-hot', isPointOverShelf(ev.clientX, ev.clientY, 20));
+      shelfEl.classList.toggle('shelf-drop-hot', overShelf);
     }
   }, true);
   window.addEventListener('mouseup', (ev) => {
@@ -2477,6 +2510,10 @@ export function initDriveShelf() {
     const dragged = inboundDrag.items;
     inboundDrag = null;
     hideGhost();
+    const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+    if (fr && fr.contentWindow) {
+      try { fr.contentWindow.postMessage({ type: 'omnipulse-local-drop-clear' }, window.location.origin); } catch {}
+    }
     const hit = isPointOverShelf(ev.clientX, ev.clientY, 20);
     if (shelfEl) shelfEl.classList.remove('shelf-drop-ready', 'shelf-drop-hot');
     if (hit) {

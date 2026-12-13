@@ -123,6 +123,12 @@ html.op-shelf-suppress-hover #fileList .file-item.pinned:not(.selected):hover {
   transform: scale(1.01);
 }
 
+#breadcrumb .crumb.op-drop-crumb-hot {
+  outline: 2px solid var(--accent, #5ea2ff) !important;
+  background: color-mix(in srgb, var(--accent, #5ea2ff) 24%, transparent) !important;
+  color: var(--accent, #5ea2ff) !important;
+}
+
 .op-shelf-drop-banner {
   position: fixed;
   left: 50%;

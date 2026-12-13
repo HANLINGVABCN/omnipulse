@@ -323,6 +323,14 @@
       } catch {}
     } else if (e.data.type === 'omnipulse-shelf-drop-hover') {
       handleShelfDropHover(e.data);
+    } else if (e.data.type === 'omnipulse-local-drop-clear') {
+      clearLocalDropVisuals();
+    } else if (e.data.type === 'omnipulse-local-move-execute') {
+      clearLocalDropVisuals();
+      const fm = window.__OP_FM;
+      if (fm && typeof fm.movePathsToDir === 'function' && Array.isArray(e.data.sources) && e.data.dest) {
+        fm.movePathsToDir(e.data.sources, e.data.dest);
+      }
     } else if (e.data.type === 'omnipulse-shelf-hover-suppress') {
       shelfPointerActive = !!e.data.suppressed;
       document.documentElement.classList.toggle('op-shelf-suppress-hover', shelfPointerActive || activeIframeDrag);
@@ -351,11 +359,38 @@
     }
   });
 
-  // ==================== Cross-Drive Floating Shelf Drag Bridge ====================
+  // ==================== Cross-Drive Floating Shelf & Local Folder Drag Bridge ====================
   let dropBannerEl = null;
   let lastHotFolderEl = null;
+  let lastHotCrumbEl = null;
+  let activeLocalDropEl = null;
+  let activeLocalDropTarget = null;
   let shelfPointerActive = false;
   let activeIframeDrag = false;
+
+  function normalizeDrivePath(p) {
+    const clean = ('/' + String(p || '/').replace(/^\/+|\/+$/g, '')).replace(/\/+$/, '');
+    return clean || '/';
+  }
+
+  function parentDrivePath(p) {
+    const clean = normalizeDrivePath(p);
+    if (clean === '/') return '/';
+    const idx = clean.lastIndexOf('/');
+    return idx <= 0 ? '/' : clean.slice(0, idx);
+  }
+
+  function isValidLocalMoveTarget(srcPaths, destDir) {
+    if (!Array.isArray(srcPaths) || !srcPaths.length || !destDir) return false;
+    const dst = normalizeDrivePath(destDir);
+    return srcPaths.every((raw) => {
+      const src = normalizeDrivePath(raw);
+      if (!src || src === '/') return false;
+      if (dst === src || dst.startsWith(src + '/')) return false;
+      if (parentDrivePath(src) === dst) return false;
+      return true;
+    });
+  }
 
   document.addEventListener('mousemove', () => {
     if (!shelfPointerActive && !activeIframeDrag && document.documentElement.classList.contains('op-shelf-suppress-hover')) {
@@ -376,9 +411,83 @@
       lastHotFolderEl.classList.remove('op-drop-folder-hot');
       lastHotFolderEl = null;
     }
+    if (lastHotCrumbEl) {
+      lastHotCrumbEl.classList.remove('op-drop-crumb-hot');
+      lastHotCrumbEl = null;
+    }
     const browser = document.getElementById('browserPage');
     if (browser) browser.classList.remove('op-drop-area-hot');
     if (dropBannerEl) dropBannerEl.classList.remove('show');
+  }
+
+  function clearLocalDropVisuals() {
+    if (activeLocalDropEl) {
+      activeLocalDropEl.classList.remove('op-drop-folder-hot', 'op-drop-crumb-hot');
+      activeLocalDropEl = null;
+    }
+    activeLocalDropTarget = null;
+    if (dropBannerEl && !lastHotFolderEl && !lastHotCrumbEl) {
+      dropBannerEl.classList.remove('show');
+    }
+  }
+
+  function resolveLocalDropTarget(x, y, draggedPaths) {
+    const fm = window.__OP_FM;
+    const allFiles = (fm && typeof fm.getFiles === 'function') ? (fm.getFiles() || []) : [];
+    try {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !hit.closest) return null;
+      const itemEl = hit.closest('#fileList .file-item');
+      if (itemEl && itemEl.dataset.path) {
+        const meta = allFiles.find((f) => f && f.path === itemEl.dataset.path);
+        if (meta && meta.isDir && isValidLocalMoveTarget(draggedPaths, meta.path)) {
+          return {
+            el: itemEl,
+            destDir: normalizeDrivePath(meta.path),
+            label: meta.name || meta.path,
+            isCrumb: false,
+          };
+        }
+        return null;
+      }
+      const crumbEl = hit.closest('#breadcrumb .crumb[data-nav-path]');
+      if (crumbEl) {
+        const navPath = normalizeDrivePath(crumbEl.getAttribute('data-nav-path') || '/');
+        if (isValidLocalMoveTarget(draggedPaths, navPath)) {
+          return {
+            el: crumbEl,
+            destDir: navPath,
+            label: navPath === '/' ? `${MOUNT_NAME || ''}:/` : navPath,
+            isCrumb: true,
+          };
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  function updateLocalDropHover(x, y, draggedItems) {
+    const srcPaths = (draggedItems || []).map((it) => it && it.path).filter(Boolean);
+    const hit = resolveLocalDropTarget(x, y, srcPaths);
+    if (activeLocalDropEl && activeLocalDropEl !== (hit && hit.el)) {
+      activeLocalDropEl.classList.remove('op-drop-folder-hot', 'op-drop-crumb-hot');
+    }
+    if (!hit) {
+      activeLocalDropEl = null;
+      activeLocalDropTarget = null;
+      if (dropBannerEl) dropBannerEl.classList.remove('show');
+      return null;
+    }
+    activeLocalDropEl = hit.el;
+    activeLocalDropTarget = hit;
+    hit.el.classList.add(hit.isCrumb ? 'op-drop-crumb-hot' : 'op-drop-folder-hot');
+    const banner = ensureDropBanner();
+    const cnt = srcPaths.length || 1;
+    banner.textContent = hit.isCrumb
+      ? `松手移动 ${cnt} 项到目录「${hit.label}」`
+      : `松手移动 ${cnt} 项到文件夹「${hit.label}」`;
+    banner.classList.add('show');
+    return hit;
   }
 
   function handleShelfDropHover(msg) {
@@ -392,6 +501,7 @@
 
     let destDir = curPath;
     let folderEl = null;
+    let crumbEl = null;
     try {
       const hit = document.elementFromPoint(msg.x, msg.y);
       const itemEl = hit && hit.closest ? hit.closest('#fileList .file-item') : null;
@@ -401,16 +511,29 @@
           folderEl = itemEl;
           destDir = meta.path;
         }
+      } else {
+        const cEl = hit && hit.closest ? hit.closest('#breadcrumb .crumb[data-nav-path]') : null;
+        if (cEl) {
+          crumbEl = cEl;
+          destDir = normalizeDrivePath(cEl.getAttribute('data-nav-path') || '/');
+        }
       }
     } catch {}
 
     if (lastHotFolderEl && lastHotFolderEl !== folderEl) {
       lastHotFolderEl.classList.remove('op-drop-folder-hot');
     }
+    if (lastHotCrumbEl && lastHotCrumbEl !== crumbEl) {
+      lastHotCrumbEl.classList.remove('op-drop-crumb-hot');
+    }
     lastHotFolderEl = folderEl;
+    lastHotCrumbEl = crumbEl;
     const browser = document.getElementById('browserPage');
     if (folderEl) {
       folderEl.classList.add('op-drop-folder-hot');
+      if (browser) browser.classList.remove('op-drop-area-hot');
+    } else if (crumbEl) {
+      crumbEl.classList.add('op-drop-crumb-hot');
       if (browser) browser.classList.remove('op-drop-area-hot');
     } else if (browser) {
       browser.classList.add('op-drop-area-hot');
@@ -418,10 +541,11 @@
 
     const banner = ensureDropBanner();
     const cnt = Number(msg.count || 1);
+    const verb = msg.mode === 'move' ? '移动' : '复制';
     const labelDir = destDir === '/' ? '/' : destDir;
-    banner.textContent = folderEl
-      ? `松手复制 ${cnt} 项到文件夹「${MOUNT_NAME}:${labelDir}」`
-      : `松手复制 ${cnt} 项到当前目录「${MOUNT_NAME}:${labelDir}」`;
+    banner.textContent = (folderEl || crumbEl)
+      ? `松手${verb} ${cnt} 项到文件夹「${MOUNT_NAME}:${labelDir}」`
+      : `松手${verb} ${cnt} 项到当前目录「${MOUNT_NAME}:${labelDir}」`;
     banner.classList.add('show');
 
     try {
@@ -516,33 +640,40 @@
     const startX = e.clientX;
     const startY = e.clientY;
     let dragging = false;
+    let draggedItems = [];
 
     const onMove = (ev) => {
       if (!dragging) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 7) return;
         dragging = true;
-        const items = buildItemsForPressedPath(pressedPath);
-        if (!items.length) {
+        draggedItems = buildItemsForPressedPath(pressedPath);
+        if (!draggedItems.length) {
           cleanup();
           return;
         }
         document.body.style.userSelect = 'none';
         activeIframeDrag = true;
         document.documentElement.classList.add('op-shelf-suppress-hover');
+        const localHit = updateLocalDropHover(ev.clientX, ev.clientY, draggedItems);
         try {
           window.parent.postMessage({
             type: 'omnipulse-shelf-drag-start',
-            items,
+            items: draggedItems,
             clientX: ev.clientX,
             clientY: ev.clientY,
+            localDropDest: localHit ? localHit.destDir : '',
+            localDropLabel: localHit ? localHit.label : '',
           }, window.location.origin);
         } catch {}
       } else {
+        const localHit = updateLocalDropHover(ev.clientX, ev.clientY, draggedItems);
         try {
           window.parent.postMessage({
             type: 'omnipulse-shelf-drag-move',
             clientX: ev.clientX,
             clientY: ev.clientY,
+            localDropDest: localHit ? localHit.destDir : '',
+            localDropLabel: localHit ? localHit.label : '',
           }, window.location.origin);
         } catch {}
       }
@@ -558,6 +689,9 @@
     };
 
     const onUp = (ev) => {
+      const localHit = dragging ? (updateLocalDropHover(ev.clientX, ev.clientY, draggedItems) || activeLocalDropTarget) : null;
+      const finalLocalDest = localHit ? localHit.destDir : '';
+      clearLocalDropVisuals();
       cleanup();
       if (!dragging) return;
       // Keep hover suppressed until mouse actually moves back into iframe outside the shelf
@@ -568,11 +702,13 @@
           type: 'omnipulse-shelf-drag-end',
           clientX: ev.clientX,
           clientY: ev.clientY,
+          localDropDest: finalLocalDest,
         }, window.location.origin);
       } catch {}
     };
 
     const onCancel = () => {
+      clearLocalDropVisuals();
       cleanup();
       if (!dragging) return;
       try {
@@ -608,6 +744,7 @@
     let lastY = startY;
     let dragArmed = false;
     let dragging = false;
+    let draggedItems = [];
     let armTimer = null;
     let ctxGuardTimer = null;
     let scrollAborted = false;
@@ -653,6 +790,7 @@
         cleanup();
         return;
       }
+      draggedItems = items;
       dragging = true;
       activeIframeDrag = true;
       window.__OP_SHELF_DRAGGING = true;
@@ -663,6 +801,7 @@
       try {
         if (navigator.vibrate) navigator.vibrate(20);
       } catch {}
+      const localHit = updateLocalDropHover(lastX, lastY, draggedItems);
       try {
         window.parent.postMessage({
           type: 'omnipulse-shelf-drag-start',
@@ -670,6 +809,8 @@
           clientX: lastX,
           clientY: lastY,
           isTouch: true,
+          localDropDest: localHit ? localHit.destDir : '',
+          localDropLabel: localHit ? localHit.label : '',
         }, window.location.origin);
       } catch {}
     };
@@ -723,12 +864,15 @@
         return;
       }
       ev.preventDefault();
+      const localHit = updateLocalDropHover(lastX, lastY, draggedItems);
       try {
         window.parent.postMessage({
           type: 'omnipulse-shelf-drag-move',
           clientX: lastX,
           clientY: lastY,
           isTouch: true,
+          localDropDest: localHit ? localHit.destDir : '',
+          localDropLabel: localHit ? localHit.label : '',
         }, window.location.origin);
       } catch {}
     };
@@ -740,6 +884,9 @@
         lastX = ct.clientX;
         lastY = ct.clientY;
       }
+      const localHit = wasDragging ? (updateLocalDropHover(lastX, lastY, draggedItems) || activeLocalDropTarget) : null;
+      const finalLocalDest = localHit ? localHit.destDir : '';
+      clearLocalDropVisuals();
       cleanup();
       if (!wasDragging) return;
       ev.preventDefault();
@@ -751,12 +898,14 @@
           clientX: lastX,
           clientY: lastY,
           isTouch: true,
+          localDropDest: finalLocalDest,
         }, window.location.origin);
       } catch {}
     };
 
     const onTouchCancel = () => {
       const wasDragging = dragging;
+      clearLocalDropVisuals();
       cleanup();
       if (!wasDragging) return;
       try {

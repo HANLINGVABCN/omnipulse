@@ -10512,9 +10512,52 @@ updateTransferBadge = function() {
     notifyParentDriveState();
 };
 
+async function movePathsToDir(sources, destDir) {
+    const cleanDest = ('/' + String(destDir || '/').replace(/^\/+|\/+$/g, '')).replace(/\/+$/, '') || '/';
+    const parentOf = (p) => {
+        const clean = ('/' + String(p || '').replace(/^\/+|\/+$/g, '')).replace(/\/+$/, '') || '/';
+        if (clean === '/') return '/';
+        const idx = clean.lastIndexOf('/');
+        return idx <= 0 ? '/' : clean.slice(0, idx);
+    };
+    const validSources = (Array.isArray(sources) ? sources : [])
+        .map(s => ('/' + String(s || '').replace(/^\/+|\/+$/g, '')).replace(/\/+$/, ''))
+        .filter(s => s && s !== '/' && s !== cleanDest && !cleanDest.startsWith(s + '/') && parentOf(s) !== cleanDest);
+    if (!validSources.length) return false;
+
+    const destLabel = cleanDest === '/' ? '/' : (cleanDest.split('/').filter(Boolean).pop() || cleanDest);
+    let slowHintTimer = setTimeout(() => {
+        slowHintTimer = null;
+        toast(`正在移动 ${validSources.length} 项到「${destLabel}」...`, 'info');
+    }, 300);
+
+    try {
+        const data = await apiFetch('/api/move', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sources: validSources, dest: cleanDest, renames: {} }),
+        });
+        if (slowHintTimer) { clearTimeout(slowHintTimer); slowHintTimer = null; }
+        if (data && data.success) {
+            validSources.forEach(s => selected.delete(s));
+            toast(`已移动 ${validSources.length} 项到「${destLabel}」`, 'success');
+        } else {
+            toast(((data && data.errors) || ['移动失败']).join('\n'), 'error');
+        }
+        await loadFiles(curPath);
+        loadDiskInfo(true);
+        return !!(data && data.success);
+    } catch (e) {
+        if (slowHintTimer) { clearTimeout(slowHintTimer); slowHintTimer = null; }
+        toast(e.message || '移动失败', 'error');
+        return false;
+    }
+}
+
 // Expose rich commands to embed-drive-bridge.js
 Object.assign(window.__OP_FM, {
     loadFiles: (p) => loadFiles(p || '/'),
+    movePathsToDir: (sources, destDir) => movePathsToDir(sources, destDir),
     openUploadModal: (tab) => openUploadModal(tab || 'files'),
     openCreateModal: () => openCreateModal(),
     openDownloadPage: (tab) => { openDownloadPage(); if (tab) setTransferTab(tab); },
