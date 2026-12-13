@@ -35,6 +35,60 @@
   color: var(--text-primary);
 }
 
+/* Embedded breadcrumb: 🏠 › [host]: / sub / ... */
+#breadcrumb {
+  gap: 2px;
+}
+#breadcrumb .op-crumb-home {
+  padding: 2px 6px;
+  font-size: 0.84rem;
+  line-height: 1.2;
+}
+#breadcrumb .op-crumb-home-sep {
+  margin: 0 2px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+#breadcrumb .op-crumb-host {
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.77rem;
+  font-weight: 600;
+  color: var(--accent, #818cf8);
+  background: color-mix(in srgb, var(--accent, #818cf8) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, #818cf8) 36%, transparent);
+  line-height: 1.35;
+}
+#breadcrumb .op-crumb-host:hover {
+  color: var(--accent, #818cf8);
+  background: color-mix(in srgb, var(--accent, #818cf8) 22%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #818cf8) 54%, transparent);
+}
+#breadcrumb .op-crumb-colon {
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  font-size: 0.82rem;
+  margin: 0 1px 0 3px;
+  user-select: none;
+}
+#breadcrumb .op-crumb-slash {
+  padding: 2px 6px;
+  min-width: 20px;
+  justify-content: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 700;
+  font-size: 0.84rem;
+  line-height: 1.25;
+}
+#breadcrumb .op-crumb-path-sep {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin: 0 1px;
+}
+
 /* External cloud drives hide only local VPS .trash folder button */
 html[data-op-drive-cloud="1"] button[onclick="openFileTrashPage()"] {
   display: none !important;

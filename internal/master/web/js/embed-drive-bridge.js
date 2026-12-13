@@ -138,8 +138,10 @@
     }
   }, true);
 
-  // Seamlessly prepend OmniPulse unified "🏠 根目录" before this machine's root crumb
-  // inside webdav-filemanager's OWN #breadcrumb bar (zero duplicate path bars!).
+  // Seamlessly transform webdav-filemanager's #breadcrumb into:
+  //   🏠 › [hostdzire]: / [sub1] / [sub2]
+  // - Click 🏠 -> return to OmniPulse all-drives home (/drive)
+  // - Click [hostdzire] or / -> navigate to this drive's root (/)
   function enhanceBreadcrumb() {
     const bc = document.getElementById('breadcrumb');
     if (!bc || !MOUNT_NAME) return;
@@ -147,14 +149,35 @@
     const nodeRootBtn = bc.querySelector('.crumb[data-nav-path="/"]');
     if (!nodeRootBtn) return;
 
-    nodeRootBtn.textContent = MOUNT_NAME;
+    const subCrumbs = bc.querySelectorAll('.crumb[data-nav-path]:not([data-nav-path="/"])');
+    const isAtRoot = subCrumbs.length === 0;
 
-    const rootBtn = document.createElement('button');
-    rootBtn.type = 'button';
-    rootBtn.className = 'crumb';
-    rootBtn.setAttribute('data-op-root-crumb', '1');
-    rootBtn.textContent = '🏠 根目录';
-    rootBtn.addEventListener('click', (e) => {
+    // Remove the original separator directly after the root crumb (replaced by explicit "/" root crumb)
+    // and convert remaining path separators to "/"
+    const origSeps = Array.from(bc.querySelectorAll('.crumb-sep'));
+    origSeps.forEach((sepEl, idx) => {
+      if (idx === 0 && sepEl.previousElementSibling === nodeRootBtn) {
+        sepEl.remove();
+      } else {
+        sepEl.textContent = '/';
+        sepEl.classList.add('op-crumb-path-sep');
+      }
+    });
+
+    // Special highlighted host/drive badge (clicking returns to this drive's "/")
+    nodeRootBtn.className = 'crumb op-crumb-host';
+    nodeRootBtn.textContent = MOUNT_NAME;
+    nodeRootBtn.title = `返回「${MOUNT_NAME}」根目录 (/)`;
+
+    // Compact 🏠 button before host badge -> returns to all-drives home (/drive)
+    const homeBtn = document.createElement('button');
+    homeBtn.type = 'button';
+    homeBtn.className = 'crumb op-crumb-home';
+    homeBtn.setAttribute('data-op-root-crumb', '1');
+    homeBtn.textContent = '🏠';
+    homeBtn.title = '返回全部存储首页';
+    homeBtn.setAttribute('aria-label', '返回全部存储首页');
+    homeBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       try {
@@ -162,12 +185,25 @@
       } catch {}
     });
 
-    const sep = document.createElement('span');
-    sep.className = 'crumb-sep';
-    sep.textContent = '›';
+    const homeSep = document.createElement('span');
+    homeSep.className = 'crumb-sep op-crumb-home-sep';
+    homeSep.textContent = '›';
 
-    bc.insertBefore(sep, nodeRootBtn);
-    bc.insertBefore(rootBtn, sep);
+    const colon = document.createElement('span');
+    colon.className = 'op-crumb-colon';
+    colon.textContent = ':';
+
+    const slashBtn = document.createElement('button');
+    slashBtn.type = 'button';
+    slashBtn.className = 'crumb op-crumb-slash' + (isAtRoot ? ' active' : '');
+    slashBtn.setAttribute('data-nav-path', '/');
+    slashBtn.textContent = '/';
+    slashBtn.title = `当前驱动器根目录 (${MOUNT_NAME}:/)`;
+
+    bc.insertBefore(homeSep, nodeRootBtn);
+    bc.insertBefore(homeBtn, homeSep);
+    nodeRootBtn.insertAdjacentElement('afterend', colon);
+    colon.insertAdjacentElement('afterend', slashBtn);
   }
 
   function wireHeaderControls() {

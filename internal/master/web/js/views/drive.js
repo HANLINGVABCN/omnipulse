@@ -21,8 +21,9 @@ let activeCloudPath = '';
 let activeCtxMenu = null;
 let searchQuery = '';
 let kindFilter = 'all'; // 'all' | 'node' | 'cloud'
+const ROOT_VIEW_STORAGE_KEY = 'omnipulse_drive_root_view';
 let viewMode = (() => {
-  try { return localStorage.getItem('omnipulse_drive_view') === 'list' ? 'list' : 'grid'; } catch { return 'grid'; }
+  try { return localStorage.getItem(ROOT_VIEW_STORAGE_KEY) === 'list' ? 'list' : 'grid'; } catch { return 'grid'; }
 })();
 
 window.addEventListener('omnipulse-transfers-updated', (e) => {
@@ -324,7 +325,7 @@ function renderDriveListHTML(list) {
       <span>类型</span>
       <span>可用空间 / 总容量</span>
       <span>状态</span>
-      <span></span>
+      <span style="text-align:right">操作</span>
     </div>
     <div class="opfm-list-body">
       ${list.map(m => {
@@ -338,17 +339,20 @@ function renderDriveListHTML(list) {
         return `
           <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''} ${isFocused ? 'op-drive-focused' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
             <div class="opfm-list-name">
-              <span class="drive-tile-icon ${km.cls} ${st.online ? '' : 'dimmed'}" style="width:28px;height:28px;border-radius:7px">${km.svg}</span>
+              <span class="drive-tile-icon ${km.cls} ${st.online ? '' : 'dimmed'}" style="width:24px;height:24px;border-radius:6px">${km.svg}</span>
               <span>${esc(m.mount_name)}</span>
               ${isFocused ? '<span class="drive-focus-chip">当前选中</span>' : ''}
             </div>
-            <span class="muted">${esc(km.label)}</span>
-            <span class="muted mono" style="font-size:12px">${esc(spaceText)}</span>
+            <span class="muted" style="font-size:12px">${esc(km.label)}</span>
+            <span class="muted mono" style="font-size:11.5px">${esc(spaceText)}</span>
             <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px">
               <span class="drive-dot ${st.led === 'online' ? 'on' : (st.led === 'offline' ? 'err' : 'off')}"></span>
               ${esc(st.label)}
             </span>
-            <button type="button" class="drive-more-btn" data-more-id="${esc(m.id)}" title="更多 / 属性">${ICONS.more}</button>
+            <div class="opfm-list-actions">
+              <button type="button" class="opfm-row-act-btn" data-open-id="${esc(m.id)}" title="打开「${esc(m.mount_name)}」">📂</button>
+              <button type="button" class="opfm-row-act-btn drive-more-btn" data-more-id="${esc(m.id)}" title="更多 / 属性">${ICONS.more}</button>
+            </div>
           </div>
         `;
       }).join('')}
@@ -372,29 +376,20 @@ function renderDriveRootDirectory() {
       totalCap += m.disk_total;
     }
   }
-  const totalAvail = totalCap > totalUsed ? (totalCap - totalUsed) : 0;
   const activeXfr = getActiveTransferCount();
+  const isFiltered = kindFilter !== 'all' || !!searchQuery.trim();
+  const footerSummary = `共 ${driveMounts.length} 个驱动器（${onlineCount} 个在线）${isFiltered ? ` · 筛选显示 ${list.length} 个` : ''}`;
 
   driveContainer.innerHTML = `
     <div class="opfm-container">
       ${renderUnifiedHeaderHTML(totalUsed, totalCap)}
 
-      <div class="opfm-kpi-strip">
-        <div class="opfm-kpi-item"><span class="opfm-kpi-k">在线驱动器</span><span class="opfm-kpi-v">${onlineCount} / ${driveMounts.length}</span></div>
-        <div class="opfm-kpi-item"><span class="opfm-kpi-k">服务器磁盘</span><span class="opfm-kpi-v">${nodeCount}</span></div>
-        <div class="opfm-kpi-item"><span class="opfm-kpi-k">外部云盘</span><span class="opfm-kpi-v">${cloudCount}</span></div>
-        <div class="opfm-kpi-item"><span class="opfm-kpi-k">聚合可用空间</span><span class="opfm-kpi-v">${totalCap > 0 ? fmtBytes(totalAvail) : '--'}</span></div>
-      </div>
-
       <div class="opfm-toolbar">
-        <div class="opfm-root-left">
+        <div class="opfm-nav-cluster">
+          <button type="button" class="opfm-nav-mini-btn" disabled title="已在全部存储首页">⬆</button>
+          <button type="button" class="opfm-nav-mini-btn" id="btnRootRefresh" title="刷新驱动器列表">↻</button>
           <div class="opfm-breadcrumb">
-            <span class="opfm-crumb active">🏠 全部存储</span>
-          </div>
-          <div class="opfm-kind-pills">
-            <button type="button" class="opfm-kind-pill ${kindFilter === 'all' ? 'active' : ''}" data-kfilter="all">全部 (${driveMounts.length})</button>
-            <button type="button" class="opfm-kind-pill ${kindFilter === 'node' ? 'active' : ''}" data-kfilter="node">🖥️ 服务器 (${nodeCount})</button>
-            <button type="button" class="opfm-kind-pill ${kindFilter === 'cloud' ? 'active' : ''}" data-kfilter="cloud">☁️ 云盘 (${cloudCount})</button>
+            <span class="opfm-crumb opfm-crumb-home active">🏠 全部</span>
           </div>
         </div>
         <div class="opfm-actions">
@@ -402,23 +397,35 @@ function renderDriveRootDirectory() {
           <button type="button" class="opfm-btn opfm-xfr-btn" id="btnRootTransfers" title="跨盘传输中心（与中转篮独立运行）">
             ⇅ 跨盘传输<span class="opfm-xfr-badge ${activeXfr > 0 ? 'show' : ''}">${activeXfr}</span>
           </button>
-          <div class="opfm-view-toggle">
-            <button type="button" class="opfm-view-btn ${viewMode === 'list' ? 'active' : ''}" data-vmode="list" title="列表视图">☰</button>
-            <button type="button" class="opfm-view-btn ${viewMode === 'grid' ? 'active' : ''}" data-vmode="grid" title="网格视图">⊞</button>
-          </div>
-          <div class="opfm-search-wrap">
-            <span class="opfm-search-icon">🔍</span>
-            <input type="text" class="opfm-search-input" id="driveSearchInput" value="${esc(searchQuery)}" placeholder="搜索驱动器..." autocomplete="off">
-          </div>
         </div>
       </div>
 
       <div class="opfm-browser" id="driveRootBrowser">
+        <div class="opfm-subbar">
+          <div class="opfm-subbar-left">
+            <div class="opfm-kind-pills">
+              <button type="button" class="opfm-kind-pill ${kindFilter === 'all' ? 'active' : ''}" data-kfilter="all">全部 (${driveMounts.length})</button>
+              <button type="button" class="opfm-kind-pill ${kindFilter === 'node' ? 'active' : ''}" data-kfilter="node">🖥️ 服务器 (${nodeCount})</button>
+              <button type="button" class="opfm-kind-pill ${kindFilter === 'cloud' ? 'active' : ''}" data-kfilter="cloud">☁️ 云盘 (${cloudCount})</button>
+            </div>
+          </div>
+          <div class="opfm-subbar-controls">
+            <div class="opfm-search-wrap">
+              <span class="opfm-search-icon">🔍</span>
+              <input type="text" class="opfm-search-input" id="driveSearchInput" value="${esc(searchQuery)}" placeholder="搜索驱动器..." autocomplete="off">
+            </div>
+            <div class="opfm-view-toggle">
+              <button type="button" class="opfm-view-btn ${viewMode === 'list' ? 'active' : ''}" data-vmode="list" title="列表视图">☰</button>
+              <button type="button" class="opfm-view-btn ${viewMode === 'grid' ? 'active' : ''}" data-vmode="grid" title="网格视图">⊞</button>
+            </div>
+          </div>
+        </div>
+
         ${list.length === 0 ? `
           <div class="opfm-empty">
             <div style="font-size:34px;opacity:0.45">📂</div>
             <div style="font-size:14px;font-weight:600;color:var(--ui-text)">
-              ${driveMounts.length === 0 ? '根目录暂无驱动器' : '未找到匹配的驱动器'}
+              ${driveMounts.length === 0 ? '暂无已挂载驱动器' : '未找到匹配的驱动器'}
             </div>
             <div style="font-size:12.5px">
               ${driveMounts.length === 0
@@ -439,11 +446,17 @@ function renderDriveRootDirectory() {
             </div>
           </div>
         `)}
+
+        <div class="opfm-footer">
+          <span>${esc(footerSummary)}</span>
+          <span>双击打开驱动器 · 右键配置与管理</span>
+        </div>
       </div>
     </div>
   `;
 
   driveContainer.querySelector('#opfmSettingsBtn').onclick = () => openPerDriveWebDAVSettingsModal(driveMounts[0] || null, true);
+  driveContainer.querySelector('#btnRootRefresh').onclick = () => refreshDriveView(true);
   driveContainer.querySelector('#btnMountExternal').onclick = () => openExternalMountModal(null);
   driveContainer.querySelector('#btnRootTransfers').onclick = () => openTransferCenterModal();
   const emptyMount = driveContainer.querySelector('#btnEmptyMount');
@@ -458,8 +471,8 @@ function renderDriveRootDirectory() {
 
   driveContainer.querySelectorAll('[data-vmode]').forEach(btn => {
     btn.onclick = () => {
-      viewMode = btn.dataset.vmode;
-      try { localStorage.setItem('omnipulse_drive_view', viewMode); } catch {}
+      viewMode = btn.dataset.vmode === 'list' ? 'list' : 'grid';
+      try { localStorage.setItem(ROOT_VIEW_STORAGE_KEY, viewMode); } catch {}
       renderDriveRootDirectory();
     };
   });
@@ -477,6 +490,15 @@ function renderDriveRootDirectory() {
       }
     };
   }
+
+  driveContainer.querySelectorAll('[data-open-id]').forEach(btn => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const m = driveMounts.find(x => x.id === btn.dataset.openId);
+      if (m) navigateTo(`drive/${encodeURIComponent(m.mount_name)}`);
+    };
+  });
 
   driveContainer.querySelectorAll('.drive-more-btn[data-more-id]').forEach(btn => {
     btn.onclick = (e) => {
@@ -1123,83 +1145,6 @@ function openExternalMountModal(existing) {
 
 // ==================== 3. Seamless Opened Drive View (Unified webdav-filemanager for Nodes & Cloud) ====================
 
-function renderQuickDriveRailHTML(currentMount) {
-  return `
-    <div class="drive-quick-rail" id="driveQuickRail">
-      <a class="dqr-pill home" data-nav href="/drive" title="返回全部存储根目录">🏠 全部</a>
-      <div class="dqr-scroll-wrap">
-        <button type="button" class="dqr-arrow left" id="dqrScrollLeft" title="向左滚动驱动器列表">‹</button>
-        <div class="dqr-scroll" id="dqrScrollTrack">
-          ${driveMounts.map((item) => {
-            const active = currentMount && item.id === currentMount.id;
-            const st = driveStatusInfo(item);
-            const km = kindMeta(item.kind);
-            return `
-              <button type="button"
-                class="dqr-pill ${active ? 'active' : ''}"
-                data-switch-mount="${esc(item.mount_name)}"
-                data-mount-id="${esc(item.id)}"
-                data-mount-name="${esc(item.mount_name)}"
-                title="点击切换到「${esc(item.mount_name)}」（也支持从中转篮直接拖文件到此盘！）">
-                <span class="drive-dot ${st.led === 'online' ? 'on' : (st.led === 'offline' ? 'err' : 'off')}"></span>
-                <span class="dqr-name">${esc(item.mount_name)}</span>
-                <span class="dqr-kind">${esc(km.short)}</span>
-              </button>
-            `;
-          }).join('')}
-        </div>
-        <button type="button" class="dqr-arrow right" id="dqrScrollRight" title="向右滚动驱动器列表">›</button>
-      </div>
-    </div>
-  `;
-}
-
-function bindQuickDriveRailEvents() {
-  if (!driveContainer) return;
-  driveContainer.querySelectorAll('[data-switch-mount]').forEach((btn) => {
-    btn.onclick = () => {
-      const target = btn.dataset.switchMount;
-      if (target) navigateTo(`drive/${encodeURIComponent(target)}`);
-    };
-  });
-
-  const track = driveContainer.querySelector('#dqrScrollTrack');
-  const leftBtn = driveContainer.querySelector('#dqrScrollLeft');
-  const rightBtn = driveContainer.querySelector('#dqrScrollRight');
-  if (!track) return;
-
-  const syncArrows = () => {
-    const overflow = track.scrollWidth > track.clientWidth + 2;
-    if (leftBtn) leftBtn.classList.toggle('show', overflow && track.scrollLeft > 2);
-    if (rightBtn) rightBtn.classList.toggle('show', overflow && (track.scrollLeft + track.clientWidth < track.scrollWidth - 2));
-  };
-
-  // Allow mouse wheel to scroll the drive rail horizontally effortlessly
-  track.addEventListener('wheel', (e) => {
-    if (track.scrollWidth <= track.clientWidth + 1) return;
-    if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
-      e.preventDefault();
-      track.scrollLeft += e.deltaY;
-      syncArrows();
-    }
-  }, { passive: false });
-
-  track.addEventListener('scroll', syncArrows, { passive: true });
-  if (leftBtn) leftBtn.onclick = () => { track.scrollBy({ left: -240, behavior: 'smooth' }); };
-  if (rightBtn) rightBtn.onclick = () => { track.scrollBy({ left: 240, behavior: 'smooth' }); };
-
-  // Ensure active drive pill is visible on initial mount
-  const activePill = track.querySelector('.dqr-pill.active');
-  if (activePill) {
-    try { activePill.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch {}
-  }
-  requestAnimationFrame(syncArrows);
-  if (typeof ResizeObserver !== 'undefined') {
-    const ro = new ResizeObserver(syncArrows);
-    ro.observe(track);
-  }
-}
-
 function mountFullDriveIframe(m, iframeKey, iframeSrc) {
   if (mountedIframeKey === iframeKey && driveContainer.querySelector('iframe[data-embed-frame="drive"]')) {
     if (pendingNavigatePath) {
@@ -1215,10 +1160,8 @@ function mountFullDriveIframe(m, iframeKey, iframeSrc) {
     return;
   }
   mountedIframeKey = iframeKey;
-  // Keep the quick drive switcher rail at the top + clean delayed spinner (no mismatched fake UI flash!)
   driveContainer.innerHTML = `
     <div class="drive-opened-shell">
-      ${renderQuickDriveRailHTML(m)}
       <div class="drive-iframe-host">
         <div id="driveIframeLoader" class="drive-iframe-loader">
           <div class="drive-iframe-loader-inner">
@@ -1229,7 +1172,6 @@ function mountFullDriveIframe(m, iframeKey, iframeSrc) {
       </div>
     </div>
   `;
-  bindQuickDriveRailEvents();
   const host = driveContainer.querySelector('.drive-iframe-host');
   const loader = host.querySelector('#driveIframeLoader');
   const fr = document.createElement('iframe');
@@ -1285,10 +1227,16 @@ function renderDriveOpened(m) {
       <div class="opfm-container">
         ${renderUnifiedHeaderHTML(m.disk_used || 0, m.disk_total || 0, m.mount_name)}
         <div class="opfm-toolbar">
-          <div class="opfm-breadcrumb">
-            <a class="opfm-crumb" data-nav href="/drive">🏠 根目录</a>
-            <span class="opfm-crumb-sep">›</span>
-            <span class="opfm-crumb active">${esc(m.mount_name)}</span>
+          <div class="opfm-nav-cluster">
+            <button type="button" class="opfm-nav-mini-btn" disabled title="已在根目录">⬆</button>
+            <button type="button" class="opfm-nav-mini-btn" id="btnOpenedRefresh" title="刷新状态">↻</button>
+            <div class="opfm-breadcrumb">
+              <a class="opfm-crumb opfm-crumb-home" data-nav href="/drive" title="返回全部存储首页">🏠</a>
+              <span class="opfm-crumb-sep">›</span>
+              <span class="opfm-crumb-host">${esc(m.mount_name)}</span>
+              <span class="opfm-crumb-colon">:</span>
+              <span class="opfm-crumb opfm-crumb-slash active">/</span>
+            </div>
           </div>
           <div class="opfm-actions">
             <button type="button" class="opfm-btn" id="btnNodeCfg">存储目录</button>
@@ -1305,10 +1253,15 @@ function renderDriveOpened(m) {
             </div>
             ${!m.enabled ? `<button type="button" id="btnQuickEnable" class="btn primary sm" style="margin-top:4px">立即启用此机器网盘</button>` : ''}
           </div>
+          <div class="opfm-footer">
+            <span>${esc(m.mount_name)}:/</span>
+            <span>点击左上角 🏠 返回全部存储</span>
+          </div>
         </div>
       </div>
     `;
     driveContainer.querySelector('#opfmSettingsBtn').onclick = () => openPerDriveWebDAVSettingsModal(m, false);
+    driveContainer.querySelector('#btnOpenedRefresh').onclick = () => refreshDriveView(true);
     driveContainer.querySelector('#btnNodeCfg').onclick = () => openNodeDriveCfgModal(m);
     const qBtn = driveContainer.querySelector('#btnQuickEnable');
     if (qBtn) qBtn.onclick = () => openNodeDriveCfgModal(m);
@@ -1332,10 +1285,16 @@ function renderDriveOpened(m) {
     <div class="opfm-container">
       ${renderUnifiedHeaderHTML(m.disk_used || 0, m.disk_total || 0, `${km.label} · ${m.mount_name}`)}
       <div class="opfm-toolbar">
-        <div class="opfm-breadcrumb">
-          <a class="opfm-crumb" data-nav href="/drive">🏠 根目录</a>
-          <span class="opfm-crumb-sep">›</span>
-          <span class="opfm-crumb active">${esc(m.mount_name)}</span>
+        <div class="opfm-nav-cluster">
+          <button type="button" class="opfm-nav-mini-btn" disabled title="已在根目录">⬆</button>
+          <button type="button" class="opfm-nav-mini-btn" id="btnOpenedRefresh" title="刷新状态">↻</button>
+          <div class="opfm-breadcrumb">
+            <a class="opfm-crumb opfm-crumb-home" data-nav href="/drive" title="返回全部存储首页">🏠</a>
+            <span class="opfm-crumb-sep">›</span>
+            <span class="opfm-crumb-host">${esc(m.mount_name)}</span>
+            <span class="opfm-crumb-colon">:</span>
+            <span class="opfm-crumb opfm-crumb-slash active">/</span>
+          </div>
         </div>
         <div class="opfm-actions">
           <button type="button" class="opfm-btn" id="btnCloudCfg">挂载配置</button>
@@ -1348,10 +1307,15 @@ function renderDriveOpened(m) {
           <div style="font-size:12.5px">重新启用后即可使用完整网盘界面与 WebDAV 访问。</div>
           <button type="button" id="btnQuickCloudCfg" class="btn primary sm" style="margin-top:4px">编辑挂载配置</button>
         </div>
+        <div class="opfm-footer">
+          <span>${esc(m.mount_name)}:/</span>
+          <span>点击左上角 🏠 返回全部存储</span>
+        </div>
       </div>
     </div>
   `;
   driveContainer.querySelector('#opfmSettingsBtn').onclick = () => openPerDriveWebDAVSettingsModal(m, false);
+  driveContainer.querySelector('#btnOpenedRefresh').onclick = () => refreshDriveView(true);
   driveContainer.querySelector('#btnCloudCfg').onclick = () => openExternalMountModal(m);
   driveContainer.querySelector('#btnQuickCloudCfg').onclick = () => openExternalMountModal(m);
 }

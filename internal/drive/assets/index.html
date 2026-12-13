@@ -1687,6 +1687,14 @@ body {
     flex-shrink: 0;
     font-size: 0.78rem;
 }
+.nav-mini-btn:disabled {
+    opacity: 0.32;
+    cursor: not-allowed;
+    pointer-events: none;
+    color: var(--text-muted);
+    background: transparent;
+    border-color: var(--glass-border);
+}
 .crumb { padding: 3px 6px; font-size: 0.78rem; }
 .toolbar-actions {
     flex-wrap: wrap;
@@ -3212,7 +3220,25 @@ let curPath = '/';
 let files = [];
 let selected = new Set();       // Set of file.path
 let clipboard = null;           // { action: 'copy'|'cut', paths: [] }
-let viewMode = localStorage.getItem('fm_view') || 'list';
+function getDriveViewStorageKey() {
+    const mid = (typeof window.__OP_DRIVE_MOUNT_ID === 'string' && window.__OP_DRIVE_MOUNT_ID.trim())
+        ? window.__OP_DRIVE_MOUNT_ID.trim()
+        : '';
+    if (mid) return 'omnipulse_drive_view_mount:' + mid;
+    const base = (typeof window.__OP_DRIVE_BASE === 'string' && window.__OP_DRIVE_BASE.trim())
+        ? window.__OP_DRIVE_BASE.trim()
+        : '';
+    if (base) return 'omnipulse_drive_view_base:' + base;
+    return 'fm_view';
+}
+function readSavedViewMode() {
+    try {
+        const v = localStorage.getItem(getDriveViewStorageKey());
+        if (v === 'grid' || v === 'list') return v;
+    } catch {}
+    return 'list';
+}
+let viewMode = readSavedViewMode();
 let sortBy = 'name';
 let sortOrder = 'asc';
 let searchQ = '';
@@ -3355,6 +3381,8 @@ document.addEventListener('DOMContentLoaded', () => {
     setupEvents();
     setupLoginForm();
     syncViewToggle();
+    const upBtn = document.getElementById('btnGoUp');
+    if (upBtn) upBtn.disabled = curPath === '/';
     initAuth();
 });
 
@@ -5096,8 +5124,8 @@ function setupEvents() {
    View Mode
    ============================================================ */
 function setViewMode(mode) {
-    viewMode = mode;
-    localStorage.setItem('fm_view', mode);
+    viewMode = mode === 'grid' ? 'grid' : 'list';
+    try { localStorage.setItem(getDriveViewStorageKey(), viewMode); } catch {}
     syncViewToggle();
     renderFiles();
 }
