@@ -56,10 +56,61 @@ function paintSettingsView(container, settings, authSt) {
   else if (activeTab === 'security') renderSecurityView(body, { embedded: true });
 }
 
+const TRANSPORT_MODES = [
+  {
+    id: 'smart',
+    icon: '🧠',
+    name: '智能自动',
+    shortLabel: '🧠 智能自动',
+    badgeClass: 'accent',
+    title: '智能自动（按每台机器实时延迟与业务类型自动择优）',
+    bullets: [
+      '网页 SSH 终端：实时对比每台机器的 WSS 与 EasyTier 延迟，谁更快自动走谁（内置防抖迟滞，不会来回乱跳，也绝不踢断已连上的终端）。',
+      '多机网盘与跨机传文件：只要组网健康且未严重绕路，自动走 EasyTier 独立连接池高速传输，避免大文件堵住 WSS 控制通道。',
+      '全自动兜底：未开组网的机器（如 WSL、纯探针机）直接走 WSS；任意通道故障或超时后秒级切回备用通道。',
+    ],
+  },
+  {
+    id: 'wss_first',
+    icon: '🟢',
+    name: 'WSS 隧道优先',
+    shortLabel: '🟢 WSS 隧道优先',
+    badgeClass: 'ok',
+    title: 'WSS 隧道优先（固定顺序 · 零配置最稳）',
+    bullets: [
+      '不论延迟快慢，网页 SSH 终端与多机网盘固定优先走 Agent 主动出站的加密 WSS 专线。',
+      '无需开放任何公网端口、不依赖组网，仅在 WSS 断线时自动回退 EasyTier 组网或公网兜底。',
+    ],
+  },
+  {
+    id: 'mesh_first',
+    icon: '🚀',
+    name: 'EasyTier 组网优先',
+    shortLabel: '🚀 EasyTier 组网优先',
+    badgeClass: 'accent',
+    title: 'EasyTier 组网优先（固定顺序 · 优先私网直连）',
+    bullets: [
+      '不比对延迟快慢，只要机器已加入运行中的 EasyTier 组网，网页 SSH 终端与多机网盘固定优先走组网独立 TCP 直连。',
+      '未开组网或组网不可达时，仍会自动无感回退到 WSS 隧道，不会断连（需中枢也加入同一 EasyTier 组网）。',
+    ],
+  },
+];
+
+function normalizeTransportMode(v) {
+  if (v === 'smart' || v === 'mesh_first' || v === 'wss_first') return v;
+  return 'wss_first';
+}
+
+function getTransportModeMeta(id) {
+  return TRANSPORT_MODES.find(m => m.id === id) || TRANSPORT_MODES[1];
+}
+
 function renderThemeTab(host, rootContainer, settings, authSt) {
   const cur = getThemeState();
   const wm = getWorkModeState();
-  const tp = settings.transport_priority === 'mesh_first' ? 'mesh_first' : 'wss_first';
+  const savedTP = normalizeTransportMode(settings.transport_priority);
+  let draftTP = savedTP;
+  const savedMeta = getTransportModeMeta(savedTP);
   host.innerHTML = `
     <div style="max-width:860px;display:grid;gap:12px">
       <div class="rule-list">
@@ -106,21 +157,20 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
       <div class="rule-list" id="transportPriorityBox">
         <div class="compact-toolbar">
           <span class="title">节点传输通道策略（SSH 终端与多机网盘）</span>
-          <span class="badge ${tp === 'mesh_first' ? 'accent' : 'ok'}">${tp === 'mesh_first' ? '🚀 EasyTier 组网优先' : '🟢 WSS 隧道优先'}</span>
+          <span class="badge ${savedMeta.badgeClass}" id="tpActiveBadge">当前生效：${esc(savedMeta.shortLabel)}</span>
         </div>
-        <div class="rule-row">
-          <div class="rule-meta">
-            <div class="rule-name">大流量与终端优先路由</div>
-            <div class="rule-desc">
-              ${tp === 'mesh_first'
-                ? '已加入 EasyTier 组网的机器，网页 SSH 终端与多机网盘（含跨机传文件）优先走组网独立 TCP 直连，不挤占 WSS 控制通道；未开组网或组网不可达时自动无感回退 WSS（需中枢也加入同一组网）。'
-                : '默认全部走 Agent 主动出站的加密 WSS 专线（零公网端口、最稳最省心）；仅在 WSS 断线时自动回退 EasyTier 组网。'}
-              <div class="muted" style="font-size:11.5px;margin-top:4px">注：5 秒探针心跳与防火墙联防控制始终走 WSS 长连接，不受此开关影响。</div>
-            </div>
+        <div style="padding:12px 14px;display:grid;gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div style="font-size:12.5px" class="muted">点击下方模式先查看详细说明，确认后再点「保存配置」生效：</div>
+            <div class="btn-row" id="tpBtnRow"></div>
           </div>
-          <div class="rule-ctrl">
-            <button class="btn sm ${tp === 'wss_first' ? 'primary' : ''}" data-set-transport="wss_first">🟢 WSS 隧道优先（默认）</button>
-            <button class="btn sm ${tp === 'mesh_first' ? 'primary' : ''}" data-set-transport="mesh_first">🚀 EasyTier 组网优先</button>
+          <div id="tpPreviewPanel" style="background:var(--ui-surface-2);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:10px 12px;font-size:12.5px;line-height:1.65"></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div id="tpActionHint" style="font-size:12px"></div>
+            <div class="btn-row">
+              <button class="btn sm" id="btnCancelTransport" style="display:none">撤销选择</button>
+              <button class="btn sm" id="btnSaveTransport" disabled>💾 保存配置</button>
+            </div>
           </div>
         </div>
       </div>
@@ -144,27 +194,82 @@ function renderThemeTab(host, rootContainer, settings, authSt) {
   host.querySelectorAll('[data-set-mode]').forEach(b => {
     b.onclick = () => { applyTheme(getThemeState().theme, b.dataset.setMode, true); paintSettingsView(rootContainer, settings, authSt); };
   });
-  host.querySelectorAll('[data-set-transport]').forEach(b => {
-    b.onclick = async () => {
-      const target = b.dataset.setTransport;
-      if (target === tp) return;
-      host.querySelectorAll('[data-set-transport]').forEach(btn => { btn.disabled = true; });
+
+  const paintTransportPreview = () => {
+    const btnRow = host.querySelector('#tpBtnRow');
+    const previewEl = host.querySelector('#tpPreviewPanel');
+    const hintEl = host.querySelector('#tpActionHint');
+    const saveBtn = host.querySelector('#btnSaveTransport');
+    const cancelBtn = host.querySelector('#btnCancelTransport');
+    if (!btnRow || !previewEl || !hintEl || !saveBtn || !cancelBtn) return;
+
+    const curSaved = normalizeTransportMode(settings.transport_priority);
+    const meta = getTransportModeMeta(draftTP);
+    const dirty = draftTP !== curSaved;
+
+    btnRow.innerHTML = TRANSPORT_MODES.map(m => {
+      const selected = m.id === draftTP;
+      const isLive = m.id === curSaved;
+      return `<button class="btn sm ${selected ? 'primary' : ''}" data-preview-transport="${m.id}">${esc(m.icon)} ${esc(m.name)}${isLive ? ' · 当前' : ''}</button>`;
+    }).join('');
+
+    btnRow.querySelectorAll('[data-preview-transport]').forEach(b => {
+      b.onclick = () => {
+        draftTP = normalizeTransportMode(b.dataset.previewTransport);
+        paintTransportPreview();
+      };
+    });
+
+    previewEl.innerHTML = `
+      <div style="font-weight:600;margin-bottom:6px">${esc(meta.icon)} ${esc(meta.title)}</div>
+      <ul style="margin:0;padding-left:18px;display:grid;gap:4px">
+        ${meta.bullets.map(line => `<li>${esc(line)}</li>`).join('')}
+      </ul>
+      <div class="muted" style="font-size:11.5px;margin-top:8px">注：5 秒实时探针心跳与防火墙联防控制始终走 WSS 长连接，不受此配置影响。</div>
+    `;
+
+    if (dirty) {
+      hintEl.innerHTML = `<span class="badge warn">待保存：将切换为「${esc(meta.name)}」</span>`;
+      cancelBtn.style.display = '';
+      saveBtn.disabled = false;
+      saveBtn.className = 'btn sm primary';
+    } else {
+      hintEl.innerHTML = `<span class="muted">当前正在查看已生效的配置；点击上方其他模式可预览说明</span>`;
+      cancelBtn.style.display = 'none';
+      saveBtn.disabled = true;
+      saveBtn.className = 'btn sm';
+    }
+  };
+
+  paintTransportPreview();
+
+  const btnCancelTP = host.querySelector('#btnCancelTransport');
+  if (btnCancelTP) {
+    btnCancelTP.onclick = () => {
+      draftTP = normalizeTransportMode(settings.transport_priority);
+      paintTransportPreview();
+    };
+  }
+  const btnSaveTP = host.querySelector('#btnSaveTransport');
+  if (btnSaveTP) {
+    btnSaveTP.onclick = async () => {
+      const curSaved = normalizeTransportMode(settings.transport_priority);
+      if (draftTP === curSaved) return;
+      btnSaveTP.disabled = true;
+      btnSaveTP.textContent = '⏳ 保存中...';
       try {
-        await api('/api/settings', { method: 'PUT', json: { transport_priority: target } });
-        settings.transport_priority = target;
-        toast(
-          target === 'mesh_first'
-            ? '已切换为「EasyTier 组网优先」：已组网机器的 SSH 与多机网盘将优先走组网直连，不可达时自动回退 WSS'
-            : '已切换为「WSS 隧道优先」：SSH 与多机网盘默认走 Agent 加密 WSS 专线',
-          'ok'
-        );
+        await api('/api/settings', { method: 'PUT', json: { transport_priority: draftTP } });
+        settings.transport_priority = draftTP;
+        const m = getTransportModeMeta(draftTP);
+        toast(`传输通道策略已保存并生效：${m.shortLabel}`, 'ok');
         paintSettingsView(rootContainer, settings, authSt);
       } catch (err) {
-        toast(err.message || '切换失败', 'err');
-        host.querySelectorAll('[data-set-transport]').forEach(btn => { btn.disabled = false; });
+        toast(err.message || '保存配置失败', 'err');
+        btnSaveTP.textContent = '💾 保存配置';
+        paintTransportPreview();
       }
     };
-  });
+  }
   host.querySelectorAll('[data-set-workmode]').forEach(b => {
     b.onclick = async () => {
       const targetMode = b.dataset.setWorkmode;

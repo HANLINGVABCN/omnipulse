@@ -2777,7 +2777,7 @@ func (s *Server) handleWebSSHTerminal(w http.ResponseWriter, r *http.Request) {
 		case route == "agent-tunnel":
 			label = "Agent 加密专线"
 		case strings.HasPrefix(route, "mesh:"):
-			if s.hub.PreferMeshTransport() {
+			if s.hub.ShouldPreferMeshForSSH(nodeID) {
 				label = "EasyTier 组网直连 " + strings.TrimPrefix(route, "mesh:")
 			} else {
 				label = "组网内网兜底 " + strings.TrimPrefix(route, "mesh:")

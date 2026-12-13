@@ -563,14 +563,15 @@ func (h *Hub) WarmupSSHTunnelBridges() {
 }
 
 // DialNodeSSHWithFallback opens an SSH TCP connection to nodeID using automatic 3-tier fallback.
-//   - Default (wss_first):  Agent WSS Tunnel -> EasyTier Mesh IP -> Public IPv4/IPv6
+//   - Default (wss_first):   Agent WSS Tunnel -> EasyTier Mesh IP -> Public IPv4/IPv6
 //   - Optional (mesh_first): EasyTier Mesh IP (running) -> Agent WSS Tunnel -> Public IPv4/IPv6
+//   - Optional (smart):      Per-node live RTT/health decision (with hysteresis & instant fallback)
 func (h *Hub) DialNodeSSHWithFallback(ctx context.Context, nodeID string, sshPort int) (net.Conn, string, error) {
 	if sshPort <= 0 || sshPort > 65535 {
 		sshPort = 22
 	}
 	var errs []string
-	preferMesh := h.PreferMeshTransport()
+	preferMesh := h.ShouldPreferMeshForSSH(nodeID)
 
 	dialDirect := func(host string, timeout time.Duration) (net.Conn, error) {
 		d := &net.Dialer{Timeout: timeout}
@@ -606,12 +607,16 @@ func (h *Hub) DialNodeSSHWithFallback(ctx context.Context, nodeID string, sshPor
 			return nil, "", false
 		}
 		meshTried = ip
+		t0 := time.Now()
 		conn, dErr := dialDirect(ip, timeout)
 		if dErr == nil {
+			rttMs := float64(time.Since(t0).Microseconds()) / 1000.0
+			h.recordMeshProbeResult(nodeID, rttMs, -1, "", true)
 			route := "mesh:" + ip
 			h.recordSSHRoute(nodeID, route)
 			return conn, route, true
 		}
+		h.recordMeshDialFailure(nodeID)
 		errs = append(errs, "mesh("+ip+"): "+dErr.Error())
 		return nil, "", false
 	}

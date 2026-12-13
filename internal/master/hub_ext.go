@@ -127,18 +127,21 @@ func (h *Hub) SendRPC(ctx context.Context, nodeID string, req protocol.RPCReques
 	ac, ok := h.conns[nodeID]
 	h.mu.RUnlock()
 
-	// Optional mesh_first fast path for Drive RPC (avoids congesting the single WSS control channel during file transfers).
-	if req.Service == "drive" && h.PreferMeshTransport() && (!ok || !h.isMeshDriveBackedOff(nodeID)) {
+	// Optional mesh_first / smart fast path for Drive RPC (avoids congesting the single WSS control channel during file transfers).
+	if req.Service == "drive" && h.ShouldPreferMeshForDrive(nodeID) && (!ok || !h.isMeshDriveBackedOff(nodeID)) {
+		t0 := time.Now()
 		resp, attempted, mErr := h.sendDriveRPCViaMeshWithOpts(ctx, nodeID, req, ok)
 		if mErr == nil {
-			h.clearMeshDriveBackoff(nodeID)
+			h.clearMeshFailure(nodeID)
+			h.recordMeshProbeResult(nodeID, float64(time.Since(t0).Microseconds())/1000.0, -1, "", true)
 			h.recordDriveRoute(nodeID, "mesh")
 			return resp, nil
 		}
 		if attempted && ok {
 			h.markMeshDriveBackoff(nodeID)
+			h.recordMeshDialFailure(nodeID)
 			if h.logger != nil {
-				h.logger.Debug("mesh_first drive rpc failed; falling back to wss", "node_id", nodeID, "method", req.Method, "error", mErr)
+				h.logger.Debug("mesh drive rpc failed; falling back to wss", "node_id", nodeID, "method", req.Method, "mode", h.TransportPriority(), "error", mErr)
 			}
 		}
 	}
@@ -325,8 +328,11 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 	}
 
 	if meshTransitioned {
-		h.clearMeshDriveBackoff(hb.NodeID)
+		h.clearMeshFailure(hb.NodeID)
 		go func(id string) { _ = h.PushDriveNode(id) }(hb.NodeID)
+	}
+	if hb.Mesh != nil && hb.Mesh.Running && len(hb.Mesh.Peers) > 0 {
+		h.syncMeshMetricsFromMasterPeers()
 	}
 
 	tunnelSupportedNow := hb.SysMetrics != nil && hb.SysMetrics.TunnelSupported

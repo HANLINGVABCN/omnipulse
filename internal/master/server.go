@@ -505,7 +505,7 @@ func (s *Server) UpdateSettings(upd SettingsUpdate) error {
 	if upd.TransportPriority != nil {
 		mode, ok := config.ParseTransportPriority(*upd.TransportPriority)
 		if !ok {
-			return fmt.Errorf("无效的传输通道策略: %q（仅支持 wss_first 或 mesh_first）", *upd.TransportPriority)
+			return fmt.Errorf("无效的传输通道策略: %q（仅支持 smart、wss_first 或 mesh_first）", *upd.TransportPriority)
 		}
 		s.cfg.TransportPriority = mode
 		if s.store != nil {
@@ -1995,6 +1995,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		s.shellPilotEngine.Start(ctx)
 	}
 	go s.hub.RunLivenessLoop(ctx)
+	go s.hub.RunTransportProberLoop(ctx)
 	go s.RunDailyReportScheduler(ctx)
 	go s.RunSiteCertAutoRenewLoop(ctx)
 	go s.RunDynamicWhitelistLoop(ctx)

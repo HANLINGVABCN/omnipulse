@@ -38,6 +38,7 @@ type MasterConfig struct {
 const (
 	TransportPriorityWSSFirst  = "wss_first"
 	TransportPriorityMeshFirst = "mesh_first"
+	TransportPrioritySmart     = "smart"
 )
 
 func ParseTransportPriority(v string) (string, bool) {
@@ -46,6 +47,8 @@ func ParseTransportPriority(v string) (string, bool) {
 		return TransportPriorityWSSFirst, true
 	case TransportPriorityMeshFirst, "mesh", "easytier":
 		return TransportPriorityMeshFirst, true
+	case TransportPrioritySmart, "auto":
+		return TransportPrioritySmart, true
 	default:
 		return "", false
 	}

@@ -578,18 +578,21 @@ func (s *Server) handleEmbedShellPilotWS(w http.ResponseWriter, r *http.Request,
 }
 
 type sshNodeSummary struct {
-	HostID            string `json:"host_id,omitempty"`
-	SyncedAddr        string `json:"synced_addr,omitempty"`
-	ViaTunnel         bool   `json:"via_tunnel"`
-	ViaMesh           bool   `json:"via_mesh"`
-	ActiveRoute       string `json:"active_route,omitempty"`
-	TransportPriority string `json:"transport_priority,omitempty"`
-	SSHUser           string `json:"ssh_user,omitempty"`
-	SSHPort           int    `json:"ssh_port,omitempty"`
-	AutoPending       bool   `json:"auto_pending"`
-	State             string `json:"state"`
-	Error             string `json:"error,omitempty"`
-	ErrorZh           string `json:"error_zh,omitempty"`
+	HostID            string  `json:"host_id,omitempty"`
+	SyncedAddr        string  `json:"synced_addr,omitempty"`
+	ViaTunnel         bool    `json:"via_tunnel"`
+	ViaMesh           bool    `json:"via_mesh"`
+	ActiveRoute       string  `json:"active_route,omitempty"`
+	TransportPriority string  `json:"transport_priority,omitempty"`
+	WSSRTTMs          float64 `json:"wss_rtt_ms,omitempty"`
+	MeshRTTMs         float64 `json:"mesh_rtt_ms,omitempty"`
+	MeshConnType      string  `json:"mesh_conn_type,omitempty"`
+	SSHUser           string  `json:"ssh_user,omitempty"`
+	SSHPort           int     `json:"ssh_port,omitempty"`
+	AutoPending       bool    `json:"auto_pending"`
+	State             string  `json:"state"`
+	Error             string  `json:"error,omitempty"`
+	ErrorZh           string  `json:"error_zh,omitempty"`
 }
 
 func translateSSHErrorZh(raw string) string {
@@ -699,9 +702,14 @@ func (s *Server) handleSSHSummary(w http.ResponseWriter, r *http.Request) {
 			item.TransportPriority = s.hub.TransportPriority()
 			activeRoute := s.hub.LastSSHRoute(n.ID)
 			item.ActiveRoute = activeRoute
+			if tm := s.hub.NodeTransportMetricsSnapshot(n.ID); tm != nil {
+				item.WSSRTTMs = tm.WSSRTTMs
+				item.MeshRTTMs = tm.MeshRTTMs
+				item.MeshConnType = tm.MeshConnType
+			}
 			if b.SyncedAddr == "agent-tunnel" || strings.HasPrefix(b.SyncedAddr, "127.0.0.1") {
 				item.ViaTunnel = true
-				if strings.HasPrefix(activeRoute, "mesh:") || (activeRoute == "" && s.hub.PreferMeshTransport() && meshByID[n.ID]) {
+				if strings.HasPrefix(activeRoute, "mesh:") || (activeRoute == "" && s.hub.ShouldPreferMeshForSSH(n.ID) && meshByID[n.ID]) {
 					item.ViaMesh = true
 				}
 			} else if meshByID[n.ID] && b.SyncedAddr == meshIPByID[n.ID] {

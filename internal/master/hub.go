@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,12 @@ func (a *agentConn) writeJSON(raw []byte) error {
 	defer a.writeMu.Unlock()
 	_ = a.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	return a.conn.WriteMessage(websocket.TextMessage, raw)
+}
+
+func (a *agentConn) writePing(payload []byte) error {
+	a.writeMu.Lock()
+	defer a.writeMu.Unlock()
+	return a.conn.WriteControl(websocket.PingMessage, payload, time.Now().Add(5*time.Second))
 }
 
 type nodeLiveActivity struct {
@@ -96,6 +103,8 @@ type Hub struct {
 	transportPriority string
 	meshDriveClient   *http.Client
 	meshDriveBackoff  map[string]time.Time
+	routeMetrics      map[string]*NodeTransportMetrics
+	smartProbeTrigger chan struct{}
 	lastDriveRoute    map[string]string
 	lastSSHRoute      map[string]string
 
@@ -174,6 +183,8 @@ func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier
 			},
 		},
 		meshDriveBackoff:  make(map[string]time.Time),
+		routeMetrics:      make(map[string]*NodeTransportMetrics),
+		smartProbeTrigger: make(chan struct{}, 1),
 		lastDriveRoute:    make(map[string]string),
 		lastSSHRoute:      make(map[string]string),
 		firstTakeoverBusy: make(map[string]bool),
@@ -213,7 +224,15 @@ func (h *Hub) SetTransportPriority(mode string) string {
 	h.transportMu.Lock()
 	h.transportPriority = norm
 	clear(h.meshDriveBackoff)
+	for _, m := range h.routeMetrics {
+		if m != nil {
+			m.MeshFailUntil = time.Time{}
+		}
+	}
 	h.transportMu.Unlock()
+	if norm == config.TransportPrioritySmart {
+		h.triggerSmartProbe()
+	}
 	return norm
 }
 
@@ -736,6 +755,13 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ws.SetReadLimit(64 << 20)
+	ws.SetPongHandler(func(appData string) error {
+		if sentNano, pErr := strconv.ParseInt(strings.TrimSpace(appData), 10, 64); pErr == nil && sentNano > 0 {
+			rtt := time.Since(time.Unix(0, sentNano))
+			h.recordWSSRTT(nodeID, rtt)
+		}
+		return nil
+	})
 
 	connIP := h.extractAgentConnIP(r)
 	nowConn := time.Now()
@@ -767,6 +793,13 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 		go h.activateFirstFirewallTakeover(nodeID)
 	}
 	go h.maybeRetryPendingOTA(nodeID, 1500*time.Millisecond)
+	if h.TransportPriority() == config.TransportPrioritySmart {
+		go func(id string, conn *agentConn) {
+			time.Sleep(800 * time.Millisecond)
+			_ = conn.writePing([]byte(strconv.FormatInt(time.Now().UnixNano(), 10)))
+			h.syncMeshMetricsFromMasterPeers()
+		}(nodeID, ac)
+	}
 
 	defer func() {
 		removed := false
