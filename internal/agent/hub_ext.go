@@ -66,6 +66,9 @@ func (a *Agent) initHubSubsystems(opts Options) {
 		a.sitesMgr = sites.NewManager(a.cfg.Storage.DataDir, a.logger)
 	}
 	a.sitesMgr.SetMasterFetch(a.masterHTTPBase(), a.cfg.Master.CertSHA256, a.insecureSkipVerify)
+	a.sitesMgr.SetOnHealthUpdated(func() {
+		go func() { _ = a.sendHeartbeat() }()
+	})
 }
 
 func (a *Agent) isProtectedLocked() bool {

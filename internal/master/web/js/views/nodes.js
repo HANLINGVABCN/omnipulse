@@ -16,6 +16,68 @@ function barTone(pct) {
   return '';
 }
 
+async function confirmAndDeleteNode(nodeID, onDeleted) {
+  let refs = [];
+  try {
+    const chk = await api(`/api/nodes/${encodeURIComponent(nodeID)}/delete-check`);
+    refs = Array.isArray(chk?.cross_site_refs) ? chk.cross_site_refs : [];
+  } catch {}
+
+  if (refs.length === 0) {
+    if (!confirm(`确定删除节点 ${nodeID}？（在线子机将自动触发远程卸载，并自动清理内置 SSH 托管主机）`)) return;
+    const res = await api(`/api/nodes/${encodeURIComponent(nodeID)}?uninstall=1`, { method: 'DELETE' });
+    toast('节点已删除', 'ok');
+    if (onDeleted) await onDeleted(res);
+    return;
+  }
+
+  const card = showModal(`
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <h3 style="margin:0">⚠️ 删除节点确认 · <span class="mono">${esc(nodeID)}</span></h3>
+      <button type="button" class="btn sm" id="ndDelCancelTop">关闭</button>
+    </div>
+    <div style="padding:10px 12px;border-radius:var(--ui-radius-sm);background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.4);font-size:12.5px;line-height:1.6">
+      <strong>检测到还有 ${refs.length} 条跨机反向代理规则仍指向此节点的 IP：</strong>
+      <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px;max-height:180px;overflow:auto">
+        ${refs.map(r => `
+          <div class="mono" style="font-size:11.5px;padding:4px 8px;border-radius:6px;background:var(--ui-surface-2);border:1px solid var(--ui-border)">
+            [${esc(r.host_node_alias || r.host_node_id)}] <strong>${esc(r.domain)}</strong> → ${esc(r.upstream)} ${r.enabled ? '(运行中)' : '(已停用)'}
+          </div>
+        `).join('')}
+      </div>
+    </div>
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;margin-top:4px">
+      <input type="checkbox" id="ndDelCleanupRefs" checked>
+      <span>同时删除以上 ${refs.length} 条跨机反向代理规则并重载对应机器的 Caddy（不勾选则保留并在「网站托管」标为异常）</span>
+    </label>
+    <div class="muted" style="font-size:12px">在线子机还将自动触发远程卸载，并清理内置 SSH 托管主机。</div>
+    <div class="btn-row" style="justify-content:flex-end;margin-top:6px">
+      <button type="button" class="btn sm" id="ndDelCancel">取消</button>
+      <button type="button" class="btn sm danger" id="ndDelConfirm">确认删除节点</button>
+    </div>
+  `);
+  card.style.maxWidth = '620px';
+  card.querySelector('#ndDelCancelTop').onclick = closeModal;
+  card.querySelector('#ndDelCancel').onclick = closeModal;
+  const confirmBtn = card.querySelector('#ndDelConfirm');
+  confirmBtn.onclick = async () => {
+    const cleanup = !!card.querySelector('#ndDelCleanupRefs')?.checked;
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = '删除中...';
+    try {
+      const res = await api(`/api/nodes/${encodeURIComponent(nodeID)}?uninstall=1&cleanup_refs=${cleanup ? '1' : '0'}`, { method: 'DELETE' });
+      closeModal();
+      const cleaned = Number(res?.cleaned_site_refs) || 0;
+      toast(cleaned > 0 ? `节点已删除，并清理了 ${cleaned} 条跨机反向代理` : '节点已删除', 'ok');
+      if (onDeleted) await onDeleted(res);
+    } catch (err) {
+      confirmBtn.disabled = false;
+      confirmBtn.textContent = '确认删除节点';
+      toast(err.message, 'err');
+    }
+  };
+}
+
 function getNodeMetrics(n) {
   const sm = n.sys_metrics || {};
   const cpuPct = Math.round(sm.cpu_percent || 0);
@@ -242,10 +304,9 @@ async function renderNodeListPage(container, ctx) {
           toast('已重新下发公钥并同步至 SSH 终端', 'ok');
           scheduleFollowUpRefresh('nodes-ssh', () => renderNodesView(container, ctx), [1500, 4500]);
         } else if (act === 'del') {
-          if (!confirm(`确定删除节点 ${id}？（在线子机将自动触发远程卸载，并自动清理内置 SSH 托管主机）`)) return;
-          await api(`/api/nodes/${encodeURIComponent(id)}?uninstall=1`, { method: 'DELETE' });
-          toast('节点已删除', 'ok');
-          renderNodesView(container, ctx);
+          await confirmAndDeleteNode(id, async () => {
+            await renderNodesView(container, ctx);
+          });
         }
       };
     });
@@ -810,11 +871,10 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
   const btnDel = document.getElementById('btnNdDelete');
   if (btnDel) {
     btnDel.onclick = async () => {
-      if (!confirm(`确定删除节点 ${nodeID}？（在线子机将自动触发远程卸载，并清理内置 SSH 托管主机）`)) return;
-      await api(`/api/nodes/${encodeURIComponent(nodeID)}?uninstall=1`, { method: 'DELETE' });
-      selectedNodeDetailID = '';
-      toast('节点已删除', 'ok');
-      renderNodesView(container, ctx);
+      await confirmAndDeleteNode(nodeID, async () => {
+        selectedNodeDetailID = '';
+        await renderNodesView(container, ctx);
+      });
     };
   }
 }

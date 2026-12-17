@@ -27,6 +27,58 @@ function fmtNodeTarget(nodeView) {
   return ip ? `${name} (${ip})` : name;
 }
 
+function getSiteRuntimeStatus(nv, site) {
+  if (!site || !site.enabled) {
+    return {
+      state: 'disabled',
+      badgeCls: '',
+      label: '○ 停用中',
+      reason: '',
+      title: '当前停用中，点击勾选即可启用',
+    };
+  }
+  const rt = (nv && nv.runtime) || {};
+  const healthMap = rt.site_health || {};
+  const h = site.id ? healthMap[site.id] : null;
+  if (nv && nv.online && rt.caddy_installed && rt.running === false) {
+    const reason = rt.port_conflict || rt.last_err || 'Caddy 引擎当前未运行';
+    return {
+      state: 'error',
+      badgeCls: 'danger',
+      label: '⚠ 异常',
+      reason,
+      title: `站点异常：${reason}`,
+    };
+  }
+  if (h && h.status === 'error') {
+    const reason = h.reason || '上游目标或站点配置不可达';
+    return {
+      state: 'error',
+      badgeCls: 'danger',
+      label: '⚠ 异常',
+      reason,
+      title: `站点异常：${reason}（点击可立即体检）`,
+    };
+  }
+  const lat = h && Number(h.latency_ms) > 0 ? `（上游连通 ${Number(h.latency_ms).toFixed(1)} ms）` : '';
+  return {
+    state: 'ok',
+    badgeCls: 'ok',
+    label: '● 运行中',
+    reason: '',
+    title: `当前运行中${lat}，点击取消勾选即可停用`,
+  };
+}
+
+function countNodeAbnormalSites(nv) {
+  const list = Array.isArray(nv && nv.sites) ? nv.sites : [];
+  let cnt = 0;
+  for (const s of list) {
+    if (s.enabled && getSiteRuntimeStatus(nv, s).state === 'error') cnt++;
+  }
+  return cnt;
+}
+
 function getEffectiveTLSMode(s) {
   const m = (s.tls_mode || '').toLowerCase().trim();
   if (m === 'cert_ref' || m === 'cf_dns' || m === 'custom' || m === 'custom_raw' || m === 'off' || m === 'auto') return m;
@@ -493,6 +545,7 @@ function renderSitesNodeList(container, nodes) {
   const runningNodes = nodes.filter(n => n.runtime?.running).length;
   const totalSites = nodes.reduce((s, n) => s + (Array.isArray(n.sites) ? n.sites.length : 0), 0);
   const activeSites = nodes.reduce((s, n) => s + (Array.isArray(n.sites) ? n.sites.filter(x => x.enabled).length : 0), 0);
+  const abnormalSites = nodes.reduce((s, n) => s + countNodeAbnormalSites(n), 0);
 
   container.innerHTML = `
     <div class="page-head">
@@ -510,7 +563,7 @@ function renderSitesNodeList(container, nodes) {
       <div class="stat-card"><div class="stat-label">可建站机器</div><div class="stat-val">${nodes.length}</div></div>
       <div class="stat-card"><div class="stat-label">已安装 Caddy 节点</div><div class="stat-val" style="color:var(--ui-accent)">${installedNodes}</div></div>
       <div class="stat-card"><div class="stat-label">运行中引擎</div><div class="stat-val" style="color:var(--ui-ok)">${runningNodes}</div></div>
-      <div class="stat-card"><div class="stat-label">全网托管站点</div><div class="stat-val">${activeSites} <span class="muted" style="font-size:12px">/ 共 ${totalSites}</span></div></div>
+      <div class="stat-card"><div class="stat-label">全网托管站点</div><div class="stat-val">${activeSites} <span class="muted" style="font-size:12px">/ 共 ${totalSites}</span>${abnormalSites > 0 ? ` <span class="badge danger" style="margin-left:6px;vertical-align:middle">⚠ ${abnormalSites} 异常</span>` : ''}</div></div>
     </div>
 
     ${nodes.length === 0 ? `<div class="card muted">暂无服务器节点，请先在「📊 节点」中添加机器。</div>` : `
@@ -520,6 +573,7 @@ function renderSitesNodeList(container, nodes) {
           const st = n.settings || {};
           const list = Array.isArray(n.sites) ? n.sites : [];
           const actCnt = list.filter(x => x.enabled).length;
+          const errCnt = countNodeAbnormalSites(n);
           const stCls = n.online ? 'ok' : 'danger';
           const stTxt = n.online ? '在线' : '离线';
           const occ = Array.isArray(rt.port_occupancy) ? rt.port_occupancy.filter(o => !o.is_self && (o.port === (st.http_port || 80) || o.port === (st.https_port || 443))) : [];
@@ -539,6 +593,7 @@ function renderSitesNodeList(container, nodes) {
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
                 ${caddyBadge}
                 <span class="badge ${actCnt > 0 ? 'accent' : ''} mono">${list.length} 个站点${actCnt > 0 ? ` (${actCnt} 启用)` : ''}</span>
+                ${errCnt > 0 ? `<span class="badge danger">⚠ ${errCnt} 异常</span>` : ''}
                 ${occ.length ? `<span class="badge warn">${esc(occ[0].port)} 端口被 ${esc(occ[0].process)} 占用</span>` : ''}
                 ${n.strict_whitelist ? `<span class="badge warn">严格白名单</span>` : ''}
               </div>
@@ -563,6 +618,7 @@ function renderSitesNodeDetail(container, nv) {
   const rt = nv.runtime || {};
   const sitesList = Array.isArray(nv.sites) ? nv.sites : [];
   const activeSites = sitesList.filter(s => s.enabled);
+  const abnormalCount = countNodeAbnormalSites(nv);
   const hasActiveWork = activeSites.length > 0 || (st.custom_caddyfile_mode && (st.custom_caddyfile || '').trim() !== '');
   const caddyInstalled = !!rt.caddy_installed;
   const targetLabel = fmtNodeTarget(nv);
@@ -648,7 +704,7 @@ function renderSitesNodeDetail(container, nv) {
       </div>` : ''}
 
     <div class="sub-tabs" style="margin-bottom:10px">
-      <button class="tab-btn ${sitesViewTab === 'list' ? 'active' : ''}" data-sv-tab="list">📋 站点列表 (${sitesList.length})</button>
+      <button class="tab-btn ${sitesViewTab === 'list' ? 'active' : ''}" data-sv-tab="list">📋 站点列表 (${sitesList.length})${abnormalCount > 0 ? ` · <span style="color:var(--ui-danger)">⚠ ${abnormalCount} 异常</span>` : ''}</button>
       <button class="tab-btn ${sitesViewTab === 'caddyfile' ? 'active' : ''}" data-sv-tab="caddyfile">📝 全局总配置 (Caddyfile)${st.custom_caddyfile_mode ? ' · 待同步' : ''}</button>
       <button class="tab-btn ${sitesViewTab === 'certs' ? 'active' : ''}" data-sv-tab="certs">🔐 证书管理 (CF / 泛域名 · ${cachedCerts.length})</button>
       ${caddyInstalled ? `<button class="tab-btn ${sitesViewTab === 'settings' ? 'active' : ''}" data-sv-tab="settings">⚙️ 引擎设置</button>` : ''}
@@ -774,6 +830,7 @@ function paintSitesListPane(host, nv, rootContainer, openNewSite, onReload) {
                   : (tlsMode === 'auto'
                     ? `<span class="badge ok" style="font-size:10.5px">🔒 自动 HTTPS</span>`
                     : `<span class="badge" style="font-size:10.5px">🔓 仅 HTTP</span>`))));
+          const stInfo = getSiteRuntimeStatus(nv, s);
           return `<tr>
             <td>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -799,10 +856,17 @@ function paintSitesListPane(host, nv, rootContainer, openNewSite, onReload) {
               ${s.custom_cert_info ? `<div class="muted" style="font-size:10.5px;margin-top:2px">${esc(s.custom_cert_info)}</div>` : ''}
             </td>
             <td>
-              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px" title="${s.enabled ? '当前运行中，点击取消勾选即可停用' : '当前停用中，点击勾选即可启用'}">
-                <input type="checkbox" class="st-toggle" data-idx="${idx}" ${s.enabled ? 'checked' : ''}>
-                <span class="badge ${s.enabled ? 'ok' : ''}" style="font-size:11px">${s.enabled ? '● 运行中' : '○ 停用中'}</span>
-              </label>
+              <div style="display:flex;flex-direction:column;align-items:flex-start;gap:4px">
+                <div style="display:inline-flex;align-items:center;gap:6px">
+                  <input type="checkbox" class="st-toggle" data-idx="${idx}" ${s.enabled ? 'checked' : ''} title="${esc(stInfo.title)}">
+                  ${stInfo.state === 'error' && nv.online
+                    ? `<button type="button" class="badge ${stInfo.badgeCls} st-diag" data-idx="${idx}" style="font-size:11px;cursor:pointer" title="${esc(stInfo.title)}">${stInfo.label}</button>`
+                    : `<span class="badge ${stInfo.badgeCls}" style="font-size:11px" title="${esc(stInfo.title)}">${stInfo.label}</span>`}
+                </div>
+                ${stInfo.state === 'error' && stInfo.reason
+                  ? `<div style="font-size:11px;color:var(--ui-danger);max-width:220px;line-height:1.35;word-break:break-word">${esc(stInfo.reason)}</div>`
+                  : ''}
+              </div>
             </td>
             <td>
               <div class="btn-row" style="flex-wrap:wrap">
@@ -1047,6 +1111,13 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
   const stdBodyOpts = [0, 50, 100, 500, 1024, 5120];
   const curMaxBody = Number(s.max_body_mb) || 0;
   const hasProxySub = advItems.includes('reverse_proxy 高级子指令');
+  const sfEnabled = s.enabled !== false;
+  const sfStatusInfo = !es.isNew && s.id ? getSiteRuntimeStatus(nv, { ...s, enabled: sfEnabled }) : {
+    state: sfEnabled ? 'ok' : 'disabled',
+    badgeCls: sfEnabled ? 'ok' : '',
+    label: sfEnabled ? '● 运行中' : '○ 停用中',
+    reason: '',
+  };
 
   host.innerHTML = `
     <div style="display:flex;flex-direction:column;gap:12px">
@@ -1064,9 +1135,9 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
       <div class="card" style="margin:0">
         <div class="card-head">
           <div class="card-title">📌 1. 基础信息与转发路由</div>
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px">
-            <input type="checkbox" id="sfEnabled" ${s.enabled !== false ? 'checked' : ''}>
-            <span class="badge ${s.enabled !== false ? 'ok' : ''}">${s.enabled !== false ? '● 运行中' : '○ 停用中'}</span>
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px" title="${esc(sfStatusInfo.reason || '')}">
+            <input type="checkbox" id="sfEnabled" ${sfEnabled ? 'checked' : ''}>
+            <span id="sfEnabledBadge" class="badge ${sfStatusInfo.badgeCls}">${sfStatusInfo.label}</span>
           </label>
         </div>
         <div style="display:flex;flex-direction:column;gap:10px">
@@ -1262,6 +1333,20 @@ function paintSingleSiteFormTab(host, nv, es, rootContainer, collectFormIntoDraf
     msgBox.style.color = styles[2];
     msgBox.textContent = msg;
   };
+
+  const sfEnChk = host.querySelector('#sfEnabled');
+  const sfEnBadge = host.querySelector('#sfEnabledBadge');
+  if (sfEnChk && sfEnBadge) {
+    sfEnChk.onchange = () => {
+      const checked = !!sfEnChk.checked;
+      s.enabled = checked;
+      const nxt = !es.isNew && s.id
+        ? getSiteRuntimeStatus(nv, { ...s, enabled: checked })
+        : { badgeCls: checked ? 'ok' : '', label: checked ? '● 运行中' : '○ 停用中' };
+      sfEnBadge.className = `badge ${nxt.badgeCls}`;
+      sfEnBadge.textContent = nxt.label;
+    };
+  }
 
   const goCfgRoute = host.querySelector('#sfGoConfigRoute');
   if (goCfgRoute) goCfgRoute.onclick = () => switchToTab('config');

@@ -17,18 +17,27 @@ type SitePortOccupant struct {
 	IsSelf  bool   `json:"is_self,omitempty"`
 }
 
+type SiteRuntimeHealth struct {
+	SiteID    string    `json:"site_id"`
+	Status    string    `json:"status"`               // "ok" | "error"
+	Reason    string    `json:"reason,omitempty"`     // human-readable error reason when Status == "error"
+	LatencyMs float64   `json:"latency_ms,omitempty"` // TCP dial latency for proxy sites
+	CheckedAt time.Time `json:"checked_at,omitempty"`
+}
+
 type SiteRuntimeStatus struct {
-	Running           bool               `json:"running"`
-	CaddyInstalled    bool               `json:"caddy_installed"`
-	CaddyVersion      string             `json:"caddy_version,omitempty"`
-	SiteCount         int                `json:"site_count"`
-	HTTPPort          int                `json:"http_port"`
-	HTTPSPort         int                `json:"https_port"`
-	PortConflict      string             `json:"port_conflict,omitempty"`
-	PortOccupancy     []SitePortOccupant `json:"port_occupancy,omitempty"`
-	LastErr           string             `json:"last_err,omitempty"`
-	AccessLogPath     string             `json:"access_log_path,omitempty"`
-	RenderedCaddyfile string             `json:"rendered_caddyfile,omitempty"`
+	Running           bool                         `json:"running"`
+	CaddyInstalled    bool                         `json:"caddy_installed"`
+	CaddyVersion      string                       `json:"caddy_version,omitempty"`
+	SiteCount         int                          `json:"site_count"`
+	HTTPPort          int                          `json:"http_port"`
+	HTTPSPort         int                          `json:"https_port"`
+	PortConflict      string                       `json:"port_conflict,omitempty"`
+	PortOccupancy     []SitePortOccupant           `json:"port_occupancy,omitempty"`
+	LastErr           string                       `json:"last_err,omitempty"`
+	AccessLogPath     string                       `json:"access_log_path,omitempty"`
+	RenderedCaddyfile string                       `json:"rendered_caddyfile,omitempty"`
+	SiteHealth        map[string]SiteRuntimeHealth `json:"site_health,omitempty"`
 }
 
 type DockerRuntimeStatus struct {

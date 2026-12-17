@@ -77,6 +77,15 @@ type Manager struct {
 	rendered          string
 	accessLogPath     string
 
+	sitesSnapshot       []protocol.SiteRecord
+	customCaddyfileMode bool
+	siteHealth          map[string]protocol.SiteRuntimeHealth
+	lastHealthScan      time.Time
+	healthScanning      bool
+	healthGen           uint64
+	healthCancel        context.CancelFunc
+	onHealthUpdated     func()
+
 	masterBaseURL string
 	certSHA256    string
 	insecureTLS   bool
@@ -145,6 +154,14 @@ func (m *Manager) SetMasterFetch(baseURL, certSHA256 string, insecureSkipVerify 
 	m.masterBaseURL = baseURL
 	m.certSHA256 = certSHA256
 	m.insecureTLS = insecureSkipVerify
+	m.mu.Unlock()
+}
+
+// SetOnHealthUpdated registers a callback invoked when background site health probing
+// finishes with a changed status or reason.
+func (m *Manager) SetOnHealthUpdated(fn func()) {
+	m.mu.Lock()
+	m.onHealthUpdated = fn
 	m.mu.Unlock()
 }
 
@@ -655,6 +672,9 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 		m.mu.Unlock()
 		return nil
 	}
+	m.snapshotSitesLocked(cfg)
+	defer m.triggerSiteHealthRefresh(true)
+
 	httpPort := cfg.HTTPPort
 	if httpPort <= 0 || httpPort > 65535 {
 		httpPort = 80
@@ -916,6 +936,7 @@ func (m *Manager) currentPIDLocked() int {
 func (m *Manager) DetachForOTA() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.cancelHealthScanLocked()
 	if m.adoptStop != nil {
 		close(m.adoptStop)
 		m.adoptStop = nil
@@ -928,6 +949,8 @@ func (m *Manager) DetachForOTA() {
 }
 
 func (m *Manager) stopLocked() {
+	m.cancelHealthScanLocked()
+	m.siteHealth = nil
 	if m.adoptStop != nil {
 		close(m.adoptStop)
 		m.adoptStop = nil
@@ -987,7 +1010,7 @@ func (m *Manager) Status() *protocol.SiteRuntimeStatus {
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	needHealth := !m.healthScanning && !m.customCaddyfileMode && len(m.sitesSnapshot) > 0 && (m.lastHealthScan.IsZero() || time.Since(m.lastHealthScan) >= 20*time.Second)
 	binPath, installed := m.findInstalledCaddy()
 	if installed {
 		m.caddyBin = binPath
@@ -995,7 +1018,14 @@ func (m *Manager) Status() *protocol.SiteRuntimeStatus {
 		m.caddyBin = ""
 		m.caddyVersion = ""
 	}
-	return &protocol.SiteRuntimeStatus{
+	var healthCopy map[string]protocol.SiteRuntimeHealth
+	if len(m.siteHealth) > 0 {
+		healthCopy = make(map[string]protocol.SiteRuntimeHealth, len(m.siteHealth))
+		for k, v := range m.siteHealth {
+			healthCopy[k] = v
+		}
+	}
+	st := &protocol.SiteRuntimeStatus{
 		Running:           m.running,
 		CaddyInstalled:    installed,
 		CaddyVersion:      m.caddyVersion,
@@ -1007,7 +1037,13 @@ func (m *Manager) Status() *protocol.SiteRuntimeStatus {
 		LastErr:           m.lastErr,
 		AccessLogPath:     m.accessLogPath,
 		RenderedCaddyfile: m.rendered,
+		SiteHealth:        healthCopy,
 	}
+	m.mu.Unlock()
+	if needHealth {
+		m.triggerSiteHealthRefresh(false)
+	}
+	return st
 }
 
 func (m *Manager) HandleRPC(ctx context.Context, req protocol.RPCRequestPayload) protocol.RPCResponsePayload {
@@ -1131,7 +1167,7 @@ func extractHostOnly(dom string) string {
 
 func extractDialAddr(upstream string) string {
 	up := strings.TrimSpace(upstream)
-	if strings.HasPrefix(up, "http://") || strings.HasPrefix(up, "https://") {
+	if strings.HasPrefix(up, "http://") || strings.HasPrefix(up, "https://") || strings.HasPrefix(up, "h2c://") {
 		if u, err := url.Parse(up); err == nil && u.Host != "" {
 			if _, _, err := net.SplitHostPort(u.Host); err == nil {
 				return u.Host
@@ -1145,10 +1181,273 @@ func extractDialAddr(upstream string) string {
 	if idx := strings.IndexByte(up, '/'); idx >= 0 {
 		up = up[:idx]
 	}
+	if up == "" {
+		return ""
+	}
 	if _, _, err := net.SplitHostPort(up); err == nil {
 		return up
 	}
 	return net.JoinHostPort(up, "80")
+}
+
+func extractDialTarget(upstream string) (network, addr string) {
+	up := strings.TrimSpace(upstream)
+	if up == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(up, "unix/") {
+		return "unix", strings.TrimPrefix(up, "unix/")
+	}
+	if strings.HasPrefix(up, "unix:") {
+		return "unix", strings.TrimPrefix(up, "unix:")
+	}
+	return "tcp", extractDialAddr(up)
+}
+
+func summarizeDialError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "连接超时"
+	}
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		return "连接超时"
+	}
+	msg := err.Error()
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "connection refused"):
+		return "连接被拒绝"
+	case strings.Contains(low, "no route to host"):
+		return "路由不可达"
+	case strings.Contains(low, "network is unreachable"):
+		return "网络不可达"
+	case strings.Contains(low, "no such host"):
+		return "域名无法解析"
+	case strings.Contains(low, "no such file or directory"):
+		return "Socket 文件不存在"
+	default:
+		return msg
+	}
+}
+
+func (m *Manager) cancelHealthScanLocked() {
+	m.healthGen++
+	if m.healthCancel != nil {
+		m.healthCancel()
+		m.healthCancel = nil
+	}
+	m.healthScanning = false
+}
+
+func (m *Manager) snapshotSitesLocked(cfg *protocol.SiteAgentConfig) {
+	m.cancelHealthScanLocked()
+	m.lastHealthScan = time.Time{}
+	m.customCaddyfileMode = cfg.CustomCaddyfileMode
+	snap := make([]protocol.SiteRecord, 0, len(cfg.Sites))
+	enabledIDs := make(map[string]bool, len(cfg.Sites))
+	for _, s := range cfg.Sites {
+		snap = append(snap, protocol.SiteRecord{
+			ID:              s.ID,
+			Domain:          s.Domain,
+			Type:            s.Type,
+			Upstream:        s.Upstream,
+			RootDir:         s.RootDir,
+			Enabled:         s.Enabled,
+			CustomBlockMode: s.CustomBlockMode,
+			CustomBlock:     s.CustomBlock,
+		})
+		if s.Enabled && s.ID != "" {
+			enabledIDs[s.ID] = true
+		}
+	}
+	m.sitesSnapshot = snap
+	if cfg.CustomCaddyfileMode || len(enabledIDs) == 0 {
+		m.siteHealth = nil
+		return
+	}
+	if len(m.siteHealth) > 0 {
+		for id := range m.siteHealth {
+			if !enabledIDs[id] {
+				delete(m.siteHealth, id)
+			}
+		}
+	}
+}
+
+func siteHealthEquivalent(a, b map[string]protocol.SiteRuntimeHealth) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id, va := range a {
+		vb, ok := b[id]
+		if !ok || va.Status != vb.Status || va.Reason != vb.Reason {
+			return false
+		}
+	}
+	return true
+}
+
+func probeSingleSiteHealth(ctx context.Context, site protocol.SiteRecord, caddyRunning bool, caddyErr string) protocol.SiteRuntimeHealth {
+	now := time.Now().UTC()
+	out := protocol.SiteRuntimeHealth{
+		SiteID:    site.ID,
+		Status:    "ok",
+		CheckedAt: now,
+	}
+	if !caddyRunning {
+		out.Status = "error"
+		if strings.TrimSpace(caddyErr) != "" {
+			out.Reason = "Caddy 引擎未运行：" + strings.TrimSpace(caddyErr)
+		} else {
+			out.Reason = "Caddy 引擎当前未运行"
+		}
+		return out
+	}
+
+	eff := site
+	var caps protocol.SiteFormCapabilities
+	if site.CustomBlockMode && strings.TrimSpace(site.CustomBlock) != "" {
+		base := protocol.SiteRecord{ID: site.ID, Domain: site.Domain, Enabled: site.Enabled}
+		if parsed, c, _, err := InspectSingleSiteBlock(site.CustomBlock, base); err == nil {
+			eff = parsed
+			caps = c
+		}
+	}
+
+	switch eff.Type {
+	case "static":
+		dir := strings.TrimSpace(eff.RootDir)
+		if dir == "" {
+			if caps.RoutingLocked {
+				return out
+			}
+			out.Status = "error"
+			out.Reason = "未配置静态网站目录"
+			return out
+		}
+		st, err := os.Stat(dir)
+		if err != nil || !st.IsDir() {
+			out.Status = "error"
+			out.Reason = fmt.Sprintf("静态目录 %s 不存在或不可访问", dir)
+			return out
+		}
+		return out
+	case "redirect":
+		return out
+	default:
+		up := strings.TrimSpace(eff.Upstream)
+		if up == "" {
+			return out
+		}
+		network, dialAddr := extractDialTarget(up)
+		if dialAddr == "" {
+			return out
+		}
+		dctx, dcancel := context.WithTimeout(ctx, 2*time.Second)
+		defer dcancel()
+		t0 := time.Now()
+		conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(dctx, network, dialAddr)
+		if err != nil {
+			out.Status = "error"
+			out.Reason = fmt.Sprintf("上游 %s 无法连接（%s）", dialAddr, summarizeDialError(err))
+			return out
+		}
+		_ = conn.Close()
+		out.LatencyMs = float64(time.Since(t0).Microseconds()) / 1000.0
+		return out
+	}
+}
+
+func (m *Manager) triggerSiteHealthRefresh(force bool) {
+	m.mu.Lock()
+	if m.customCaddyfileMode {
+		m.siteHealth = nil
+		m.lastHealthScan = time.Now()
+		m.mu.Unlock()
+		return
+	}
+	enabled := make([]protocol.SiteRecord, 0, len(m.sitesSnapshot))
+	for _, s := range m.sitesSnapshot {
+		if s.Enabled && s.ID != "" {
+			enabled = append(enabled, s)
+		}
+	}
+	if len(enabled) == 0 {
+		m.siteHealth = nil
+		m.lastHealthScan = time.Now()
+		m.mu.Unlock()
+		return
+	}
+	if m.healthScanning {
+		m.mu.Unlock()
+		return
+	}
+	if !force && !m.lastHealthScan.IsZero() && time.Since(m.lastHealthScan) < 20*time.Second {
+		m.mu.Unlock()
+		return
+	}
+	if m.healthCancel != nil {
+		m.healthCancel()
+	}
+	scanCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	m.healthCancel = cancel
+	m.healthScanning = true
+	gen := m.healthGen
+	running := m.running
+	caddyErr := strings.TrimSpace(m.portConflict)
+	if caddyErr == "" {
+		caddyErr = strings.TrimSpace(m.lastErr)
+	}
+	m.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		results := make(map[string]protocol.SiteRuntimeHealth, len(enabled))
+		var resMu sync.Mutex
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		for _, site := range enabled {
+			if scanCtx.Err() != nil {
+				break
+			}
+			wg.Add(1)
+			go func(s protocol.SiteRecord) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-scanCtx.Done():
+					return
+				}
+				item := probeSingleSiteHealth(scanCtx, s, running, caddyErr)
+				resMu.Lock()
+				results[s.ID] = item
+				resMu.Unlock()
+			}(site)
+		}
+		wg.Wait()
+
+		m.mu.Lock()
+		if m.healthGen != gen || errors.Is(scanCtx.Err(), context.Canceled) {
+			if m.healthGen == gen {
+				m.healthScanning = false
+			}
+			m.mu.Unlock()
+			return
+		}
+		changed := !siteHealthEquivalent(m.siteHealth, results)
+		m.siteHealth = results
+		m.lastHealthScan = time.Now()
+		m.healthScanning = false
+		cb := m.onHealthUpdated
+		m.mu.Unlock()
+
+		if changed && cb != nil {
+			cb()
+		}
+	}()
 }
 
 func (m *Manager) diagnoseSite(ctx context.Context, req DiagnoseRequest) DiagnoseResult {
@@ -1257,16 +1556,16 @@ func (m *Manager) diagnoseSite(ctx context.Context, req DiagnoseRequest) Diagnos
 			Detail: fmt.Sprintf("永久 301 跳转至 %s", req.Site.Upstream),
 		})
 	default: // proxy
-		dialAddr := extractDialAddr(req.Site.Upstream)
+		network, dialAddr := extractDialTarget(req.Site.Upstream)
 		t0 := time.Now()
-		conn, err := net.DialTimeout("tcp", dialAddr, 3*time.Second)
+		conn, err := net.DialTimeout(network, dialAddr, 3*time.Second)
 		if err != nil {
 			checks = append(checks, DiagnoseCheckItem{
 				Key:    "backend",
 				Title:  "反代上游连通性",
 				Status: "err",
-				Detail: fmt.Sprintf("本机无法连接上游目标 %s（%v）", dialAddr, err),
-				Hint:   "请先检查「容器管理」里对应容器是否处于运行状态，或核对目标端口是否填写正确。",
+				Detail: fmt.Sprintf("本机无法连接上游目标 %s（%s）", dialAddr, summarizeDialError(err)),
+				Hint:   "请先检查「容器管理」里对应容器是否处于运行状态，或核对目标端口及跨机组网是否可达。",
 			})
 		} else {
 			_ = conn.Close()

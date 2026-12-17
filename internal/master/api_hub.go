@@ -260,13 +260,23 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 1 && r.Method == http.MethodDelete {
 		uninstall := r.URL.Query().Get("uninstall") != "0"
+		cleanedRefs := 0
+		if r.URL.Query().Get("cleanup_refs") == "1" {
+			cleanedRefs = s.CleanupCrossNodeSiteRefs(nodeID)
+		}
 		sent, err := s.DeleteNodeWithUninstall(nodeID, uninstall)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		_ = s.store.DeleteExternalBinding(nodeID, "shellpilot")
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": nodeID, "uninstall_sent": sent})
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": nodeID, "uninstall_sent": sent, "cleaned_site_refs": cleanedRefs})
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "delete-check" && r.Method == http.MethodGet {
+		refs := s.FindCrossNodeSiteRefs(nodeID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "node_id": nodeID, "cross_site_refs": refs})
 		return
 	}
 

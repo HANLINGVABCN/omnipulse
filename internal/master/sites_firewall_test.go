@@ -447,3 +447,70 @@ func TestSitesUnifiedSyncAPIEndpoints(t *testing.T) {
 		t.Fatalf("global-sync site assertions failed: new=%v paused=%v multi=%v sites=%+v", foundNew, foundPaused, foundMulti, allAfter)
 	}
 }
+
+func TestCrossNodeSiteRefsOnDeleteCheckAndCleanup(t *testing.T) {
+	srv, ts, token := newTestMaster(t)
+	st := srv.store
+
+	_ = st.ProvisionNode("default", "node-host", "agent", "HostDzire", nil, "s1", "", time.Time{}, nil)
+	_ = st.UpsertHeartbeat("default", protocol.HeartbeatPayload{NodeID: "node-host", NodeAlias: "HostDzire", PublicIPv4: "198.51.100.3"}, time.Now().UTC())
+	_ = st.UpsertMeshNode(storage.MeshNodeRecord{NodeID: "node-host", Enabled: true, MeshIP: "10.66.0.3", Status: "running"})
+
+	_ = st.ProvisionNode("default", "node-target", "agent", "CloudCone", nil, "s2", "", time.Time{}, nil)
+	_ = st.UpsertHeartbeat("default", protocol.HeartbeatPayload{NodeID: "node-target", NodeAlias: "CloudCone", PublicIPv4: "198.51.100.4"}, time.Now().UTC())
+	_ = st.UpsertMeshNode(storage.MeshNodeRecord{NodeID: "node-target", Enabled: true, MeshIP: "10.66.0.4", Status: "running"})
+
+	// Cross-node proxies hosted on node-host pointing to node-target's mesh IP & public IP
+	_ = st.UpsertSite(protocol.SiteRecord{
+		ID: "s-cc-mesh", NodeID: "node-host", Domain: "botchat.hanling.cc", Type: "proxy", Upstream: "10.66.0.4:12937", Enabled: true,
+	})
+	_ = st.UpsertSite(protocol.SiteRecord{
+		ID: "s-cc-pub", NodeID: "node-host", Domain: "pub.hanling.cc", Type: "proxy", Upstream: "http://198.51.100.4:8080/api", Enabled: true,
+	})
+	// Local proxy on node-host (must NOT be flagged or removed)
+	_ = st.UpsertSite(protocol.SiteRecord{
+		ID: "s-local", NodeID: "node-host", Domain: "local.hanling.me", Type: "proxy", Upstream: "127.0.0.1:3000", Enabled: true,
+	})
+	// Site hosted on node-target itself (cascade deleted by DeleteNode, not a cross-node ref)
+	_ = st.UpsertSite(protocol.SiteRecord{
+		ID: "s-self", NodeID: "node-target", Domain: "self.hanling.cc", Type: "proxy", Upstream: "127.0.0.1:8080", Enabled: true,
+	})
+
+	code, body := apiDo(t, ts, token, http.MethodGet, "/api/nodes/node-target/delete-check", nil)
+	if code != http.StatusOK {
+		t.Fatalf("delete-check status=%d body=%s", code, body)
+	}
+	var chkResp struct {
+		OK            bool               `json:"ok"`
+		CrossSiteRefs []CrossNodeSiteRef `json:"cross_site_refs"`
+	}
+	if err := json.Unmarshal(body, &chkResp); err != nil {
+		t.Fatalf("decode delete-check: %v", err)
+	}
+	if len(chkResp.CrossSiteRefs) != 2 {
+		t.Fatalf("expected 2 cross-node site refs, got %+v", chkResp.CrossSiteRefs)
+	}
+
+	code, body = apiDo(t, ts, token, http.MethodDelete, "/api/nodes/node-target?uninstall=0&cleanup_refs=1", nil)
+	if code != http.StatusOK {
+		t.Fatalf("delete with cleanup_refs status=%d body=%s", code, body)
+	}
+	var delResp struct {
+		Deleted         string `json:"deleted"`
+		CleanedSiteRefs int    `json:"cleaned_site_refs"`
+	}
+	if err := json.Unmarshal(body, &delResp); err != nil {
+		t.Fatalf("decode delete resp: %v", err)
+	}
+	if delResp.Deleted != "node-target" || delResp.CleanedSiteRefs != 2 {
+		t.Fatalf("unexpected delete response: %+v", delResp)
+	}
+	remHost, _ := st.ListSites("node-host")
+	if len(remHost) != 1 || remHost[0].ID != "s-local" {
+		t.Fatalf("expected only s-local to remain on node-host, got %+v", remHost)
+	}
+	remTarget, _ := st.ListSites("node-target")
+	if len(remTarget) != 0 {
+		t.Fatalf("expected 0 sites left on deleted node-target, got %+v", remTarget)
+	}
+}

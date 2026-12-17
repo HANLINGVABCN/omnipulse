@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -1630,4 +1632,144 @@ func (s *Server) handleSitesDiscoverUpstreams(w http.ResponseWriter, r *http.Req
 		cands = []upstreamCand{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": cands})
+}
+
+type CrossNodeSiteRef struct {
+	SiteID        string `json:"site_id"`
+	HostNodeID    string `json:"host_node_id"`
+	HostNodeAlias string `json:"host_node_alias"`
+	Domain        string `json:"domain"`
+	Upstream      string `json:"upstream"`
+	Enabled       bool   `json:"enabled"`
+	MatchedIP     string `json:"matched_ip"`
+}
+
+func extractSiteUpstreamHost(raw string) string {
+	up := strings.TrimSpace(raw)
+	if up == "" || strings.HasPrefix(up, "unix/") || strings.HasPrefix(up, "unix:") {
+		return ""
+	}
+	if strings.HasPrefix(up, "http://") || strings.HasPrefix(up, "https://") || strings.HasPrefix(up, "h2c://") {
+		if u, err := url.Parse(up); err == nil && u.Hostname() != "" {
+			return strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+		}
+	}
+	if idx := strings.IndexByte(up, '/'); idx >= 0 {
+		up = up[:idx]
+	}
+	if h, _, err := net.SplitHostPort(up); err == nil {
+		return strings.ToLower(strings.Trim(h, "[]"))
+	}
+	return strings.ToLower(strings.Trim(up, "[]"))
+}
+
+func (s *Server) collectNodeOwnIPs(targetNodeID string) map[string]bool {
+	ips := make(map[string]bool)
+	addIP := func(raw string) {
+		cand := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "[]"))
+		if cand == "" {
+			return
+		}
+		if ip := net.ParseIP(cand); ip != nil {
+			if ip.IsLoopback() || ip.IsUnspecified() {
+				return
+			}
+			ips[ip.String()] = true
+		}
+	}
+	if node, err := s.store.GetNodeByID(s.cfg.TenantID, targetNodeID); err == nil && node != nil {
+		addIP(node.PublicIPv4)
+		addIP(node.PublicIPv6)
+		for _, entry := range node.DetectedIPs {
+			cand := strings.TrimSpace(strings.SplitN(entry, "@", 2)[0])
+			if ip := net.ParseIP(cand); ip != nil && !ip.IsLoopback() && !ip.IsUnspecified() && !ip.IsPrivate() {
+				addIP(ip.String())
+			}
+		}
+	}
+	if mn, err := s.store.GetMeshNode(targetNodeID); err == nil && mn != nil {
+		addIP(mn.MeshIP)
+	}
+	if rt := s.hub.NodeRuntime(targetNodeID); rt.Mesh != nil && rt.Mesh.Self != nil {
+		addIP(rt.Mesh.Self.MeshIP)
+	}
+	return ips
+}
+
+// FindCrossNodeSiteRefs lists proxy sites hosted on OTHER nodes whose upstream points to an IP belonging to targetNodeID.
+func (s *Server) FindCrossNodeSiteRefs(targetNodeID string) []CrossNodeSiteRef {
+	ipSet := s.collectNodeOwnIPs(targetNodeID)
+	if len(ipSet) == 0 {
+		return []CrossNodeSiteRef{}
+	}
+	aliasMap := make(map[string]string)
+	if nodes, err := s.store.ListNodes(s.cfg.TenantID, ""); err == nil {
+		for _, n := range nodes {
+			aliasMap[n.ID] = n.Alias
+		}
+	}
+	allSites, err := s.store.ListSites("")
+	if err != nil {
+		return []CrossNodeSiteRef{}
+	}
+	refs := make([]CrossNodeSiteRef, 0)
+	for _, st := range allSites {
+		if st.NodeID == targetNodeID {
+			continue
+		}
+		eff := st
+		if st.CustomBlockMode && strings.TrimSpace(st.CustomBlock) != "" {
+			base := protocol.SiteRecord{ID: st.ID, Domain: st.Domain, Enabled: st.Enabled}
+			if parsed, _, _, pErr := sites.InspectSingleSiteBlock(st.CustomBlock, base); pErr == nil {
+				eff = parsed
+			}
+		}
+		if eff.Type == "static" || eff.Type == "redirect" {
+			continue
+		}
+		host := extractSiteUpstreamHost(eff.Upstream)
+		if host == "" || !ipSet[host] {
+			continue
+		}
+		alias := aliasMap[st.NodeID]
+		if alias == "" {
+			alias = st.NodeID
+		}
+		refs = append(refs, CrossNodeSiteRef{
+			SiteID:        st.ID,
+			HostNodeID:    st.NodeID,
+			HostNodeAlias: alias,
+			Domain:        st.Domain,
+			Upstream:      eff.Upstream,
+			Enabled:       st.Enabled,
+			MatchedIP:     host,
+		})
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].HostNodeID != refs[j].HostNodeID {
+			return refs[i].HostNodeID < refs[j].HostNodeID
+		}
+		return refs[i].Domain < refs[j].Domain
+	})
+	return refs
+}
+
+// CleanupCrossNodeSiteRefs deletes cross-node proxy sites pointing to targetNodeID and resyncs affected host nodes.
+func (s *Server) CleanupCrossNodeSiteRefs(targetNodeID string) int {
+	refs := s.FindCrossNodeSiteRefs(targetNodeID)
+	if len(refs) == 0 {
+		return 0
+	}
+	touched := make(map[string]bool)
+	deleted := 0
+	for _, ref := range refs {
+		if err := s.store.DeleteSite(ref.HostNodeID, ref.SiteID); err == nil {
+			deleted++
+			touched[ref.HostNodeID] = true
+		}
+	}
+	for hostNodeID := range touched {
+		_ = s.hub.SyncSiteAndFirewall(hostNodeID)
+	}
+	return deleted
 }

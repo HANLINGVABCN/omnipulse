@@ -9,9 +9,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -342,4 +344,125 @@ func TestCheckGlobalEngineSettings(t *testing.T) {
 	if err := CheckGlobalEngineSettings(false, "servers {\n\ttrusted_proxies static 10.0.0.0/8"); err == nil {
 		t.Fatalf("expected error for unclosed brace")
 	}
+}
+
+func TestProbeSingleSiteHealthAndManagerRefresh(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	liveAddr := ln.Addr().String()
+	defer func() { _ = ln.Close() }()
+
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen dead: %v", err)
+	}
+	deadAddr := deadLn.Addr().String()
+	_ = deadLn.Close()
+
+	dir := t.TempDir()
+	okStatic := filepath.Join(dir, "ok-www")
+	_ = os.MkdirAll(okStatic, 0755)
+	missingStatic := filepath.Join(dir, "missing-www")
+
+	// 1. Caddy stopped -> error
+	stDown := probeSingleSiteHealth(context.Background(), protocol.SiteRecord{
+		ID: "p-live", Type: "proxy", Upstream: liveAddr, Enabled: true,
+	}, false, "port 80 occupied")
+	if stDown.Status != "error" || !strings.Contains(stDown.Reason, "Caddy 引擎未运行") {
+		t.Fatalf("expected error when caddy stopped, got %+v", stDown)
+	}
+
+	// 2. Live TCP upstream -> ok
+	stOK := probeSingleSiteHealth(context.Background(), protocol.SiteRecord{
+		ID: "p-live", Type: "proxy", Upstream: liveAddr, Enabled: true,
+	}, true, "")
+	if stOK.Status != "ok" {
+		t.Fatalf("expected ok for reachable upstream %s, got %+v", liveAddr, stOK)
+	}
+
+	// 3. Closed TCP upstream -> error
+	stDead := probeSingleSiteHealth(context.Background(), protocol.SiteRecord{
+		ID: "p-dead", Type: "proxy", Upstream: deadAddr, Enabled: true,
+	}, true, "")
+	if stDead.Status != "error" || !strings.Contains(stDead.Reason, deadAddr) {
+		t.Fatalf("expected error for dead upstream %s, got %+v", deadAddr, stDead)
+	}
+
+	// 4. Static directory present vs missing
+	if st := probeSingleSiteHealth(context.Background(), protocol.SiteRecord{
+		ID: "st-ok", Type: "static", RootDir: okStatic, Enabled: true,
+	}, true, ""); st.Status != "ok" {
+		t.Fatalf("expected ok for existing static dir, got %+v", st)
+	}
+	if st := probeSingleSiteHealth(context.Background(), protocol.SiteRecord{
+		ID: "st-bad", Type: "static", RootDir: missingStatic, Enabled: true,
+	}, true, ""); st.Status != "error" || !strings.Contains(st.Reason, "静态目录") {
+		t.Fatalf("expected error for missing static dir, got %+v", st)
+	}
+
+	// 5. CustomBlockMode respond (no upstream) should not false-alarm even if base had dead upstream
+	stResp := probeSingleSiteHealth(context.Background(), protocol.SiteRecord{
+		ID:              "c-resp",
+		Domain:          "ok.example.com",
+		Type:            "proxy",
+		Upstream:        deadAddr,
+		Enabled:         true,
+		CustomBlockMode: true,
+		CustomBlock:     "ok.example.com {\n\trespond \"healthy\" 200\n}\n",
+	}, true, "")
+	if stResp.Status != "ok" {
+		t.Fatalf("expected custom respond block to be ok, got %+v", stResp)
+	}
+
+	// 6. CustomBlockMode reverse_proxy to dead upstream -> error
+	stCustomDead := probeSingleSiteHealth(context.Background(), protocol.SiteRecord{
+		ID:              "c-dead",
+		Domain:          "bad.example.com",
+		Type:            "proxy",
+		Enabled:         true,
+		CustomBlockMode: true,
+		CustomBlock:     "bad.example.com {\n\treverse_proxy " + deadAddr + "\n}\n",
+	}, true, "")
+	if stCustomDead.Status != "error" || !strings.Contains(stCustomDead.Reason, deadAddr) {
+		t.Fatalf("expected custom block dead upstream error, got %+v", stCustomDead)
+	}
+
+	// 7. Manager async refresh + Status() + OnHealthUpdated callback
+	mgr := NewManager(t.TempDir(), nil)
+	var cbCount atomic.Int32
+	mgr.SetOnHealthUpdated(func() { cbCount.Add(1) })
+	mgr.mu.Lock()
+	mgr.running = true
+	mgr.snapshotSitesLocked(&protocol.SiteAgentConfig{
+		Enabled: true,
+		Sites: []protocol.SiteRecord{
+			{ID: "s-ok", Type: "proxy", Upstream: liveAddr, Enabled: true},
+			{ID: "s-dead", Type: "proxy", Upstream: deadAddr, Enabled: true},
+			{ID: "s-off", Type: "proxy", Upstream: deadAddr, Enabled: false},
+		},
+	})
+	mgr.mu.Unlock()
+	mgr.triggerSiteHealthRefresh(true)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st := mgr.Status()
+		if len(st.SiteHealth) == 2 && cbCount.Load() >= 1 {
+			if st.SiteHealth["s-ok"].Status != "ok" {
+				t.Fatalf("expected s-ok healthy, got %+v", st.SiteHealth["s-ok"])
+			}
+			if st.SiteHealth["s-dead"].Status != "error" {
+				t.Fatalf("expected s-dead error, got %+v", st.SiteHealth["s-dead"])
+			}
+			if _, hasDisabled := st.SiteHealth["s-off"]; hasDisabled {
+				t.Fatalf("disabled site s-off should not be probed")
+			}
+			mgr.Stop()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for manager health refresh (cb=%d, status=%+v)", cbCount.Load(), mgr.Status().SiteHealth)
 }
