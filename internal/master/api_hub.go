@@ -1721,12 +1721,24 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "node not found", http.StatusNotFound)
 			return
 		}
+		natCfg := s.loadNodeNATConfig(nodeID)
 		inbs, _ := s.store.ListProxyInbounds(nodeID)
 		byProto := make(map[string]storage.ProxyInboundRecord, len(inbs))
 		parsedSpecs := make(map[string]map[string]any, len(inbs))
+		effectiveEndpoints := make(map[string]ResolvedProxyEndpoint, len(inbs))
 		for _, inb := range inbs {
-			byProto[inb.Protocol] = inb
+			ep := s.resolveProxyInboundEndpoint(*node, inb.ListenPort, inb.Protocol)
+			effectiveEndpoints[inb.Protocol] = ep
 			if spec, pErr := proxydeploy.ParseInboundSpec(inb.ConfigJSON); pErr == nil {
+				if inb.Enabled && inb.ListenPort > 0 {
+					host := ep.Host
+					if host == "" {
+						host = "YOUR_SERVER_IP"
+					}
+					if liveURI := proxydeploy.BuildShareURIWithPort(spec, node.Alias, host, ep.Port); liveURI != "" {
+						inb.ShareURI = liveURI
+					}
+				}
 				parsedSpecs[inb.Protocol] = map[string]any{
 					"sni":                     spec.SNI,
 					"fingerprint":             spec.Fingerprint,
@@ -1744,6 +1756,7 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 					"cert_trusted":            spec.CertTrusted,
 				}
 			}
+			byProto[inb.Protocol] = inb
 		}
 		type proxyCertSummary struct {
 			ID      string `json:"id"`
@@ -1763,7 +1776,7 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
-		natRange, _, _ := s.store.GetKV("node_nat_ports:" + nodeID)
+		defaultEp := s.resolveProxyInboundEndpoint(*node, 0, "")
 		fp, _ := s.store.GetFirewallPolicy(nodeID)
 		fwTakeover := fp != nil && fp.TakeoverEnabled
 		fwStrict := fp != nil && fp.StrictWhitelist
@@ -1782,23 +1795,27 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"strict_exempt_ports": strictPorts,
-			"node_id":           nodeID,
-			"alias":             node.Alias,
-			"status":            node.Status,
-			"protected_lock":    node.ProtectedLock,
-			"public_ipv4":       node.PublicIPv4,
-			"public_ipv6":       node.PublicIPv6,
-			"sys_metrics":       node.SysMetrics,
-			"nat_port_range":    natRange,
-			"firewall_takeover": fwTakeover,
-			"firewall_strict":   fwStrict,
-			"public_ports":      pubPorts,
-			"inbounds":          byProto,
-			"parsed_specs":      parsedSpecs,
-			"site_certs":        siteCerts,
-			"warp":              warpCfg.RedactedForAPI(),
-			"ip_health":         buildIPHealthSummary(node.Profiles, s.cfg.AlertRules.RiskScoreHigh),
-			"proxy_runtime":     s.hub.NodeRuntime(nodeID).Proxy,
+			"node_id":             nodeID,
+			"alias":               node.Alias,
+			"status":              node.Status,
+			"protected_lock":      node.ProtectedLock,
+			"public_ipv4":         node.PublicIPv4,
+			"public_ipv6":         node.PublicIPv6,
+			"ssh_port":            node.SSHPort,
+			"sys_metrics":         node.SysMetrics,
+			"nat_port_range":      natCfg.Summary(),
+			"nat_config":          natCfg,
+			"effective_host":      defaultEp.Host,
+			"effective_endpoints": effectiveEndpoints,
+			"firewall_takeover":   fwTakeover,
+			"firewall_strict":     fwStrict,
+			"public_ports":        pubPorts,
+			"inbounds":            byProto,
+			"parsed_specs":        parsedSpecs,
+			"site_certs":          siteCerts,
+			"warp":                warpCfg.RedactedForAPI(),
+			"ip_health":           buildIPHealthSummary(node.Profiles, s.cfg.AlertRules.RiskScoreHigh),
+			"proxy_runtime":       s.hub.NodeRuntime(nodeID).Proxy,
 		})
 		return
 	}
@@ -1960,21 +1977,47 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 2 && parts[1] == "env" && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
 		var req struct {
-			NATPortRange string `json:"nat_port_range"`
+			NATConfig    *NATConfig `json:"nat_config"`
+			NATPortRange *string    `json:"nat_port_range"`
+			EntryMode    *string    `json:"entry_mode"`
+			EntryHost    *string    `json:"entry_host"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		nr := strings.TrimSpace(req.NATPortRange)
-		if nr != "" {
-			if _, _, ok := parsePortRange(nr); !ok {
-				http.Error(w, "端口段格式错误，请使用如 20000-20050", http.StatusBadRequest)
-				return
+		var targetCfg NATConfig
+		if req.NATConfig != nil {
+			targetCfg = *req.NATConfig
+		} else {
+			targetCfg = s.loadNodeNATConfig(nodeID)
+			if req.EntryMode != nil {
+				targetCfg.EntryMode = *req.EntryMode
+			}
+			if req.EntryHost != nil {
+				targetCfg.EntryHost = *req.EntryHost
+			}
+			if req.NATPortRange != nil {
+				rules, pErr := ParseNATPortExpr(*req.NATPortRange)
+				if pErr != nil {
+					http.Error(w, pErr.Error(), http.StatusBadRequest)
+					return
+				}
+				targetCfg.Rules = rules
 			}
 		}
-		_ = s.store.SetKV("node_nat_ports:"+nodeID, nr)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "nat_port_range": nr})
+		saved, err := s.saveNodeNATConfig(nodeID, targetCfg)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		refreshed := s.refreshNodeProxyShareURIs(nodeID)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                 true,
+			"nat_port_range":     saved.Summary(),
+			"nat_config":         saved,
+			"refreshed_inbounds": refreshed,
+		})
 		return
 	}
 
@@ -2007,7 +2050,8 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		host := s.resolveProxyInboundHost(*node, req.Port, req.Protocol)
+		epPreview := s.resolveProxyInboundEndpoint(*node, req.Port, req.Protocol)
+		host := epPreview.Host
 		if host == "" {
 			host = "YOUR_SERVER_IP"
 		}
@@ -2129,6 +2173,12 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, gErr.Error(), http.StatusBadRequest)
 				return
 			}
+			epFinal := s.resolveProxyInboundEndpoint(*node, spec.ListenPort, req.Protocol)
+			finalHost := epFinal.Host
+			if finalHost == "" {
+				finalHost = "YOUR_SERVER_IP"
+			}
+			uri = proxydeploy.BuildShareURIWithPort(spec, node.Alias, finalHost, epFinal.Port)
 			rec = storage.ProxyInboundRecord{
 				ID:         fmt.Sprintf("%s:%s", nodeID, req.Protocol),
 				NodeID:     nodeID,
@@ -2267,7 +2317,8 @@ func (s *Server) handleProxySubscription(w http.ResponseWriter, r *http.Request)
 				}
 			}
 		}
-		host := s.resolveProxyInboundHost(n, inb.ListenPort, inb.Protocol)
+		ep := s.resolveProxyInboundEndpoint(n, inb.ListenPort, inb.Protocol)
+		host := ep.Host
 		if host == "" {
 			continue
 		}
@@ -2275,10 +2326,11 @@ func (s *Server) handleProxySubscription(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			continue
 		}
-		uri := proxydeploy.BuildShareURI(spec, n.Alias, host)
+		uri := proxydeploy.BuildShareURIWithPort(spec, n.Alias, host, ep.Port)
 		items = append(items, proxydeploy.SubItem{
 			NodeAlias:  n.Alias,
 			ServerHost: host,
+			ServerPort: ep.Port,
 			Spec:       spec,
 			ShareURI:   uri,
 		})

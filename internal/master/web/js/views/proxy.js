@@ -1,6 +1,16 @@
 import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=79';
 import { renderQRSvg } from '../qrcode.js?v=79';
 import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=93';
+import {
+  formatNatBadgeSummary,
+  formatNatEntryBadge,
+  listNatPortCandidates,
+  matchInternalPortLocal,
+  normalizeNatConfig,
+  openNatConfigModal,
+  pickSmartNatPort,
+  resolveEffectiveHostLocal,
+} from './nat_config.js?v=1';
 
 let selectedNodeID = '';
 let proxyCustomMode = false;
@@ -55,13 +65,55 @@ function fmtTransport(tr) {
   return t.toUpperCase();
 }
 
-function renderEnvBadges(sm, natRange) {
+function fmtHostPort(host, port) {
+  if (!host) return `:${port}`;
+  if (host.includes(':') && !host.startsWith('[')) return `[${host}]:${port}`;
+  return `${host}:${port}`;
+}
+
+function transportsOverlap(a, b) {
+  const x = (a || 'tcp').toLowerCase();
+  const y = (b || 'tcp').toLowerCase();
+  return x === 'both' || y === 'both' || x === y;
+}
+
+function buildOccupiedForProto(inbs, protocols, sshPort, excludeProto, targetTransport) {
+  const set = new Set();
+  const map = new Map();
+  const ssh = Number(sshPort || 0);
+  if (ssh > 0 && transportsOverlap(targetTransport, 'tcp')) {
+    set.add(ssh);
+    map.set(ssh, 'SSH');
+  }
+  const metaByID = new Map((protocols || []).map(p => [p.id, p]));
+  for (const [pid, rec] of Object.entries(inbs || {})) {
+    if (!rec || !rec.enabled || !rec.listen_port || pid === excludeProto) continue;
+    const meta = metaByID.get(pid);
+    const tr = (meta?.transport || 'tcp').toLowerCase();
+    if (!transportsOverlap(targetTransport, tr)) continue;
+    set.add(rec.listen_port);
+    map.set(rec.listen_port, meta?.name ? meta.name.split(/\s+/)[0] : pid);
+  }
+  return { set, map };
+}
+
+function renderEnvBadges(sm, natRange, natCfg = null, publicIPv6 = '') {
   const badges = [];
+  const norm = normalizeNatConfig(natCfg, natRange);
+  const natSum = formatNatBadgeSummary(norm, natRange);
+  const entryBadge = formatNatEntryBadge(norm, publicIPv6);
+
   if (sm) {
     if (sm.is_nat) {
-      badges.push(`<span class="badge warn">NAT 小鸡${natRange ? ' · ' + esc(natRange) : ''}</span>`);
+      badges.push(`<span class="badge warn" title="${esc(natSum.full || '未配置 NAT 可用端口限制')}">NAT 小鸡${natSum.short ? ' · ' + esc(natSum.short) : ''}</span>`);
     } else {
       badges.push(`<span class="badge ok">独立公网</span>`);
+      if (natSum.short) {
+        badges.push(`<span class="badge accent" title="${esc(natSum.full)}">端口规则 · ${esc(natSum.short)}</span>`);
+      }
+    }
+    if (entryBadge) {
+      badges.push(`<span class="badge accent" title="自定义代理公网连接入口">${esc(entryBadge)}</span>`);
     }
     if (sm.has_public_ipv6) {
       badges.push(`<span class="badge accent">IPv6</span>`);
@@ -77,21 +129,46 @@ function renderEnvBadges(sm, natRange) {
     } else {
       badges.push(`<span class="badge">sing-box 未安装 (0占用)</span>`);
     }
+  } else {
+    if (natSum.short) {
+      badges.push(`<span class="badge warn" title="${esc(natSum.full)}">NAT · ${esc(natSum.short)}</span>`);
+    }
+    if (entryBadge) {
+      badges.push(`<span class="badge accent">${esc(entryBadge)}</span>`);
+    }
   }
   return badges.join('');
 }
 
-function pickRandomPort(natRange) {
-  let lo = 20000;
-  let hi = 55000;
-  if (natRange && natRange.includes('-')) {
-    const [a, b] = natRange.split('-').map(x => Number(x.trim()));
-    if (a > 0 && b <= 65535 && a <= b) {
-      lo = a;
-      hi = b;
-    }
+function buildNatLiveHintHTML(port, transport, natCtx) {
+  const p = Number(port || 0);
+  if (!Number.isInteger(p) || p < 1 || p > 65535) return { cls: '', html: '' };
+  const hasIPv6 = !!natCtx.publicIPv6;
+  const m = matchInternalPortLocal(natCtx.natCfg, p, transport, hasIPv6);
+  const host = resolveEffectiveHostLocal(natCtx.natCfg, natCtx.publicIPv4, natCtx.publicIPv6, natCtx.effectiveHost);
+
+  if (m.ipv6Direct) {
+    return { cls: 'is-ok', html: `✓ IPv6 直连入口：<code>${esc(fmtHostPort(host, p))}</code>` };
   }
-  return Math.floor(Math.random() * (hi - lo + 1)) + lo;
+  if (!m.hasRules) {
+    if (natCtx.natCfg.entry_mode === 'custom' && natCtx.natCfg.entry_host) {
+      return { cls: 'is-ok', html: `✓ 公网入口：<code>${esc(fmtHostPort(host, p))}</code>` };
+    }
+    return { cls: '', html: '' };
+  }
+  if (m.ambiguousExternal) {
+    return { cls: 'is-danger', html: `⚠️ 端口 ${p} 的 TCP 与 UDP 映射到不同外网端口，双协议无法共用` };
+  }
+  if (m.protoMismatch) {
+    return { cls: 'is-warn', html: `⚠️ NAT 规则仅开放 ${(m.allowedProto || '').toUpperCase()}，当前协议需 ${esc(fmtTransport(transport))}` };
+  }
+  if (!m.covered) {
+    return { cls: 'is-warn', html: `⚠️ 端口 ${p} 不在已配 NAT 规则内，公网可能无法连入` };
+  }
+  if (m.isMapped) {
+    return { cls: 'is-mapped', html: `✓ NAT 映射生效：公网 <code>${esc(fmtHostPort(host, m.externalPort))}</code> ← 本机 <code>:${p}</code>${m.remark ? ` (${esc(m.remark)})` : ''}` };
+  }
+  return { cls: 'is-ok', html: `✓ 已匹配 NAT 规则：公网 <code>${esc(fmtHostPort(host, p))}</code>${m.remark ? ` (${esc(m.remark)})` : ''}` };
 }
 
 function isPortCovered(list, port, tr) {
@@ -221,25 +298,51 @@ function getProtoPlainDesc(p) {
   }
 }
 
-function renderPortField(protoID, curPort, natRange, locked) {
+function renderPortField(p, curPort, natCtx, locked) {
   const dis = locked ? 'disabled' : '';
+  const protoID = p.id;
+  const transport = (p.transport || 'tcp').toLowerCase();
+  const hasIPv6 = !!natCtx.publicIPv6;
+  const tagText = (natCtx.natCfg.entry_mode === 'ipv6' && hasIPv6)
+    ? 'IPv6 直连'
+    : (natCtx.natSummary.short || '留空随机');
+  const live = buildNatLiveHintHTML(curPort, transport, natCtx);
+  const occ = buildOccupiedForProto(natCtx.inbs, natCtx.protocols, natCtx.sshPort, protoID, transport);
+  const cands = listNatPortCandidates(natCtx.natCfg, transport, occ.map, hasIPv6, 8);
+
   return `
     <div class="proxy-field">
       <label>
-        <span>监听端口</span>
-        <span class="proxy-field-tag">${natRange ? esc(natRange) : '留空随机'}</span>
+        <span>本机监听端口</span>
+        <span class="proxy-field-tag" title="${esc(natCtx.natSummary.full || '')}">${esc(tagText)}</span>
       </label>
       <div class="proxy-port-wrap">
-        <input class="input mono proxy-mini-input proto-port-input" data-proto="${esc(protoID)}" type="number" min="1" max="65535" value="${curPort}" placeholder="留空随机" ${dis}>
-        <button type="button" class="btn sm proto-rand-port" data-proto="${esc(protoID)}" title="随机可用端口" ${dis}>🎲</button>
+        <input class="input mono proxy-mini-input proto-port-input" data-proto="${esc(protoID)}" data-transport="${esc(transport)}" type="number" min="1" max="65535" value="${curPort}" placeholder="留空随机" ${dis}>
+        <button type="button" class="btn sm proto-rand-port" data-proto="${esc(protoID)}" data-transport="${esc(transport)}" title="从可用端口池智能选取空闲端口（自动避开 SSH 与已用端口）" ${dis}>🎲</button>
       </div>
+      <div class="proxy-nat-live ${live.cls}" data-proto="${esc(protoID)}">${live.html}</div>
+      ${cands.items.length > 0 ? `
+        <div class="proxy-nat-chips" data-proto="${esc(protoID)}">
+          ${cands.items.map(c => {
+            const busy = !!c.occupiedBy || !c.compatible;
+            const active = Number(curPort) === c.internalPort;
+            const label = c.isMapped ? `${c.externalPort}→${c.internalPort}` : String(c.internalPort);
+            const suffix = c.occupiedBy ? ` (${c.occupiedBy})` : (!c.compatible ? ` (仅${(c.allowedProto || '').toUpperCase()})` : '');
+            const title = busy
+              ? (c.occupiedBy ? `端口 ${c.internalPort} 已被 ${c.occupiedBy} 占用` : `该规则仅支持 ${(c.allowedProto || '').toUpperCase()}`)
+              : (c.isMapped ? `点击使用：本机监听 ${c.internalPort}，公网映射 ${c.externalPort}${c.remark ? ' · ' + c.remark : ''}` : `点击使用端口 ${c.internalPort}${c.remark ? ' · ' + c.remark : ''}`);
+            return `<button type="button" class="proxy-nat-chip ${active ? 'is-active' : ''} ${busy ? 'is-busy' : ''}" data-pick-proto="${esc(protoID)}" data-pick-port="${c.internalPort}" title="${esc(title)}" ${dis || busy ? 'disabled' : ''}>${esc(label + suffix)}</button>`;
+          }).join('')}
+          ${cands.hasMore ? `<span class="muted" style="font-size:10.5px;align-self:center">共 ${cands.totalSlots} 个 · 点 🎲 随机</span>` : ''}
+        </div>
+      ` : ''}
     </div>
   `;
 }
 
-function renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked) {
+function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
   const dis = locked ? 'disabled' : '';
-  const portField = renderPortField(p.id, curPort, natRange, locked);
+  const portField = renderPortField(p, curPort, natCtx, locked);
 
   switch (p.id) {
     case 'vless_reality': {
@@ -401,11 +504,19 @@ function renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked) {
   }
 }
 
-function collectProtocolPayload(container, proto, natRange) {
+function collectProtocolPayload(container, proto, transport, natCtx) {
   const portInp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
   let port = Number(portInp?.value || 0);
   if (!port || port <= 0 || port > 65535) {
-    port = pickRandomPort(natRange);
+    const occ = buildOccupiedForProto(natCtx.inbs, natCtx.protocols, natCtx.sshPort, proto, transport);
+    const picked = pickSmartNatPort(natCtx.natCfg, transport, occ.set, !!natCtx.publicIPv6);
+    if (!picked.port) {
+      if (picked.reason === 'no_proto') {
+        throw new Error(`已配置的 NAT 规则中没有支持 ${fmtTransport(transport)} 的端口，请先在「NAT 入口与端口映射」中补充规则或手动输入端口`);
+      }
+      throw new Error('已配置的 NAT 可用端口已被全部占用，请在「NAT 入口与端口映射」中扩展规则或手动输入端口');
+    }
+    port = picked.port;
     if (portInp) portInp.value = String(port);
   }
   const payload = { protocol: proto, enabled: true, port };
@@ -575,7 +686,7 @@ async function renderProxyNodeList(container, ctx, customNav) {
 
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
                 ${renderIPHealthBadges(n.ip_health)}
-                ${renderEnvBadges(n.sys_metrics, n.nat_port_range)}
+                ${renderEnvBadges(n.sys_metrics, n.nat_port_range, n.nat_config, n.public_ipv6)}
                 ${n.firewall_takeover ? `<span class="badge ${n.firewall_strict ? 'warn' : 'ok'}">🛡️ ${n.firewall_strict ? '严格白名单' : '防火墙接管'}</span>` : ''}
                 ${n.protected_lock ? `<span class="badge warn">高敏禁操</span>` : ''}
               </div>
@@ -617,6 +728,39 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   const locked = !!nodeData.protected_lock;
   const sm = nodeData.sys_metrics || null;
   const natRange = nodeData.nat_port_range || '';
+  const natCfg = normalizeNatConfig(nodeData.nat_config, natRange);
+  const natSummary = formatNatBadgeSummary(natCfg, natRange);
+  const effectiveEndpoints = nodeData.effective_endpoints || {};
+  const natCtx = {
+    natCfg,
+    natSummary,
+    publicIPv4: nodeData.public_ipv4 || '',
+    publicIPv6: nodeData.public_ipv6 || '',
+    effectiveHost: nodeData.effective_host || '',
+    sshPort: Number(nodeData.ssh_port || 0),
+    inbs,
+    protocols: cat.protocols || [],
+  };
+  const renderActiveEndpointSummary = (rec, ep) => {
+    const connHost = ep?.connect_host || resolveEffectiveHostLocal(natCfg, natCtx.publicIPv4, natCtx.publicIPv6, natCtx.effectiveHost);
+    const connPort = ep?.connect_port || rec.listen_port;
+    let html = '';
+    if (ep?.is_mapped) {
+      html += `<span title="本机 sing-box 监听端口 ${rec.listen_port}，公网客户端连接 ${esc(fmtHostPort(connHost, connPort))}">内网 <strong class="mono">:${rec.listen_port}</strong> → 公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}</strong></span>`;
+    } else if (ep && (ep.entry_source === 'nat_custom' || ep.entry_source === 'nat_ipv6')) {
+      html += `<span>公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}</strong></span>`;
+    } else {
+      html += `<span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>`;
+    }
+    if (ep?.nat_conflict) {
+      html += `<span class="badge danger" title="该内网端口的 TCP 与 UDP 映射到了不同外网端口">⚠️ 映射冲突</span>`;
+    } else if (ep?.nat_proto_mismatch) {
+      html += `<span class="badge warn" title="NAT 规则仅映射了 ${(ep.nat_allowed_proto || '').toUpperCase()}，可能与协议所需传输层不匹配">⚠️ NAT仅${esc((ep.nat_allowed_proto || '').toUpperCase())}</span>`;
+    } else if (ep?.has_rules && !ep.nat_covered) {
+      html += `<span class="badge warn" title="监听端口不在已配置的 NAT 可用端口规则中">⚠️ NAT未映射</span>`;
+    }
+    return html;
+  };
   const fwTakeover = !!nodeData.firewall_takeover;
   const fwStrict = !!nodeData.firewall_strict;
   const pubPorts = Array.isArray(nodeData.public_ports) ? nodeData.public_ports : [];
@@ -675,6 +819,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       ${(cat.protocols || []).map(p => {
         const rec = inbs[p.id];
         const spec = parsedSpecs[p.id] || {};
+        const ep = effectiveEndpoints[p.id] || null;
         const isOn = !!(rec && rec.enabled);
         const curPort = (rec && rec.listen_port) ? rec.listen_port : '';
         const transport = (p.transport || 'tcp').toLowerCase();
@@ -696,7 +841,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
                   </div>
                   <div class="proxy-list-summary">
                     ${isOn ? `
-                      <span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>
+                      ${renderActiveEndpointSummary(rec, ep)}
                       ${spec.sni ? `<span>· SNI <code class="mono">${esc(spec.sni)}</code></span>` : ''}
                       ${spec.cert_trusted ? `<span class="badge ok">🔒 真证书</span>` : ''}
                       ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR</span>` : ''}
@@ -710,7 +855,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
 
               <div class="proxy-list-actions">
                 ${isOn ? `
-                  <button type="button" class="proxy-qr-thumb proto-qr-zoom" data-uri="${esc(rec.share_uri)}" data-title="${esc(p.name)}" data-port="${esc(rec.listen_port)}" title="点击放大二维码">
+                  <button type="button" class="proxy-qr-thumb proto-qr-zoom" data-uri="${esc(rec.share_uri)}" data-title="${esc(p.name)}" data-port="${esc(ep?.connect_port || rec.listen_port)}" title="点击放大二维码">
                     ${renderQRSvg(rec.share_uri, 34)}
                   </button>
                   <button type="button" class="btn sm primary proto-copy" data-uri="${esc(rec.share_uri)}">复制链接</button>
@@ -722,13 +867,13 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
             </div>
 
             <div class="proxy-list-drawer hidden" data-drawer-panel="proto:${esc(p.id)}">
-              ${renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked)}
+              ${renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked)}
               ${isOn ? `
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--ui-border)">
                   <div class="code-box" style="flex:1;min-width:200px;font-size:11px;max-height:56px;overflow-y:auto;margin:0">${esc(rec.share_uri)}</div>
                   <div class="btn-row">
                     <button type="button" class="btn sm primary proto-apply-cfg" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" title="保存端口与协议参数（保留现有 UUID / 密码 / 密钥）" ${locked ? 'disabled' : ''}>保存配置</button>
-                    <button type="button" class="btn sm proto-regen" data-proto="${esc(p.id)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
+                    <button type="button" class="btn sm proto-regen" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
                   </div>
                 </div>
               ` : `
@@ -779,6 +924,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       ${(cat.protocols || []).map(p => {
         const rec = inbs[p.id];
         const spec = parsedSpecs[p.id] || {};
+        const ep = effectiveEndpoints[p.id] || null;
         const isOn = !!(rec && rec.enabled);
         const curPort = (rec && rec.listen_port) ? rec.listen_port : '';
         const transport = (p.transport || 'tcp').toLowerCase();
@@ -801,13 +947,13 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
               </label>
             </div>
 
-            ${renderProtocolForm(p, spec, curPort, natRange, siteCerts, locked)}
+            ${renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked)}
 
             ${isOn ? `
               <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--ui-border)">
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;flex-wrap:wrap;gap:6px">
                   <span style="display:flex;align-items:center;flex-wrap:wrap;gap:5px">
-                    <span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>
+                    ${renderActiveEndpointSummary(rec, ep)}
                     ${spec.cert_trusted ? `<span class="badge ok">🔒 真证书</span>` : ''}
                     ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR</span>` : ''}
                     ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '白名单未放行' : '待放行'}</span>`) : ''}
@@ -815,12 +961,12 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
                   <div class="btn-row">
                     <button class="btn sm primary proto-copy" data-uri="${esc(rec.share_uri)}">复制链接</button>
                     <button class="btn sm proto-apply-cfg" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" title="保存端口与协议参数（保留现有 UUID / 密码 / 密钥）" ${locked ? 'disabled' : ''}>保存配置</button>
-                    <button class="btn sm proto-regen" data-proto="${esc(p.id)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
+                    <button class="btn sm proto-regen" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" title="重新随机生成 UUID / 密码 / Reality 密钥" ${locked ? 'disabled' : ''}>重置密钥</button>
                   </div>
                 </div>
                 <div class="code-box" style="font-size:11px;max-height:74px;overflow-y:auto">${esc(rec.share_uri)}</div>
                 <div style="display:flex;justify-content:center">
-                  <div class="qr-box clickable proto-qr-zoom" data-uri="${esc(rec.share_uri)}" data-title="${esc(p.name)}" data-port="${esc(rec.listen_port)}" title="点击放大二维码">${renderQRSvg(rec.share_uri, 132)}</div>
+                  <div class="qr-box clickable proto-qr-zoom" data-uri="${esc(rec.share_uri)}" data-title="${esc(p.name)}" data-port="${esc(ep?.connect_port || rec.listen_port)}" title="点击放大二维码">${renderQRSvg(rec.share_uri, 132)}</div>
                 </div>
               </div>
             ` : `
@@ -880,12 +1026,12 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     <div class="env-strip">
       <strong>环境与 IP 健康：</strong>
       ${renderIPHealthBadges(iph)}
-      ${renderEnvBadges(sm, natRange) || '<span class="muted">等待节点上报环境信息</span>'}
+      ${renderEnvBadges(sm, natRange, natCfg, nodeData.public_ipv6) || '<span class="muted">等待节点上报环境信息</span>'}
       <span class="badge ok" title="sing-box 已内置拦截内网/EasyTier(10.66.0.0/16)/云元数据与 BitTorrent 流量">🛡️ 内网隔离 + 防 BT 路由</span>
       ${sm && sm.mem_total ? `<span class="muted mono">内存 ${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} · ${sm.cpu_cores || 1} 核</span>` : ''}
       <div class="btn-row" style="margin-left:auto">
         ${sm?.has_singbox && !locked ? `<button id="btnUninstallSingbox" class="btn sm danger" title="停止代理并删除 sing-box 程序文件释放约 79MB 硬盘">🗑 卸载 sing-box</button>` : ''}
-        <button id="btnEditNatRange" class="btn sm">${sm?.is_nat ? '⚙️ 配置 NAT 可用端口段' : '⚙️ NAT / 端口段设置'}</button>
+        <button id="btnEditNatRange" class="btn sm">⚙️ NAT 入口与端口映射</button>
       </div>
     </div>
 
@@ -1140,31 +1286,58 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     };
   });
 
+  const activeInboundPreview = (cat.protocols || [])
+    .filter(p => inbs[p.id] && inbs[p.id].enabled && inbs[p.id].listen_port > 0)
+    .map(p => ({
+      protocol: p.id,
+      name: p.name,
+      transport: (p.transport || 'tcp').toLowerCase(),
+      listenPort: inbs[p.id].listen_port,
+    }));
+
   document.getElementById('btnEditNatRange').onclick = () => {
-    const card = showModal(`
-      <h3>配置 NAT 可用端口段 (${esc(nodeData.alias || nodeID)})</h3>
-      <div class="muted" style="font-size:12px">适用于 NAT 共享 IP 小鸡（商家只映射了一段固定端口，如 <code>20000-20050</code>）。留空表示无限制。</div>
-      <div class="form-row"><label>可用端口范围</label><input id="natRangeIn" class="input mono" value="${esc(natRange)}" placeholder="例如 20000-20050"></div>
-      <div class="btn-row" style="justify-content:flex-end">
-        <button class="btn" id="nrCancel">取消</button>
-        <button class="btn primary" id="nrSave">保存</button>
-      </div>
-    `);
-    card.querySelector('#nrCancel').onclick = closeModal;
-    card.querySelector('#nrSave').onclick = async () => {
-      try {
-        await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/env`, {
-          method: 'PUT',
-          json: { nat_port_range: card.querySelector('#natRangeIn').value.trim() },
-        });
-        closeModal();
-        toast('NAT 端口段已保存', 'ok');
-        renderProxyView(container, ctx);
-      } catch (err) {
-        toast(err.message, 'err');
+    openNatConfigModal({
+      nodeID,
+      alias: nodeData.alias || nodeID,
+      isNAT: !!sm?.is_nat,
+      publicIPv4: nodeData.public_ipv4 || '',
+      publicIPv6: nodeData.public_ipv6 || '',
+      sshPort: Number(nodeData.ssh_port || 0),
+      activeInbounds: activeInboundPreview,
+      natConfig: natCfg,
+      natPortRange: natRange,
+      onSaved: () => renderProxyView(container, ctx),
+    });
+  };
+
+  const syncPortLiveUI = (proto, portVal, transport) => {
+    const liveEl = container.querySelector(`.proxy-nat-live[data-proto="${proto}"]`);
+    if (liveEl) {
+      const live = buildNatLiveHintHTML(portVal, transport, natCtx);
+      liveEl.className = `proxy-nat-live ${live.cls}`;
+      liveEl.innerHTML = live.html;
+    }
+    const pNum = Number(portVal || 0);
+    container.querySelectorAll(`.proxy-nat-chip[data-pick-proto="${proto}"]`).forEach(ch => {
+      ch.classList.toggle('is-active', Number(ch.dataset.pickPort) === pNum);
+    });
+  };
+
+  container.querySelectorAll('.proto-port-input').forEach(inp => {
+    inp.oninput = () => syncPortLiveUI(inp.dataset.proto, inp.value, inp.dataset.transport || 'tcp');
+  });
+
+  container.querySelectorAll('.proxy-nat-chip').forEach(ch => {
+    ch.onclick = () => {
+      const proto = ch.dataset.pickProto;
+      const portVal = ch.dataset.pickPort;
+      const inp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
+      if (inp) {
+        inp.value = String(portVal);
+        syncPortLiveUI(proto, portVal, inp.dataset.transport || 'tcp');
       }
     };
-  };
+  });
 
   const btnUninstSB = document.getElementById('btnUninstallSingbox');
   if (btnUninstSB) {
@@ -1184,15 +1357,31 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
 
   container.querySelectorAll('.proto-rand-port').forEach(btn => {
     btn.onclick = () => {
-      const inp = container.querySelector(`.proto-port-input[data-proto="${btn.dataset.proto}"]`);
-      if (inp) inp.value = String(pickRandomPort(natRange));
+      const proto = btn.dataset.proto;
+      const tr = btn.dataset.transport || 'tcp';
+      const occ = buildOccupiedForProto(natCtx.inbs, natCtx.protocols, natCtx.sshPort, proto, tr);
+      const picked = pickSmartNatPort(natCtx.natCfg, tr, occ.set, !!natCtx.publicIPv6);
+      if (!picked.port) {
+        toast(
+          picked.reason === 'no_proto'
+            ? `已配置的 NAT 规则中没有支持 ${fmtTransport(tr)} 的端口`
+            : '已配置的 NAT 可用端口已被全部占用',
+          'warn'
+        );
+        return;
+      }
+      const inp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
+      if (inp) {
+        inp.value = String(picked.port);
+        syncPortLiveUI(proto, picked.port, tr);
+      }
     };
   });
 
   const enableWithPreflight = async (proto, transport, checkboxEl = null, isApplyExisting = false) => {
     let payload;
     try {
-      payload = collectProtocolPayload(container, proto, natRange);
+      payload = collectProtocolPayload(container, proto, transport, natCtx);
     } catch (vErr) {
       if (checkboxEl) checkboxEl.checked = false;
       toast(vErr.message, 'err');
@@ -1278,8 +1467,20 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
           };
           occInp.oninput = validateBoth;
           curInp.oninput = validateBoth;
-          card.querySelector('#pcOccRand').onclick = () => { occInp.value = String(pickRandomPort(natRange)); validateBoth(); };
-          card.querySelector('#pcCurRand').onclick = () => { curInp.value = String(pickRandomPort(natRange)); validateBoth(); };
+          card.querySelector('#pcOccRand').onclick = () => {
+            const occ = buildOccupiedForProto(natCtx.inbs, natCtx.protocols, natCtx.sshPort, occProto, occTrans);
+            occ.set.add(Number(curInp.value));
+            const picked = pickSmartNatPort(natCtx.natCfg, occTrans, occ.set, !!natCtx.publicIPv6);
+            if (picked.port) { occInp.value = String(picked.port); validateBoth(); }
+            else toast('已配置的 NAT 规则中暂无可用空闲端口', 'warn');
+          };
+          card.querySelector('#pcCurRand').onclick = () => {
+            const occ = buildOccupiedForProto(natCtx.inbs, natCtx.protocols, natCtx.sshPort, proto, transport);
+            occ.set.add(Number(occInp.value));
+            const picked = pickSmartNatPort(natCtx.natCfg, transport, occ.set, !!natCtx.publicIPv6);
+            if (picked.port) { curInp.value = String(picked.port); validateBoth(); }
+            else toast('已配置的 NAT 规则中暂无可用空闲端口', 'warn');
+          };
           validateBoth();
           card.querySelector('#pcCancel').onclick = () => { restoreToggle(); closeModal(); };
           applyBtn.onclick = async () => {
@@ -1345,10 +1546,14 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       if (iph && iph.cn_locked && !isApplyExisting) {
         warnings.push(`🚨 该节点当前 IP 已被检测为 <strong>Google 送中 (CN_LOCKED)</strong>，仍要部署代理协议吗？（纯净订阅会自动过滤该节点）`);
       }
-      if (chk.is_nat && chk.nat_port_range && !chk.in_nat_range) {
-        warnings.push(`⚠️ 该机为 NAT 小鸡，端口 <strong>${port}</strong> 不在已配置的可用端口段 <code>${esc(chk.nat_port_range)}</code> 内，公网可能无法连入。`);
-      } else if (chk.is_nat && !chk.nat_port_range && !isSameActivePort) {
-        warnings.push(`⚠️ 检测到该机为 NAT 小鸡，请确认商家已将公网端口 <strong>${port}</strong> 映射到本机。`);
+      if (chk.nat_conflict) {
+        warnings.push(`⚠️ 端口 <strong>${port}</strong> 的 TCP 与 UDP 分别映射到了不同的外网端口，无法用于同时需要 TCP+UDP 的协议，请改选其他端口或调整 NAT 映射规则。`);
+      } else if (chk.nat_proto_mismatch) {
+        warnings.push(`⚠️ 监听端口 <strong>${port}</strong> 在 NAT 规则中仅开放了 <code>${esc((chk.nat_allowed_proto || '').toUpperCase())}</code>，而当前协议需要 <strong>${esc(fmtTransport(transport))}</strong>，公网可能无法连入。`);
+      } else if (chk.nat_has_rules && !chk.in_nat_range) {
+        warnings.push(`⚠️ 监听端口 <strong>${port}</strong> 不在已配置的 NAT 可用端口/映射规则内（<code>${esc(chk.nat_port_range)}</code>），公网可能无法连入。`);
+      } else if (chk.is_nat && !chk.nat_has_rules && !chk.nat_ipv6_direct && !isSameActivePort) {
+        warnings.push(`⚠️ 检测到该机为 NAT 小鸡且未配置可用端口规则，请确认商家已将公网端口 <strong>${port}</strong> 映射到本机。`);
       }
       if (chk.firewall_takeover && fwStrict && !isPortCovered(strictExemptPorts, port, transport)) {
         warnings.push(`🛡️ 当前节点处于<strong>严格白名单模式</strong>，系统<strong>不会自动</strong>在严格白名单里放行端口 <strong>${port} (${esc(fmtTransport(transport))})</strong>；启动后如需外网连接，请亲手前往「防火墙联防」放行该端口。`);
@@ -1361,10 +1566,13 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
           method: 'POST',
           json: payload,
         });
+        const portDesc = chk.nat_is_mapped && chk.nat_external_port
+          ? `本机 :${port} → 公网 :${chk.nat_external_port}`
+          : `端口 ${port}`;
         toast(
           isApplyExisting
-            ? `配置已保存并热重载（端口 ${port}，现有密钥已保留）`
-            : `协议已开启（端口 ${port}${chk.firewall_takeover && !fwStrict && !chk.firewall_open ? '，已自动通过防火墙放行' : ''}）`,
+            ? `配置已保存并热重载（${portDesc}，现有密钥已保留）`
+            : `协议已开启（${portDesc}${chk.firewall_takeover && !fwStrict && !chk.firewall_open ? '，已自动通过防火墙放行' : ''}）`,
           'ok'
         );
         renderProxyView(container, ctx);
@@ -1435,7 +1643,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     btn.onclick = async () => {
       let payload;
       try {
-        payload = collectProtocolPayload(container, btn.dataset.proto, natRange);
+        payload = collectProtocolPayload(container, btn.dataset.proto, btn.dataset.transport || 'tcp', natCtx);
       } catch (vErr) {
         toast(vErr.message, 'err');
         return;

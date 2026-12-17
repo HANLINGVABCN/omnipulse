@@ -614,11 +614,21 @@ func applyHy2Options(spec *InboundSpec, opts InboundOptions) error {
 }
 
 func BuildShareURI(spec InboundSpec, nodeAlias, serverHost string) string {
+	return BuildShareURIWithPort(spec, nodeAlias, serverHost, 0)
+}
+
+// BuildShareURIWithPort builds a client share URI using externalPort when > 0 (for asymmetric NAT mapping),
+// falling back to spec.ListenPort otherwise.
+func BuildShareURIWithPort(spec InboundSpec, nodeAlias, serverHost string, externalPort int) string {
 	if serverHost == "" {
 		serverHost = "127.0.0.1"
 	}
 	if nodeAlias == "" {
 		nodeAlias = spec.Tag
+	}
+	port := externalPort
+	if port <= 0 {
+		port = spec.ListenPort
 	}
 	switch spec.Protocol {
 	case "vless_reality":
@@ -627,7 +637,7 @@ func BuildShareURI(spec InboundSpec, nodeAlias, serverHost string) string {
 			fp = "chrome"
 		}
 		return fmt.Sprintf("vless://%s@%s:%d?encryption=none&flow=xtls-rprx-vision&security=reality&sni=%s&fp=%s&pbk=%s&sid=%s&type=tcp#%s",
-			spec.UUID, hostBracket(serverHost), spec.ListenPort, url.QueryEscape(spec.SNI), url.QueryEscape(fp), url.QueryEscape(spec.PublicKey), spec.ShortID, url.QueryEscape(nodeAlias+"-Reality"))
+			spec.UUID, hostBracket(serverHost), port, url.QueryEscape(spec.SNI), url.QueryEscape(fp), url.QueryEscape(spec.PublicKey), spec.ShortID, url.QueryEscape(nodeAlias+"-Reality"))
 
 	case "hysteria2":
 		q := url.Values{}
@@ -644,7 +654,7 @@ func BuildShareURI(spec InboundSpec, nodeAlias, serverHost string) string {
 			q.Set("obfs-password", spec.ObfsPassword)
 		}
 		return fmt.Sprintf("hysteria2://%s@%s:%d/?%s#%s",
-			url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, q.Encode(), url.QueryEscape(nodeAlias+"-Hy2"))
+			url.QueryEscape(spec.Password), hostBracket(serverHost), port, q.Encode(), url.QueryEscape(nodeAlias+"-Hy2"))
 
 	case "tuic":
 		cc := spec.CongestionControl
@@ -662,11 +672,11 @@ func BuildShareURI(spec InboundSpec, nodeAlias, serverHost string) string {
 			q.Set("allow_insecure", "1")
 		}
 		return fmt.Sprintf("tuic://%s:%s@%s:%d?%s#%s",
-			url.QueryEscape(spec.UUID), url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, q.Encode(), url.QueryEscape(nodeAlias+"-TUIC"))
+			url.QueryEscape(spec.UUID), url.QueryEscape(spec.Password), hostBracket(serverHost), port, q.Encode(), url.QueryEscape(nodeAlias+"-TUIC"))
 
 	case "ss2022":
 		cred := base64.RawURLEncoding.EncodeToString([]byte(spec.Method + ":" + spec.Password))
-		return fmt.Sprintf("ss://%s@%s:%d#%s", cred, hostBracket(serverHost), spec.ListenPort, url.QueryEscape(nodeAlias+"-SS2022"))
+		return fmt.Sprintf("ss://%s@%s:%d#%s", cred, hostBracket(serverHost), port, url.QueryEscape(nodeAlias+"-SS2022"))
 
 	case "vmess_ws":
 		tlsStr := ""
@@ -679,7 +689,7 @@ func BuildShareURI(spec InboundSpec, nodeAlias, serverHost string) string {
 			"v":    "2",
 			"ps":   nodeAlias + "-VMess",
 			"add":  serverHost,
-			"port": spec.ListenPort,
+			"port": port,
 			"id":   spec.UUID,
 			"aid":  0,
 			"net":  "ws",
@@ -698,11 +708,11 @@ func BuildShareURI(spec InboundSpec, nodeAlias, serverHost string) string {
 			insec = "0"
 		}
 		return fmt.Sprintf("trojan://%s@%s:%d?allowInsecure=%s&sni=%s#%s",
-			url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, insec, url.QueryEscape(spec.SNI), url.QueryEscape(nodeAlias+"-Trojan"))
+			url.QueryEscape(spec.Password), hostBracket(serverHost), port, insec, url.QueryEscape(spec.SNI), url.QueryEscape(nodeAlias+"-Trojan"))
 
 	case "socks5":
 		return fmt.Sprintf("socks5://%s:%s@%s:%d#%s",
-			url.QueryEscape(spec.Username), url.QueryEscape(spec.Password), hostBracket(serverHost), spec.ListenPort, url.QueryEscape(nodeAlias+"-SOCKS5"))
+			url.QueryEscape(spec.Username), url.QueryEscape(spec.Password), hostBracket(serverHost), port, url.QueryEscape(nodeAlias+"-SOCKS5"))
 
 	default:
 		return ""

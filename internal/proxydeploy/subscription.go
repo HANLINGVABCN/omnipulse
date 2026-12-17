@@ -12,6 +12,7 @@ import (
 type SubItem struct {
 	NodeAlias  string
 	ServerHost string
+	ServerPort int // optional external/NAT connect port; 0 falls back to Spec.ListenPort
 	Spec       InboundSpec
 	ShareURI   string
 }
@@ -64,6 +65,10 @@ func RenderSubscription(items []SubItem, format string) string {
 
 func toClashProxy(it SubItem) map[string]any {
 	s := it.Spec
+	port := it.ServerPort
+	if port <= 0 {
+		port = s.ListenPort
+	}
 	name := it.NodeAlias + "-" + s.Protocol
 	switch s.Protocol {
 	case "vless_reality":
@@ -75,7 +80,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"name":               name,
 			"type":               "vless",
 			"server":             it.ServerHost,
-			"port":               s.ListenPort,
+			"port":               port,
 			"uuid":               s.UUID,
 			"network":            "tcp",
 			"tls":                true,
@@ -93,7 +98,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"name":             name,
 			"type":             "hysteria2",
 			"server":           it.ServerHost,
-			"port":             s.ListenPort,
+			"port":             port,
 			"password":         s.Password,
 			"sni":              s.SNI,
 			"skip-cert-verify": !s.CertTrusted,
@@ -120,7 +125,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"name":                  name,
 			"type":                  "tuic",
 			"server":                it.ServerHost,
-			"port":                  s.ListenPort,
+			"port":                  port,
 			"uuid":                  s.UUID,
 			"password":              s.Password,
 			"sni":                   s.SNI,
@@ -134,7 +139,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"name":     name,
 			"type":     "ss",
 			"server":   it.ServerHost,
-			"port":     s.ListenPort,
+			"port":     port,
 			"cipher":   s.Method,
 			"password": s.Password,
 			"udp":      true,
@@ -150,7 +155,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"name":    name,
 			"type":    "vmess",
 			"server":  it.ServerHost,
-			"port":    s.ListenPort,
+			"port":    port,
 			"uuid":    s.UUID,
 			"alterId": 0,
 			"cipher":  "auto",
@@ -170,7 +175,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"name":             name,
 			"type":             "trojan",
 			"server":           it.ServerHost,
-			"port":             s.ListenPort,
+			"port":             port,
 			"password":         s.Password,
 			"sni":              s.SNI,
 			"skip-cert-verify": !s.CertTrusted,
@@ -180,7 +185,7 @@ func toClashProxy(it SubItem) map[string]any {
 			"name":     name,
 			"type":     "socks5",
 			"server":   it.ServerHost,
-			"port":     s.ListenPort,
+			"port":     port,
 			"username": s.Username,
 			"password": s.Password,
 			"udp":      true,

@@ -291,3 +291,32 @@ func TestWARPImportAndSingBoxRendering(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildShareURIWithPortAndSubscriptionExternalPort(t *testing.T) {
+	spec, _, err := GenerateInbound("nat-1", "TamagoHK", "hk.example.com", "vless_reality", 8443, "www.apple.com")
+	if err != nil {
+		t.Fatalf("GenerateInbound: %v", err)
+	}
+	uri := BuildShareURIWithPort(spec, "TamagoHK", "hk.example.com", 35000)
+	if !strings.Contains(uri, "@hk.example.com:35000?") {
+		t.Fatalf("expected external port 35000 in share URI, got %s", uri)
+	}
+	if strings.Contains(uri, ":8443") {
+		t.Fatalf("did not expect internal port 8443 in external share URI, got %s", uri)
+	}
+	item := SubItem{
+		NodeAlias:  "TamagoHK",
+		ServerHost: "hk.example.com",
+		ServerPort: 35000,
+		Spec:       spec,
+		ShareURI:   uri,
+	}
+	clash := RenderSubscription([]SubItem{item}, "clash")
+	if !strings.Contains(clash, "port: 35000") || !strings.Contains(clash, "server: hk.example.com") {
+		t.Fatalf("expected Clash YAML to use external port 35000, got:\n%s", clash)
+	}
+	hop := BuildHopFromProjectInbound("nat-1", item)
+	if hop.Port != 35000 || hop.Server != "hk.example.com" {
+		t.Fatalf("expected CustomHop to use external port 35000, got %+v", hop)
+	}
+}

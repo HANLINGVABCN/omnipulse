@@ -111,12 +111,17 @@ func (s *Server) collectProjectProxyNodes() ([]projectProxyNodeView, map[string]
 			continue
 		}
 		activeProtosByNode[n.ID] = append(activeProtosByNode[n.ID], inb.Protocol)
-		host := s.resolveProxyInboundHost(n, inb.ListenPort, inb.Protocol)
+		ep := s.resolveProxyInboundEndpoint(n, inb.ListenPort, inb.Protocol)
+		host := ep.Host
 		if host == "" {
 			continue
 		}
 		altHost := ""
-		if strings.TrimSpace(n.PublicIPv4) != "" && strings.TrimSpace(n.PublicIPv6) != "" {
+		if ep.EntrySource == "nat_custom" {
+			if v6 := strings.TrimSpace(n.PublicIPv6); v6 != "" && v6 != host {
+				altHost = v6
+			}
+		} else if strings.TrimSpace(n.PublicIPv4) != "" && strings.TrimSpace(n.PublicIPv6) != "" {
 			if host == strings.TrimSpace(n.PublicIPv4) {
 				altHost = strings.TrimSpace(n.PublicIPv6)
 			} else {
@@ -131,10 +136,11 @@ func (s *Server) collectProjectProxyNodes() ([]projectProxyNodeView, map[string]
 		if alias == "" {
 			alias = n.ID
 		}
-		uri := proxydeploy.BuildShareURI(spec, alias, host)
+		uri := proxydeploy.BuildShareURIWithPort(spec, alias, host, ep.Port)
 		subItem := proxydeploy.SubItem{
 			NodeAlias:  alias,
 			ServerHost: host,
+			ServerPort: ep.Port,
 			Spec:       spec,
 			ShareURI:   uri,
 		}

@@ -151,23 +151,6 @@ func (s *Server) queryAgentListeningPorts(ctx context.Context, nodeID string) []
 	return out
 }
 
-func parsePortRange(raw string) (int, int, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return 0, 0, false
-	}
-	parts := strings.Split(s, "-")
-	if len(parts) != 2 {
-		return 0, 0, false
-	}
-	lo, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
-	hi, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if err1 != nil || err2 != nil || lo <= 0 || hi > 65535 || lo > hi {
-		return 0, 0, false
-	}
-	return lo, hi, true
-}
-
 func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, nodeID string) {
 	node, err := s.store.GetNodeByID(s.cfg.TenantID, nodeID)
 	if err != nil {
@@ -185,7 +168,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, nodeID
 	if inbs == nil {
 		inbs = make([]storage.ProxyInboundRecord, 0)
 	}
-	natRange, _, _ := s.store.GetKV("node_nat_ports:" + nodeID)
+	natCfg := s.loadNodeNATConfig(nodeID)
 	listening := s.queryAgentListeningPorts(r.Context(), nodeID)
 	rt := s.hub.NodeRuntime(nodeID)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -194,7 +177,8 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, nodeID
 		"firewall":        fp,
 		"drive":           di,
 		"proxy_inbounds":  inbs,
-		"nat_port_range":  natRange,
+		"nat_port_range":  natCfg.Summary(),
+		"nat_config":      natCfg,
 		"listening_ports": listening,
 		"ip_health":       buildIPHealthSummary(node.Profiles, s.cfg.AlertRules.RiskScoreHigh),
 		"runtime": map[string]any{
@@ -294,9 +278,10 @@ func (s *Server) handleProxyOverview(w http.ResponseWriter, r *http.Request) {
 		ProtectedLock    bool                  `json:"protected_lock"`
 		PublicIPv4       string                `json:"public_ipv4"`
 		PublicIPv6       string                `json:"public_ipv6"`
-		SysMetrics       *protocol.SysMetrics  `json:"sys_metrics,omitempty"`
-		NATPortRange     string                `json:"nat_port_range"`
-		FirewallTakeover bool                  `json:"firewall_takeover"`
+		SysMetrics       *protocol.SysMetrics         `json:"sys_metrics,omitempty"`
+		NATPortRange     string                       `json:"nat_port_range"`
+		NATConfig        NATConfig                    `json:"nat_config"`
+		FirewallTakeover bool                         `json:"firewall_takeover"`
 		FirewallStrict   bool                  `json:"firewall_strict"`
 		ActiveCount      int                          `json:"active_count"`
 		ActiveProtocols  []string                     `json:"active_protocols"`
@@ -318,7 +303,7 @@ func (s *Server) handleProxyOverview(w http.ResponseWriter, r *http.Request) {
 				ports = append(ports, inb.ListenPort)
 			}
 		}
-		natRange, _, _ := s.store.GetKV("node_nat_ports:" + n.ID)
+		natCfg := s.loadNodeNATConfig(n.ID)
 		fp := pMap[n.ID]
 		list = append(list, proxyNodeSummary{
 			NodeID:           n.ID,
@@ -328,7 +313,8 @@ func (s *Server) handleProxyOverview(w http.ResponseWriter, r *http.Request) {
 			PublicIPv4:       n.PublicIPv4,
 			PublicIPv6:       n.PublicIPv6,
 			SysMetrics:       n.SysMetrics,
-			NATPortRange:     natRange,
+			NATPortRange:     natCfg.Summary(),
+			NATConfig:        natCfg,
 			FirewallTakeover: fp.TakeoverEnabled,
 			FirewallStrict:   fp.StrictWhitelist,
 			ActiveCount:      len(protos),
@@ -497,13 +483,8 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 	isNAT := node.SysMetrics != nil && node.SysMetrics.IsNAT
 	lowMem := node.SysMetrics != nil && node.SysMetrics.LowMemory
 	isRoot := node.SysMetrics == nil || node.SysMetrics.IsRoot
-	natRange, _, _ := s.store.GetKV("node_nat_ports:" + nodeID)
-	inNATRange := true
-	if isNAT && natRange != "" {
-		if lo, hi, ok := parsePortRange(natRange); ok {
-			inNATRange = port >= lo && port <= hi
-		}
-	}
+	natCfg := s.loadNodeNATConfig(nodeID)
+	ep := s.resolveProxyInboundEndpoint(*node, port, proto)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"port":                   port,
@@ -517,13 +498,23 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 		"occupied_transport":     occupiedTransport,
 		"occupied_port":          occupiedPort,
 		"firewall_takeover":      fwTakeover,
-		"firewall_strict":   fwStrict,
-		"firewall_open":     fwOpen,
-		"will_auto_open":    willAutoOpen,
-		"is_nat":            isNAT,
-		"nat_port_range":    natRange,
-		"in_nat_range":      inNATRange,
-		"low_memory":        lowMem,
-		"needs_root_port":   port <= 1024 && !isRoot,
+		"firewall_strict":        fwStrict,
+		"firewall_open":          fwOpen,
+		"will_auto_open":         willAutoOpen,
+		"is_nat":                 isNAT,
+		"nat_port_range":         natCfg.Summary(),
+		"nat_config":             natCfg,
+		"in_nat_range":           ep.NATCovered,
+		"nat_has_rules":          ep.HasRules,
+		"nat_proto_mismatch":     ep.NATProtoMismatch,
+		"nat_allowed_proto":      ep.NATAllowedProto,
+		"nat_conflict":           ep.NATConflict,
+		"nat_external_port":      ep.Port,
+		"nat_is_mapped":          ep.IsMapped,
+		"nat_connect_host":       ep.Host,
+		"nat_entry_mode":         natCfg.EntryMode,
+		"nat_ipv6_direct":        ep.IPv6Direct,
+		"low_memory":             lowMem,
+		"needs_root_port":        port <= 1024 && !isRoot,
 	})
 }

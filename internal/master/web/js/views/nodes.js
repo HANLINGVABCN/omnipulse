@@ -1,5 +1,6 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=79';
 import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=101';
+import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js?v=1';
 
 let selectedNodeDetailID = '';
 let nodeDetailTab = 'status'; // 'status' | 'overview' | 'config'
@@ -692,7 +693,19 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
             <div><span class="muted">主机名 / 核数：</span><span class="mono">${esc(sm?.hostname || '-')} · ${sm?.cpu_cores || '-'} vCPU</span></div>
             <div><span class="muted">公网 IPv4 / IPv6：</span>${n.public_ipv4 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv4)}" title="点击复制 IPv4">${esc(n.public_ipv4)}</span>` : '<span class="mono">-</span>'} / ${n.public_ipv6 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv6)}" title="点击复制 IPv6">${esc(n.public_ipv6)}</span>` : `<span class="mono">${esc(sm?.has_public_ipv6 ? '有 IPv6' : '无')}</span>`}</div>
             <div><span class="muted">本机网卡 IPv4：</span><span class="mono">${esc((sm?.local_ipv4s || []).join(', ') || '-')}</span></div>
-            <div><span class="muted">NAT 端口段：</span><span class="mono">${esc(d.nat_port_range || '未限制')}</span></div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="muted">NAT 入口与端口：</span>
+              ${(() => {
+                const nc = normalizeNatConfig(d.nat_config, d.nat_port_range);
+                const eb = formatNatEntryBadge(nc, n.public_ipv6);
+                const ps = formatNatBadgeSummary(nc, d.nat_port_range);
+                const parts = [];
+                if (eb) parts.push(`<span class="badge accent">${esc(eb)}</span>`);
+                if (ps.short) parts.push(`<span class="mono" title="${esc(ps.full)}">${esc(ps.short)}</span>`);
+                return parts.length ? parts.join(' ') : `<span class="mono">自动识别 · 未限制端口</span>`;
+              })()}
+              <button type="button" class="btn sm" id="btnNdOpenNatOverview" style="padding:2px 7px;font-size:11px">⚙️ 配置</button>
+            </div>
             <div><span class="muted">IP 养护状态：</span>${renderIPHealthBadges(iph) || '<span class="muted">暂无巡检记录</span>'}</div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center"><span class="muted">运行组件：</span>
               <span class="badge ${sm?.has_easytier ? 'ok' : ''}">EasyTier: ${sm?.has_easytier ? '已就绪' : '按需自动拉取'}</span>
@@ -722,7 +735,23 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
         <div class="card-head"><div class="card-title">基础信息、SSH 与 NAT 环境配置</div></div>
         <div class="form-grid">
           <div class="form-row"><label>机器备注名称（同步更新 SSH 终端主机名）</label><input id="ndAlias" class="input" value="${esc(n.alias || '')}"></div>
-          <div class="form-row"><label>NAT 可用端口段（NAT 鸡选填，如 20000-20050）</label><input id="ndNatRange" class="input mono" value="${esc(d.nat_port_range || '')}" placeholder="如 20000-20050"></div>
+          <div class="form-row">
+            <label>NAT 入口与端口映射（入口 IP/DDNS、单端口/多段、外网→内网）</label>
+            <div class="node-nat-inline">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
+                ${(() => {
+                  const nc = normalizeNatConfig(d.nat_config, d.nat_port_range);
+                  const eb = formatNatEntryBadge(nc, n.public_ipv6);
+                  const ps = formatNatBadgeSummary(nc, d.nat_port_range);
+                  const parts = [];
+                  if (eb) parts.push(`<span class="badge accent">${esc(eb)}</span>`);
+                  if (ps.short) parts.push(`<span class="mono" title="${esc(ps.full)}">${esc(ps.short)}</span>`);
+                  return parts.length ? parts.join(' ') : `<span class="muted">自动识别 · 未限制端口</span>`;
+                })()}
+              </div>
+              <button type="button" id="btnNdOpenNatConfig" class="btn sm">⚙️ 配置 NAT 映射</button>
+            </div>
+          </div>
           <div class="form-row"><label>SSH 用户名（留空自动识别）</label><input id="ndSSHUser" class="input mono" value="${esc(n.ssh_user || '')}"></div>
           <div class="form-row"><label>SSH 端口（留空自动探测）</label><input id="ndSSHPort" class="input mono" type="number" value="${n.ssh_port || ''}"></div>
           <div class="form-row"><label>网盘根目录</label><input id="ndDriveRoot" class="input mono" value="${esc(di.root_dir || '/srv/omnipulse-drive')}"></div>
@@ -811,6 +840,42 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
     };
   }
 
+  const openNodeNatModal = () => {
+    const protoTr = {
+      vless_reality: 'tcp',
+      hysteria2: 'udp',
+      tuic: 'udp',
+      ss2022: 'both',
+      vmess_ws: 'tcp',
+      trojan: 'tcp',
+      socks5: 'both',
+    };
+    const activeInbounds = inbs
+      .filter(x => x && x.enabled && x.listen_port > 0)
+      .map(x => ({
+        protocol: x.protocol,
+        name: x.protocol,
+        transport: protoTr[x.protocol] || 'tcp',
+        listenPort: x.listen_port,
+      }));
+    openNatConfigModal({
+      nodeID,
+      alias: n.alias || nodeID,
+      isNAT: !!sm?.is_nat,
+      publicIPv4: n.public_ipv4 || '',
+      publicIPv6: n.public_ipv6 || '',
+      sshPort: Number(n.ssh_port || 0),
+      activeInbounds,
+      natConfig: d.nat_config || null,
+      natPortRange: d.nat_port_range || '',
+      onSaved: () => renderNodesView(container, ctx),
+    });
+  };
+  const btnOpenNatOv = document.getElementById('btnNdOpenNatOverview');
+  if (btnOpenNatOv) btnOpenNatOv.onclick = openNodeNatModal;
+  const btnOpenNatCfg = document.getElementById('btnNdOpenNatConfig');
+  if (btnOpenNatCfg) btnOpenNatCfg.onclick = openNodeNatModal;
+
   const btnSaveMeta = document.getElementById('btnNdSaveMeta');
   if (btnSaveMeta) {
     btnSaveMeta.onclick = async () => {
@@ -823,10 +888,6 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
             ssh_port: Number(document.getElementById('ndSSHPort').value) || 0,
             drive_root_dir: document.getElementById('ndDriveRoot').value.trim(),
           },
-        });
-        await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/env`, {
-          method: 'PUT',
-          json: { nat_port_range: document.getElementById('ndNatRange').value.trim() },
         });
         toast('节点信息已保存并热推送', 'ok');
         renderNodesView(container, ctx);

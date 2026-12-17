@@ -210,14 +210,18 @@ func BuildHopFromProjectInbound(nodeID string, it SubItem) CustomHop {
 	}
 	proto := NormalizeProxyProtocol(it.Spec.Protocol)
 	name := it.NodeAlias + "-" + it.Spec.Protocol
-	fp := ComputeHopFingerprint(proto, it.ServerHost, it.Spec.ListenPort, cp)
+	port := it.ServerPort
+	if port <= 0 {
+		port = it.Spec.ListenPort
+	}
+	fp := ComputeHopFingerprint(proto, it.ServerHost, port, cp)
 	return CustomHop{
 		RefID:       "op:" + nodeID + ":" + it.Spec.Protocol,
 		Source:      "project",
 		Name:        name,
 		Protocol:    proto,
 		Server:      it.ServerHost,
-		Port:        it.Spec.ListenPort,
+		Port:        port,
 		Fingerprint: fp,
 		ClashProxy:  cp,
 		ShareURI:    it.ShareURI,
