@@ -1360,6 +1360,7 @@ func (h *Hub) SyncNodeToShellPilot(nodeID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
+	staleExtID := ""
 	if binding, bErr := h.store.GetExternalBinding(nodeID, "shellpilot"); bErr == nil && binding != nil && binding.ExternalID != "" {
 		uErr := cl.UpdateHost(ctx, binding.ExternalID, payload)
 		if uErr == nil {
@@ -1371,10 +1372,21 @@ func (h *Hub) SyncNodeToShellPilot(nodeID string) {
 		if !sshmgmt.IsShellPilotNotFound(uErr) {
 			return
 		}
+		staleExtID = strings.TrimSpace(binding.ExternalID)
 	}
 
-	if hosts, lErr := cl.ListHosts(ctx); lErr == nil && len(hosts) > 0 {
-		bound := make(map[string]bool)
+	var natEntryHost string
+	if rawNat, ok, _ := h.store.GetKV("node_nat_config:" + nodeID); ok && strings.TrimSpace(rawNat) != "" {
+		var nc NATConfig
+		if json.Unmarshal([]byte(rawNat), &nc) == nil && nc.EntryMode == NATEntryModeCustom {
+			natEntryHost = strings.TrimSpace(nc.EntryHost)
+		}
+	}
+
+	var hosts []sshmgmt.ShellPilotHostRecord
+	bound := make(map[string]bool)
+	if listed, lErr := cl.ListHosts(ctx); lErr == nil && len(listed) > 0 {
+		hosts = listed
 		if allB, bErr := h.store.ListExternalBindings("shellpilot"); bErr == nil {
 			for _, b := range allB {
 				if b.NodeID != nodeID {
@@ -1382,13 +1394,36 @@ func (h *Hub) SyncNodeToShellPilot(nodeID string) {
 				}
 			}
 		}
+
+		// Pass 1: Rebind in-place by exact OmniPulse managedNodeId (survives alias/IP changes without ID churn)
+		for _, rh := range hosts {
+			if bound[rh.ID] || rh.ManagedBy != "omnipulse" || rh.ManagedNodeID != nodeID {
+				continue
+			}
+			updPayload := payload
+			if staleExtID != "" && staleExtID != rh.ID {
+				updPayload.MigrateFromIDs = []string{staleExtID}
+			}
+			if cl.UpdateHost(ctx, rh.ID, updPayload) == nil {
+				_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
+					NodeID: nodeID, Target: "shellpilot", ExternalID: rh.ID, SyncedAddr: syncedLabel,
+				})
+				return
+			}
+		}
+
+		// Pass 2: Legacy OmniPulse-group name + address match
 		for _, rh := range hosts {
 			if bound[rh.ID] || rh.Group != "OmniPulse" {
 				continue
 			}
 			addrMatch := rh.Host == targetHost || rh.Host == "127.0.0.1" || (node.PublicIPv4 != "" && rh.Host == node.PublicIPv4) || (meshIP != "" && rh.Host == meshIP)
 			if rh.Name == node.Alias && addrMatch {
-				if cl.UpdateHost(ctx, rh.ID, payload) == nil {
+				updPayload := payload
+				if staleExtID != "" && staleExtID != rh.ID {
+					updPayload.MigrateFromIDs = []string{staleExtID}
+				}
+				if cl.UpdateHost(ctx, rh.ID, updPayload) == nil {
 					_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
 						NodeID: nodeID, Target: "shellpilot", ExternalID: rh.ID, SyncedAddr: syncedLabel,
 					})
@@ -1396,6 +1431,44 @@ func (h *Hub) SyncNodeToShellPilot(nodeID string) {
 				}
 			}
 		}
+	}
+
+	// Pass 3: Creating a new ShellPilot host — collect replaced stale ID and any matching manual host IDs
+	// so ShellPilot migrates/inherits MCP & CLI authorization cleanly instead of dropping the host out of scope.
+	var migrateIDs []string
+	addMigrateID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		for _, existing := range migrateIDs {
+			if existing == id {
+				return
+			}
+		}
+		migrateIDs = append(migrateIDs, id)
+	}
+	if staleExtID != "" {
+		addMigrateID(staleExtID)
+	}
+	normAlias := strings.TrimSpace(node.Alias)
+	for _, rh := range hosts {
+		if bound[rh.ID] || rh.ManagedBy == "omnipulse" {
+			continue
+		}
+		nameMatch := normAlias != "" && strings.EqualFold(strings.TrimSpace(rh.Name), normAlias)
+		rhHost := strings.TrimSpace(rh.Host)
+		ipMatch := rhHost != "" && rhHost != "127.0.0.1" && (
+			(node.PublicIPv4 != "" && strings.EqualFold(rhHost, strings.TrimSpace(node.PublicIPv4))) ||
+				(node.PublicIPv6 != "" && strings.EqualFold(rhHost, strings.TrimSpace(node.PublicIPv6))) ||
+				(natEntryHost != "" && strings.EqualFold(rhHost, natEntryHost)) ||
+				(meshIP != "" && strings.EqualFold(rhHost, meshIP)))
+		if nameMatch || ipMatch {
+			addMigrateID(rh.ID)
+		}
+	}
+	if len(migrateIDs) > 0 {
+		payload.MigrateFromIDs = migrateIDs
 	}
 
 	if extID, cErr := cl.CreateHost(ctx, payload); cErr == nil && extID != "" {

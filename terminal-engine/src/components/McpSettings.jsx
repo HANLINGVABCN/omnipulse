@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { ws } from '../ws.js';
 import { isAndroidDevice } from '../android.js';
 
 const TYPES = [
@@ -128,10 +129,20 @@ export default function McpSettings({ settings, onSave }) {
       .catch((err) => setError(err.message));
 
   useEffect(() => {
+    const loadHosts = () => api('/hosts').then(setHosts).catch(() => {});
     load();
     loadOauth();
     loadCliTokens();
-    api('/hosts').then(setHosts).catch(() => {});
+    loadHosts();
+    const offHosts = ws.on('hosts-changed', () => {
+      loadHosts();
+      loadCliTokens();
+    });
+    const offSettings = ws.on('settings-changed', loadCliTokens);
+    return () => {
+      offHosts();
+      offSettings();
+    };
   }, []);
 
   useEffect(() => {
@@ -359,8 +370,13 @@ export default function McpSettings({ settings, onSave }) {
       ? `[mcp_servers.shellpilot]\ncommand = ${JSON.stringify(selected?.command || '')}\nargs = ["--mcp"]\n\n[mcp_servers.shellpilot.env]\nSHELLPILOT_DATA = ${JSON.stringify(selected?.env?.SHELLPILOT_DATA || '')}\n`
       : `[mcp_servers.shellpilot]\nurl = ${JSON.stringify(selected?.url || '')}\nhttp_headers = { Authorization = ${JSON.stringify(selected?.headers?.Authorization || '')} }\n`;
 
+  const liveHostIdSet = new Set(hosts.map((h) => h.id));
+  const isAllHostsAuto = !Array.isArray(settings.mcpHostIds);
+  const validSelectedIds = Array.isArray(settings.mcpHostIds)
+    ? Array.from(new Set(settings.mcpHostIds.filter((id) => liveHostIdSet.has(id))))
+    : hosts.map((h) => h.id);
   const allHostsSelected =
-    hosts.length > 0 && (!Array.isArray(settings.mcpHostIds) || hosts.every((h) => settings.mcpHostIds.includes(h.id)));
+    hosts.length > 0 && (isAllHostsAuto || hosts.every((h) => validSelectedIds.includes(h.id)));
 
   const oauthGrants = oauthInfo?.grants || [];
 
@@ -1134,20 +1150,42 @@ export default function McpSettings({ settings, onSave }) {
             <div className="sp-subblock-head">
               <label className="sp-subblock-title" style={{ margin: 0 }}>
                 允许外部 AI 操作的机器
+                <span className="mcp-badge" style={{ marginLeft: 8, fontWeight: 500 }}>
+                  {isAllHostsAuto
+                    ? `全部机器（含后续新增 · ${hosts.length} 台）`
+                    : `已选 ${validSelectedIds.length} / ${hosts.length} 台`}
+                </span>
               </label>
               {hosts.length > 0 && (
-                <button
-                  type="button"
-                  className="sp-link-btn"
-                  onClick={() =>
-                    onSave({
-                      ...settings,
-                      mcpHostIds: allHostsSelected ? [] : hosts.map((h) => h.id)
-                    })
-                  }
-                >
-                  {allHostsSelected ? '清空选择' : '全选机器'}
-                </button>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                  {!isAllHostsAuto && (
+                    <button
+                      type="button"
+                      className="sp-link-btn"
+                      title="切换为自动授权全部主机（含后续新同步的 OmniPulse 节点）"
+                      onClick={() =>
+                        onSave({
+                          ...settings,
+                          mcpHostIds: null
+                        })
+                      }
+                    >
+                      全部允许（含新增）
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="sp-link-btn"
+                    onClick={() =>
+                      onSave({
+                        ...settings,
+                        mcpHostIds: allHostsSelected ? [] : hosts.map((h) => h.id)
+                      })
+                    }
+                  >
+                    {allHostsSelected ? '清空选择' : '仅全选当前'}
+                  </button>
+                </div>
               )}
             </div>
             <div className="mcp-hosts">
@@ -1155,16 +1193,14 @@ export default function McpSettings({ settings, onSave }) {
                 <label key={host.id}>
                   <input
                     type="checkbox"
-                    checked={!Array.isArray(settings.mcpHostIds) || settings.mcpHostIds.includes(host.id)}
+                    checked={isAllHostsAuto || validSelectedIds.includes(host.id)}
                     onChange={(e) => {
-                      const ids = Array.isArray(settings.mcpHostIds)
-                        ? settings.mcpHostIds
-                        : hosts.map((h) => h.id);
+                      const nextIds = e.target.checked
+                        ? Array.from(new Set([...validSelectedIds, host.id]))
+                        : validSelectedIds.filter((id) => id !== host.id);
                       onSave({
                         ...settings,
-                        mcpHostIds: e.target.checked
-                          ? [...ids, host.id]
-                          : ids.filter((id) => id !== host.id)
+                        mcpHostIds: nextIds
                       });
                     }}
                   />

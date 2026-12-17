@@ -116,13 +116,10 @@ pub fn delete_host_by_id(id: &str) -> Result<String, String> {
     save_hosts_vec(&hosts)?;
 
     let mut settings = crate::get_settings();
-    if let Some(arr) = settings.get_mut("mcpHostIds").and_then(Value::as_array_mut) {
-        let before = arr.len();
-        arr.retain(|v| v.as_str() != Some(id));
-        if arr.len() != before {
-            crate::save_settings(&settings);
-        }
+    if crate::mcp::reconcile_settings_mcp_host_ids(&mut settings, &hosts, &[], &[]) {
+        crate::save_settings(&settings);
     }
+    let _ = crate::mcp_cli::reconcile_token_host_ids_sync(&hosts, &[], &[]);
     Ok(label)
 }
 

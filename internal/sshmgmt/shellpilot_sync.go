@@ -17,15 +17,16 @@ import (
 )
 
 type ShellPilotHostPayload struct {
-	Name          string `json:"name"`
-	Host          string `json:"host"`
-	Port          int    `json:"port"`
-	Username      string `json:"username"`
-	AuthType      string `json:"authType"`
-	PrivateKey    string `json:"keyContent,omitempty"`
-	Group         string `json:"group,omitempty"`
-	ManagedBy     string `json:"managedBy,omitempty"`
-	ManagedNodeID string `json:"managedNodeId,omitempty"`
+	Name           string   `json:"name"`
+	Host           string   `json:"host"`
+	Port           int      `json:"port"`
+	Username       string   `json:"username"`
+	AuthType       string   `json:"authType"`
+	PrivateKey     string   `json:"keyContent,omitempty"`
+	Group          string   `json:"group,omitempty"`
+	ManagedBy      string   `json:"managedBy,omitempty"`
+	ManagedNodeID  string   `json:"managedNodeId,omitempty"`
+	MigrateFromIDs []string `json:"migrateFromIds,omitempty"`
 }
 
 type ShellPilotHostRecord struct {

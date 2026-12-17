@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api.js';
+import { ws } from '../ws.js';
 import DataBackup from './DataBackup.jsx';
 import MemorySettings from './MemorySettings.jsx';
 import McpSettings from './McpSettings.jsx';
@@ -201,7 +202,13 @@ export default function SettingsView() {
     const refreshKeys = () => api('/ssh/host-keys').then(setHostKeys).catch(() => {});
     refreshKeys();
     const timer = setInterval(refreshKeys, 6000);
-    return () => clearInterval(timer);
+    const offSettings = ws.on('settings-changed', loadSettings);
+    const offHosts = ws.on('hosts-changed', loadSettings);
+    return () => {
+      clearInterval(timer);
+      offSettings();
+      offHosts();
+    };
   }, []);
 
   const trustKey = async (key) => {

@@ -172,3 +172,175 @@ fn send_json(value:&Value) {
     let stdout=std::io::stdout(); let mut output=stdout.lock();
     let _=writeln!(output,"{value}"); let _=output.flush();
 }
+
+/// Applies ID migrations (`replacements`: old -> new, `inherit_pairs`: from -> +to),
+/// then prunes any ID not present in `valid_ids` and deduplicates while preserving order.
+/// Returns `true` if `ids` was modified.
+pub fn reconcile_host_id_list(
+    ids: &mut Vec<String>,
+    valid_ids: &std::collections::HashSet<&str>,
+    replacements: &[(String, String)],
+    inherit_pairs: &[(String, String)],
+) -> bool {
+    let original = ids.clone();
+
+    for (old_id, new_id) in replacements {
+        if old_id.is_empty() || new_id.is_empty() || old_id == new_id {
+            continue;
+        }
+        if !valid_ids.contains(new_id.as_str()) {
+            continue;
+        }
+        for item in ids.iter_mut() {
+            if item == old_id {
+                *item = new_id.clone();
+            }
+        }
+    }
+
+    for (from_id, to_id) in inherit_pairs {
+        if from_id.is_empty() || to_id.is_empty() || from_id == to_id {
+            continue;
+        }
+        if !valid_ids.contains(to_id.as_str()) {
+            continue;
+        }
+        if ids.iter().any(|x| x == from_id) && !ids.iter().any(|x| x == to_id) {
+            ids.push(to_id.clone());
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| valid_ids.contains(id.as_str()) && seen.insert(id.clone()));
+
+    *ids != original
+}
+
+/// Applies `reconcile_host_id_list` to `settings["mcpHostIds"]` if it is an array.
+/// Leaves `null` (all hosts allowed) untouched; never escalates an empty array to `null`.
+pub fn reconcile_settings_mcp_host_ids(
+    settings: &mut Value,
+    hosts: &[Value],
+    replacements: &[(String, String)],
+    inherit_pairs: &[(String, String)],
+) -> bool {
+    let Some(arr) = settings.get("mcpHostIds").and_then(Value::as_array) else {
+        return false;
+    };
+    let valid_ids: std::collections::HashSet<&str> = hosts
+        .iter()
+        .filter_map(|h| h.get("id").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut ids: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    let raw_had_non_str_or_blank = ids.len() != arr.len();
+    let changed = reconcile_host_id_list(&mut ids, &valid_ids, replacements, inherit_pairs)
+        || raw_had_non_str_or_blank;
+    if changed {
+        settings["mcpHostIds"] = json!(ids);
+    }
+    changed
+}
+
+/// Synchronizes `settings.json` (`mcpHostIds`) and `cli-tokens.json` (`hostIds`) with the
+/// live `hosts` list, applying optional ID replacements/inheritance and pruning stale IDs.
+pub async fn reconcile_host_scopes(
+    st: &Arc<crate::AppState>,
+    hosts: &[Value],
+    replacements: &[(String, String)],
+    inherit_pairs: &[(String, String)],
+) {
+    let settings_changed = {
+        let _guard = st.settings_lock.lock().await;
+        if let Some(mut raw_settings) = crate::load_json("settings.json") {
+            let changed = reconcile_settings_mcp_host_ids(
+                &mut raw_settings,
+                hosts,
+                replacements,
+                inherit_pairs,
+            );
+            if changed {
+                crate::save_settings(&raw_settings);
+            }
+            changed
+        } else {
+            false
+        }
+    };
+
+    let _ = crate::mcp_cli::reconcile_token_host_ids(st, hosts, replacements, inherit_pairs).await;
+
+    if settings_changed {
+        st.broadcast_all(&json!({"type": "settings-changed"}));
+    }
+}
+
+#[cfg(test)]
+mod scope_reconcile_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_replaced_id_inherits_and_prunes_zombies_without_escalating_null() {
+        let hosts = vec![
+            json!({"id": "h_keep", "name": "keep"}),
+            json!({"id": "h_o74kg0j5", "name": "tamago香港", "managedBy": "omnipulse"}),
+        ];
+
+        // 1. Replacement + zombie pruning (exact tamago香港 reproduction)
+        let mut s = json!({
+            "mcpHostIds": ["h_keep", "h_9yo1xzwk", "h_93uwqc7v"]
+        });
+        let changed = reconcile_settings_mcp_host_ids(
+            &mut s,
+            &hosts,
+            &[("h_9yo1xzwk".into(), "h_o74kg0j5".into())],
+            &[],
+        );
+        assert!(changed);
+        assert_eq!(s["mcpHostIds"], json!(["h_keep", "h_o74kg0j5"]));
+
+        // 2. Inheritance when old manual host still coexists with newly synced OmniPulse host
+        let coexisting = vec![
+            json!({"id": "h_keep", "name": "keep"}),
+            json!({"id": "h_9yo1xzwk", "name": "tamago香港", "group": "nat小鸡"}),
+            json!({"id": "h_o74kg0j5", "name": "tamago香港", "group": "OmniPulse", "managedBy": "omnipulse"}),
+        ];
+        let mut s2 = json!({"mcpHostIds": ["h_keep", "h_9yo1xzwk"]});
+        let changed2 = reconcile_settings_mcp_host_ids(
+            &mut s2,
+            &coexisting,
+            &[],
+            &[("h_9yo1xzwk".into(), "h_o74kg0j5".into())],
+        );
+        assert!(changed2);
+        assert_eq!(s2["mcpHostIds"], json!(["h_keep", "h_9yo1xzwk", "h_o74kg0j5"]));
+
+        // 3. Does NOT grant authorization if source manual host was NOT authorized
+        let mut s3 = json!({"mcpHostIds": ["h_keep"]});
+        let changed3 = reconcile_settings_mcp_host_ids(
+            &mut s3,
+            &coexisting,
+            &[],
+            &[("h_9yo1xzwk".into(), "h_o74kg0j5".into())],
+        );
+        assert!(!changed3);
+        assert_eq!(s3["mcpHostIds"], json!(["h_keep"]));
+
+        // 4. Deleting the last authorized host leaves [] (NEVER null!)
+        let mut s4 = json!({"mcpHostIds": ["h_deleted"]});
+        let changed4 = reconcile_settings_mcp_host_ids(&mut s4, &hosts, &[], &[]);
+        assert!(changed4);
+        assert_eq!(s4["mcpHostIds"], json!([]));
+
+        // 5. null stays null
+        let mut s5 = json!({"mcpHostIds": null});
+        assert!(!reconcile_settings_mcp_host_ids(&mut s5, &hosts, &[], &[]));
+        assert!(s5["mcpHostIds"].is_null());
+    }
+}

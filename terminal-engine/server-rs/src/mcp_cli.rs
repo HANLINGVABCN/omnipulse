@@ -427,6 +427,52 @@ pub async fn admin_revoke_token(st: &App, id: &str) -> Result<Value, String> {
     Ok(json!({ "ok": true, "removed": removed }))
 }
 
+fn reconcile_store_token_host_ids(
+    hosts: &[Value],
+    replacements: &[(String, String)],
+    inherit_pairs: &[(String, String)],
+) -> Result<bool, String> {
+    if crate::load_json(CLI_TOKENS_FILE).is_none() {
+        return Ok(false);
+    }
+    let mut store = load_store_unlocked()?;
+    let valid_ids: std::collections::HashSet<&str> = hosts
+        .iter()
+        .filter_map(|h| h.get("id").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut dirty = false;
+    for rec in &mut store.tokens {
+        if let Some(ref mut ids) = rec.host_ids {
+            if crate::mcp::reconcile_host_id_list(ids, &valid_ids, replacements, inherit_pairs) {
+                dirty = true;
+            }
+        }
+    }
+    if dirty {
+        save_store_unlocked(&store)?;
+    }
+    Ok(dirty)
+}
+
+pub async fn reconcile_token_host_ids(
+    st: &App,
+    hosts: &[Value],
+    replacements: &[(String, String)],
+    inherit_pairs: &[(String, String)],
+) -> Result<bool, String> {
+    let _guard = st.mcp_cli.store_lock.lock().await;
+    reconcile_store_token_host_ids(hosts, replacements, inherit_pairs)
+}
+
+pub fn reconcile_token_host_ids_sync(
+    hosts: &[Value],
+    replacements: &[(String, String)],
+    inherit_pairs: &[(String, String)],
+) -> Result<bool, String> {
+    reconcile_store_token_host_ids(hosts, replacements, inherit_pairs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

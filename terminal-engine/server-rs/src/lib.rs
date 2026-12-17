@@ -113,6 +113,7 @@ pub struct AppState {
     pub external_opener:std::sync::RwLock<Option<Arc<dyn Fn(&str)->Result<(),String>+Send+Sync>>>,
     pub tool_operations: std::sync::atomic::AtomicUsize,
     pub hosts: RwLock<Vec<Value>>,
+    pub settings_lock: Mutex<()>,
     pub agent: Mutex<AgentState>,
     /// 全量事件广播（Node: broadcastAll → wss.clients）
     pub tx_all: tokio::sync::broadcast::Sender<String>,
@@ -144,6 +145,7 @@ impl AppState {
             external_opener:std::sync::RwLock::new(None),
             tool_operations:std::sync::atomic::AtomicUsize::new(0),
             hosts: RwLock::new(Vec::new()),
+            settings_lock: Mutex::new(()),
             agent: Mutex::new(AgentState::default()),
             tx_all,
             sessions: Mutex::new(HashMap::new()),
@@ -190,6 +192,7 @@ pub async fn bootstrap(st: &Arc<AppState>) {
         .cloned()
         .unwrap_or_default();
     *st.hosts.write().await = hosts.clone();
+    crate::mcp::reconcile_host_scopes(st, &hosts, &[], &[]).await;
     st.probes.sync(st, &hosts).await;
     #[cfg(target_os="android")]
     {let st=st.clone();tokio::spawn(async move{if let Err(error)=crate::mcp_http::sync_background(&st).await{eprintln!("MCP background: {error}");}});}

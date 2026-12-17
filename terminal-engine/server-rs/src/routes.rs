@@ -263,7 +263,58 @@ fn apply_secrets(rec: &mut Value, body: &Value, is_edit: bool) {
     }
 }
 
-async fn hosts_create(State(st): State<App>, raw: Result<Json<Value>, axum::extract::rejection::JsonRejection>) -> Response {
+fn extract_migrate_from_ids(b: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(single) = opt_str(b, "replaceHostId") {
+        let s = single.trim();
+        if !s.is_empty() {
+            out.push(s.to_string());
+        }
+    }
+    if let Some(arr) = b.get("migrateFromIds").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !out.iter().any(|x| x == s) {
+                    out.push(s.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn split_migration_pairs(
+    snapshot: &[Value],
+    source_ids: &[String],
+    target_id: &str,
+) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let mut replacements = Vec::new();
+    let mut inherit_pairs = Vec::new();
+    for src in source_ids {
+        if src.is_empty() || src == target_id {
+            continue;
+        }
+        let still_exists = snapshot
+            .iter()
+            .any(|h| h.get("id").and_then(Value::as_str) == Some(src.as_str()));
+        if still_exists {
+            inherit_pairs.push((src.clone(), target_id.to_string()));
+        } else {
+            replacements.push((src.clone(), target_id.to_string()));
+        }
+    }
+    (replacements, inherit_pairs)
+}
+
+async fn hosts_create(
+    State(st): State<App>,
+    headers: axum::http::HeaderMap,
+    raw: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let is_op_sync = headers
+        .get("x-omnipulse-sync")
+        .and_then(|v| v.to_str().ok())
+        == Some("1");
     let b = parse_body(raw).await;
     let name = opt_str(&b, "name");
     let host = opt_str(&b, "host");
@@ -276,6 +327,10 @@ async fn hosts_create(State(st): State<App>, raw: Result<Json<Value>, axum::extr
     let auth_type = if opt_str(&b, "authType").as_deref() == Some("key") { "key" } else { "password" };
     let group = opt_str(&b, "group").map(|g| g.trim().to_string()).unwrap_or_default();
     let jump = opt_str(&b, "jumpHostId").map(|g| g.trim().to_string()).unwrap_or_default();
+    let managed_by = opt_str(&b, "managedBy").filter(|s| !s.is_empty());
+    let managed_node_id = opt_str(&b, "managedNodeId").filter(|s| !s.is_empty());
+    let explicit_migrate_ids = extract_migrate_from_ids(&b);
+
     let id = rand_id("h");
     let mut rec = json!({
         "id": id,
@@ -287,23 +342,54 @@ async fn hosts_create(State(st): State<App>, raw: Result<Json<Value>, axum::extr
         "group": group,
         "jumpHostId": jump
     });
-    if let Some(mb) = opt_str(&b, "managedBy").filter(|s| !s.is_empty()) {
+    if let Some(ref mb) = managed_by {
         if let Some(o) = rec.as_object_mut() {
             o.insert("managedBy".into(), json!(mb));
         }
     }
-    if let Some(mn) = opt_str(&b, "managedNodeId").filter(|s| !s.is_empty()) {
+    if let Some(ref mn) = managed_node_id {
         if let Some(o) = rec.as_object_mut() {
             o.insert("managedNodeId".into(), json!(mn));
         }
     }
     apply_secrets(&mut rec, &b, false);
-    let snapshot = {
+    let (snapshot, auto_inherit_ids) = {
         let mut hosts = st.hosts.write().await;
+        let mut inherit_ids = Vec::new();
+        if is_op_sync && managed_by.as_deref() == Some("omnipulse") {
+            let norm_name = name.trim();
+            for existing in hosts.iter() {
+                let Some(eid) = existing.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let same_name = !norm_name.is_empty()
+                    && existing
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(|n| n.trim().eq_ignore_ascii_case(norm_name))
+                        .unwrap_or(false);
+                let same_node = managed_node_id.as_deref().is_some_and(|mn| {
+                    existing.get("managedNodeId").and_then(Value::as_str) == Some(mn)
+                });
+                if same_name || same_node {
+                    inherit_ids.push(eid.to_string());
+                }
+            }
+        }
         hosts.push(rec.clone());
-        hosts.clone()
+        (hosts.clone(), inherit_ids)
     };
     st.save_hosts().await;
+    let new_id = rec.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    if !new_id.is_empty() {
+        let (replacements, mut inherit_pairs) = split_migration_pairs(&snapshot, &explicit_migrate_ids, &new_id);
+        for eid in auto_inherit_ids {
+            if eid != new_id && !inherit_pairs.iter().any(|(a, b)| a == &eid && b == &new_id) {
+                inherit_pairs.push((eid, new_id.clone()));
+            }
+        }
+        crate::mcp::reconcile_host_scopes(&st, &snapshot, &replacements, &inherit_pairs).await;
+    }
     st.probes.sync(&st, &snapshot).await;
     Json(json!({ "ok": true, "id": rec.get("id").cloned().unwrap_or(Value::Null) })).into_response()
 }
@@ -370,7 +456,16 @@ async fn hosts_update(
         hosts[idx] = rec;
         hosts.clone()
     };
+    let explicit_migrate_ids = if is_op_sync {
+        extract_migrate_from_ids(&b)
+    } else {
+        Vec::new()
+    };
     st.save_hosts().await;
+    if !explicit_migrate_ids.is_empty() {
+        let (replacements, inherit_pairs) = split_migration_pairs(&snapshot, &explicit_migrate_ids, &id);
+        crate::mcp::reconcile_host_scopes(&st, &snapshot, &replacements, &inherit_pairs).await;
+    }
     pool::close_exec_conn(&st, &id).await;
     st.probes.sync(&st, &snapshot).await;
     Json(json!({ "ok": true })).into_response()
@@ -385,10 +480,14 @@ async fn hosts_delete(
         .get("x-omnipulse-sync")
         .and_then(|v| v.to_str().ok())
         == Some("1");
-    let snapshot = {
+    let (snapshot, deleted_rec) = {
         let mut hosts = st.hosts.write().await;
+        let existing = hosts
+            .iter()
+            .find(|h| h.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+            .cloned();
         if st.auth.is_embedded() && !is_op_sync {
-            if let Some(existing) = hosts.iter().find(|h| h.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) {
+            if let Some(ref existing) = existing {
                 if existing.get("managedBy").and_then(|v| v.as_str()) == Some("omnipulse") {
                     return err(
                         StatusCode::FORBIDDEN,
@@ -405,9 +504,47 @@ async fn hosts_delete(
                 }
             }
         }
-        hosts.clone()
+        (hosts.clone(), existing)
     };
     st.save_hosts().await;
+
+    // If a manual host is deleted after a same-name OmniPulse-managed counterpart already exists
+    // (or a duplicate with the same managedNodeId exists), migrate MCP/CLI scope to that survivor;
+    // otherwise prune the deleted ID and any other zombie IDs.
+    let mut replacements = Vec::new();
+    if let Some(ref del) = deleted_rec {
+        let del_managed_by = del.get("managedBy").and_then(Value::as_str).unwrap_or("");
+        let del_name = del.get("name").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        let del_node_id = del.get("managedNodeId").and_then(Value::as_str).map(str::trim).unwrap_or("");
+
+        if del_managed_by != "omnipulse" && !del_name.is_empty() {
+            let matches: Vec<String> = snapshot
+                .iter()
+                .filter(|h| {
+                    h.get("managedBy").and_then(Value::as_str) == Some("omnipulse")
+                        && h.get("name")
+                            .and_then(Value::as_str)
+                            .map(|n| n.trim().eq_ignore_ascii_case(del_name))
+                            .unwrap_or(false)
+                })
+                .filter_map(|h| h.get("id").and_then(Value::as_str).map(String::from))
+                .collect();
+            if matches.len() == 1 {
+                replacements.push((id.clone(), matches[0].clone()));
+            }
+        } else if !del_node_id.is_empty() {
+            let matches: Vec<String> = snapshot
+                .iter()
+                .filter(|h| h.get("managedNodeId").and_then(Value::as_str) == Some(del_node_id))
+                .filter_map(|h| h.get("id").and_then(Value::as_str).map(String::from))
+                .collect();
+            if matches.len() == 1 {
+                replacements.push((id.clone(), matches[0].clone()));
+            }
+        }
+    }
+    crate::mcp::reconcile_host_scopes(&st, &snapshot, &replacements, &[]).await;
+
     crate::sessions::destroy_sessions_of_host(&st, &id, "主机已删除").await;
     pool::close_exec_conn(&st, &id).await;
     crate::chats::delete_host_chats(&id);
@@ -422,16 +559,21 @@ async fn settings_get(State(_st): State<App>) -> Response {
 }
 
 async fn settings_put(State(st): State<App>, raw: Result<Json<Value>, axum::extract::rejection::JsonRejection>) -> Response {
-    let s = parse_body(raw).await;
+    let mut s = parse_body(raw).await;
     let ok = s.get("providers").map(|v| v.is_array()).unwrap_or(false)
         && s.get("models").map(|v| v.is_array()).unwrap_or(false);
     if !ok {
         return err400("配置格式错误");
     }
-    let previous=crate::get_settings();
+    let hosts_snapshot = st.hosts.read().await.clone();
+    crate::mcp::reconcile_settings_mcp_host_ids(&mut s, &hosts_snapshot, &[], &[]);
+    let _guard = st.settings_lock.lock().await;
+    let previous = crate::get_settings();
     crate::save_settings(&s);
     if let Some(error)=crate::storage_fault(){return err(StatusCode::SERVICE_UNAVAILABLE,error);}
     if let Err(error)=crate::mcp_http::sync_background(&st).await{crate::save_settings(&previous);return err400(error);}
+    drop(_guard);
+    st.broadcast_all(&json!({ "type": "settings-changed" }));
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -713,6 +855,7 @@ async fn import(State(st): State<App>, raw: Result<Json<Value>, axum::extract::r
         }
     }
     *st.hosts.write().await = new_hosts.clone();
+    crate::mcp::reconcile_host_scopes(&st, &new_hosts, &[], &[]).await;
     st.notify_hosts_changed().await;
     crate::chats::reload_chats();
     {
@@ -1607,4 +1750,196 @@ pub fn router(st: App) -> Router {
         .layer(axum::middleware::from_fn(crate::storage::guard))
         .layer(axum::middleware::from_fn_with_state(auth_state, crate::web_auth::auth_guard))
         .with_state(st)
+}
+
+
+#[cfg(test)]
+mod host_mcp_scope_tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[tokio::test]
+    async fn host_create_delete_and_settings_put_migrate_and_prune_mcp_and_cli_scopes() {
+        let _lock = crate::store::TEST_STORE_LOCK.lock().await;
+        let dir = crate::store::ensure_test_data_dir();
+        let _ = std::fs::remove_file(dir.join(crate::mcp_cli::CLI_TOKENS_FILE));
+
+        // Seed exact production scenario: manual tamago香港 (h_9yo1xzwk) + keep (h_keep) + zombie (h_93uwqc7v)
+        let st = crate::AppState::new();
+        let seed_hosts = vec![
+            json!({"id": "h_keep", "name": "keep-node", "host": "10.0.0.1", "port": 22, "username": "root", "group": "OmniPulse", "managedBy": "omnipulse", "managedNodeId": "n_keep"}),
+            json!({"id": "h_9yo1xzwk", "name": "tamago香港", "host": "112.119.58.117", "port": 37756, "username": "root", "group": "nat小鸡"}),
+        ];
+        *st.hosts.write().await = seed_hosts.clone();
+        crate::save_json("hosts.json", &json!(seed_hosts));
+        crate::save_settings(&json!({
+            "providers": [],
+            "models": [],
+            "mcpEnabled": true,
+            "mcpReadOnly": false,
+            "mcpApprovalMode": "auto",
+            "mcpHostIds": ["h_keep", "h_9yo1xzwk", "h_93uwqc7v"]
+        }));
+
+        // Also create a CLI token explicitly scoped to h_9yo1xzwk + zombie h_93uwqc7v
+        let created_tok = crate::mcp_cli::admin_create_token(
+            &st,
+            &json!({
+                "name": "tamago-only",
+                "hostIds": ["h_9yo1xzwk", "h_93uwqc7v"]
+            }),
+        )
+        .await
+        .unwrap();
+        let tok_id = created_tok["record"]["id"].as_str().unwrap().to_string();
+
+        // 1. OmniPulse sync creates new tamago香港 host (Agent tunnel) while manual h_9yo1xzwk still exists
+        let mut sync_hdrs = HeaderMap::new();
+        sync_hdrs.insert("x-omnipulse-sync", HeaderValue::from_static("1"));
+        let create_resp = hosts_create(
+            State(st.clone()),
+            sync_hdrs.clone(),
+            Ok(Json(json!({
+                "name": "tamago香港",
+                "host": "127.0.0.1",
+                "port": 25525,
+                "username": "root",
+                "authType": "key",
+                "keyContent": "dummy-key",
+                "group": "OmniPulse",
+                "managedBy": "omnipulse",
+                "managedNodeId": "n_tamago"
+            }))),
+        )
+        .await;
+        assert_eq!(create_resp.status(), StatusCode::OK);
+        let create_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(create_resp.into_body(), 64 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        let new_id = create_body["id"].as_str().unwrap().to_string();
+        assert!(!new_id.is_empty());
+
+        // New OmniPulse tamago香港 MUST inherit MCP scope, and zombie h_93uwqc7v MUST be pruned!
+        let s1 = crate::get_settings();
+        let ids1: Vec<&str> = s1["mcpHostIds"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(ids1, vec!["h_keep", "h_9yo1xzwk", new_id.as_str()]);
+
+        // 2. Delete old manual tamago香港 (h_9yo1xzwk) -> cleanly removed, new_id remains & no duplicates
+        let del_resp = hosts_delete(
+            State(st.clone()),
+            Path("h_9yo1xzwk".to_string()),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(del_resp.status(), StatusCode::OK);
+        let s2 = crate::get_settings();
+        let ids2: Vec<&str> = s2["mcpHostIds"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(ids2, vec!["h_keep", new_id.as_str()]);
+
+        // Scoped CLI token MUST now point strictly to [new_id] (zombie h_93uwqc7v pruned, h_9yo1xzwk migrated)
+        let toks = crate::mcp_cli::admin_list_tokens(&st).await.unwrap();
+        let rec = toks["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"].as_str() == Some(tok_id.as_str()))
+            .unwrap();
+        assert_eq!(rec["hostIds"], json!([new_id]));
+
+        // 3. Re-creating via migrateFromIds after old OmniPulse ID vanished (404 replace flow)
+        let vanished_id = new_id.clone();
+        // Simulate old ID vanishing from hosts.json while still listed in settings.json
+        {
+            let mut h = st.hosts.write().await;
+            h.retain(|x| x["id"].as_str() != Some(vanished_id.as_str()));
+        }
+        st.save_hosts().await;
+        let create2_resp = hosts_create(
+            State(st.clone()),
+            sync_hdrs,
+            Ok(Json(json!({
+                "name": "tamago香港",
+                "host": "127.0.0.1",
+                "port": 25526,
+                "username": "root",
+                "authType": "key",
+                "keyContent": "dummy-key",
+                "group": "OmniPulse",
+                "managedBy": "omnipulse",
+                "managedNodeId": "n_tamago",
+                "migrateFromIds": [vanished_id]
+            }))),
+        )
+        .await;
+        assert_eq!(create2_resp.status(), StatusCode::OK);
+        let create2_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(create2_resp.into_body(), 64 * 1024).await.unwrap(),
+        )
+        .unwrap();
+        let replaced_id = create2_body["id"].as_str().unwrap().to_string();
+        let s3 = crate::get_settings();
+        let ids3: Vec<&str> = s3["mcpHostIds"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(ids3, vec!["h_keep", replaced_id.as_str()]);
+
+        // 4. Deleting a regular host with no survivor removes it cleanly without leaving zombies
+        let del2 = hosts_delete(
+            State(st.clone()),
+            Path("h_keep".to_string()),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(del2.status(), StatusCode::OK);
+        let s4 = crate::get_settings();
+        assert_eq!(s4["mcpHostIds"], json!([replaced_id]));
+
+        // 5. settings_put prunes any zombie IDs submitted by stale UI clients
+        let put_resp = settings_put(
+            State(st.clone()),
+            Ok(Json(json!({
+                "providers": [],
+                "models": [],
+                "mcpEnabled": true,
+                "mcpHostIds": [replaced_id, "h_ghost_1", "h_ghost_2"]
+            }))),
+        )
+        .await;
+        assert_eq!(put_resp.status(), StatusCode::OK);
+        let s5 = crate::get_settings();
+        assert_eq!(s5["mcpHostIds"], json!([replaced_id]));
+        st.probes.sync(&st, &[]).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_manual_host_after_omnipulse_host_exists_migrates_scope() {
+        let _lock = crate::store::TEST_STORE_LOCK.lock().await;
+        let dir = crate::store::ensure_test_data_dir();
+        let _ = std::fs::remove_file(dir.join(crate::mcp_cli::CLI_TOKENS_FILE));
+
+        let st = crate::AppState::new();
+        let seed_hosts = vec![
+            json!({"id": "h_9yo1xzwk", "name": "tamago香港", "host": "112.119.58.117", "port": 37756, "username": "root", "group": "nat小鸡"}),
+            json!({"id": "h_o74kg0j5", "name": "tamago香港", "host": "127.0.0.1", "port": 25525, "username": "root", "group": "OmniPulse", "managedBy": "omnipulse", "managedNodeId": "n_tamago"}),
+        ];
+        *st.hosts.write().await = seed_hosts.clone();
+        crate::save_json("hosts.json", &json!(seed_hosts));
+        crate::save_settings(&json!({
+            "providers": [],
+            "models": [],
+            "mcpEnabled": true,
+            "mcpHostIds": ["h_9yo1xzwk", "h_93uwqc7v"]
+        }));
+
+        // User deletes old manual h_9yo1xzwk while OmniPulse h_o74kg0j5 already exists -> migrates h_9yo1xzwk -> h_o74kg0j5 & prunes h_93uwqc7v!
+        let resp = hosts_delete(
+            State(st.clone()),
+            Path("h_9yo1xzwk".to_string()),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let s = crate::get_settings();
+        assert_eq!(s["mcpHostIds"], json!(["h_o74kg0j5"]));
+        st.probes.sync(&st, &[]).await;
+    }
 }
