@@ -42,11 +42,22 @@ func smoothRTT(prev, sample float64) float64 {
 	if sample <= 0 {
 		return prev
 	}
+	if sample < 0.1 {
+		sample = 0.1
+	}
 	if prev <= 0 {
-		return math.Round(sample*10) / 10
+		r := math.Round(sample*10) / 10
+		if r < 0.1 {
+			return 0.1
+		}
+		return r
 	}
 	v := smartRTTAlpha*sample + (1-smartRTTAlpha)*prev
-	return math.Round(v*10) / 10
+	r := math.Round(v*10) / 10
+	if r < 0.1 {
+		return 0.1
+	}
+	return r
 }
 
 func boolPtrCopy(b bool) *bool {
@@ -70,7 +81,7 @@ func (h *Hub) recordWSSRTT(nodeID string, rtt time.Duration) {
 	if h == nil || nodeID == "" || rtt <= 0 || rtt > 30*time.Second {
 		return
 	}
-	ms := float64(rtt.Microseconds()) / 1000.0
+	ms := float64(rtt.Nanoseconds()) / 1e6
 	h.transportMu.Lock()
 	m := h.ensureRouteMetricsLocked(nodeID)
 	m.WSSRTTMs = smoothRTT(m.WSSRTTMs, ms)
@@ -352,7 +363,7 @@ func (h *Hub) ProbeAllSmartNodes(ctx context.Context) {
 				h.recordMeshProbeResult(nodeID, 0, 1, "probe", false)
 				return
 			}
-			rttMs := float64(time.Since(t0).Microseconds()) / 1000.0
+			rttMs := float64(time.Since(t0).Nanoseconds()) / 1e6
 			_ = c.Close()
 			h.recordMeshProbeResult(nodeID, rttMs, 0, "probe", true)
 		}(id, meshIP, port)
@@ -392,7 +403,7 @@ func (h *Hub) ProbeNodeTransport(ctx context.Context, nodeID string) {
 		h.recordMeshProbeResult(nodeID, 0, 1, "probe", false)
 		return
 	}
-	rttMs := float64(time.Since(t0).Microseconds()) / 1000.0
+	rttMs := float64(time.Since(t0).Nanoseconds()) / 1e6
 	_ = c.Close()
 	h.recordMeshProbeResult(nodeID, rttMs, 0, "probe", true)
 }

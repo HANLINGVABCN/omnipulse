@@ -319,3 +319,18 @@ func TestSmartTransportRealWSSPingAndMeshDriveE2E(t *testing.T) {
 		t.Fatalf("expected smart mode to fall back cleanly to wss, got route=%q body=%s", srv.hub.LastDriveRoute(nodeID), body)
 	}
 }
+
+func TestSmoothRTTSubMillisecondFloor(t *testing.T) {
+	if got := smoothRTT(0, 0.038); got != 0.1 {
+		t.Fatalf("expected sub-0.1ms first sample to clamp to 0.1, got %v", got)
+	}
+	if got := smoothRTT(0.1, 0.01); got != 0.1 {
+		t.Fatalf("expected sub-0.1ms smoothed sample to stay at 0.1, got %v", got)
+	}
+	if got := smoothRTT(10, 0); got != 10 {
+		t.Fatalf("expected non-positive sample to preserve prev 10, got %v", got)
+	}
+	if got := smoothRTT(0, 0); got != 0 {
+		t.Fatalf("expected zero sample with zero prev to stay 0, got %v", got)
+	}
+}
