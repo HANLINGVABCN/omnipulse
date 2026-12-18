@@ -149,6 +149,7 @@ type nodeRuntimeSnapshot struct {
 	BinarySHA256    string
 	Arch            string
 	TunnelSupported bool
+	SSHListeners    []protocol.SSHListener
 }
 
 func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier.Dispatcher, logger *slog.Logger) *Hub {

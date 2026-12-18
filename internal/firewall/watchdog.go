@@ -140,13 +140,18 @@ func ComputeFirewallSpecHash(spec protocol.FirewallAgentConfig) string {
 	pub := append([]protocol.FirewallPortRule(nil), spec.PublicPorts...)
 	sort.Slice(pub, func(i, j int) bool {
 		if pub[i].Port != pub[j].Port { return pub[i].Port < pub[j].Port }
+		if pub[i].PortEnd != pub[j].PortEnd { return pub[i].PortEnd < pub[j].PortEnd }
 		if pub[i].Proto != pub[j].Proto { return pub[i].Proto < pub[j].Proto }
+		if pub[i].IPFamily != pub[j].IPFamily { return pub[i].IPFamily < pub[j].IPFamily }
+		if pub[i].Action != pub[j].Action { return pub[i].Action < pub[j].Action }
 		return pub[i].AllowIPs < pub[j].AllowIPs
 	})
 	exempt := append([]protocol.FirewallPortRule(nil), spec.StrictExemptPorts...)
 	sort.Slice(exempt, func(i, j int) bool {
 		if exempt[i].Port != exempt[j].Port { return exempt[i].Port < exempt[j].Port }
-		return exempt[i].Proto < exempt[j].Proto
+		if exempt[i].PortEnd != exempt[j].PortEnd { return exempt[i].PortEnd < exempt[j].PortEnd }
+		if exempt[i].Proto != exempt[j].Proto { return exempt[i].Proto < exempt[j].Proto }
+		return exempt[i].IPFamily < exempt[j].IPFamily
 	})
 	blKeys := make([]string, 0, len(spec.Blacklist))
 	for _, b := range spec.Blacklist {

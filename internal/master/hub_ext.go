@@ -265,6 +265,16 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 		cp := *hb.Docker
 		nextSnap.Docker = &cp
 	}
+	sshListenersChanged := false
+	if len(hb.DetectedSSHListeners) > 0 {
+		cleaned := sanitizeSSHListeners(hb.DetectedSSHListeners)
+		if len(cleaned) > 0 {
+			if !sshListenersEqual(prevSnap.sshListeners(), cleaned) {
+				sshListenersChanged = true
+			}
+			nextSnap.SSHListeners = cleaned
+		}
+	}
 	h.nodeRuntime[hb.NodeID] = nextSnap
 	h.mu.Unlock()
 
@@ -325,6 +335,13 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 				}
 			}(hb.NodeID)
 		}
+	}
+	if sshListenersChanged && !sshAdopted {
+		go func(id string) {
+			if fp, err := h.store.GetFirewallPolicy(id); err == nil && fp.TakeoverEnabled {
+				_ = h.PushFirewallNode(id, false)
+			}
+		}(hb.NodeID)
 	}
 
 	if meshTransitioned {
@@ -787,16 +804,125 @@ func (h *Hub) SaveBanPolicy(pol protocol.FirewallBanPolicy) error {
 	return nil
 }
 
-func (h *Hub) EffectiveFirewallPorts(nodeID string, stored []protocol.FirewallPortRule) []protocol.FirewallPortRule {
-	out := make([]protocol.FirewallPortRule, 0, len(stored)+2)
-	sshPort := 22
-	if node, err := h.store.GetNodeByID(h.cfg.TenantID, nodeID); err == nil && node != nil && node.SSHPort > 0 {
-		sshPort = node.SSHPort
+func (s *nodeRuntimeSnapshot) sshListeners() []protocol.SSHListener {
+	if s == nil {
+		return nil
 	}
-	if !storedCoversProtoPort(stored, "tcp", sshPort) {
-		out = append(out, protocol.FirewallPortRule{
-			Proto: "tcp", Port: sshPort, Action: "accept", Source: "system", Remark: "SSH 远程管理",
-		})
+	return s.SSHListeners
+}
+
+func sanitizeSSHListeners(in []protocol.SSHListener) []protocol.SSHListener {
+	if len(in) == 0 {
+		return nil
+	}
+	type flags struct {
+		v4 bool
+		v6 bool
+	}
+	byPort := make(map[int]*flags, len(in))
+	for _, l := range in {
+		if l.Port <= 0 || l.Port > 65535 {
+			continue
+		}
+		f, ok := byPort[l.Port]
+		if !ok {
+			f = &flags{}
+			byPort[l.Port] = f
+		}
+		switch protocol.NormalizeIPFamily(l.IPFamily) {
+		case "ipv4":
+			f.v4 = true
+		case "ipv6":
+			f.v6 = true
+		default:
+			f.v4 = true
+			f.v6 = true
+		}
+	}
+	if len(byPort) == 0 {
+		return nil
+	}
+	ports := make([]int, 0, len(byPort))
+	for p := range byPort {
+		ports = append(ports, p)
+	}
+	sort.Ints(ports)
+	out := make([]protocol.SSHListener, 0, len(ports))
+	for _, p := range ports {
+		f := byPort[p]
+		fam := ""
+		if f.v4 && !f.v6 {
+			fam = "ipv4"
+		} else if f.v6 && !f.v4 {
+			fam = "ipv6"
+		}
+		out = append(out, protocol.SSHListener{Port: p, IPFamily: fam})
+	}
+	return out
+}
+
+func sshListenersEqual(a, b []protocol.SSHListener) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Port != b[i].Port || a[i].IPFamily != b[i].IPFamily {
+			return false
+		}
+	}
+	return true
+}
+
+func formatSystemSSHRemark(ipFamily string) string {
+	switch protocol.NormalizeIPFamily(ipFamily) {
+	case "ipv4":
+		return "SSH 远程管理 (仅 IPv4)"
+	case "ipv6":
+		return "SSH 远程管理 (仅 IPv6)"
+	default:
+		return "SSH 远程管理"
+	}
+}
+
+func (h *Hub) EffectiveFirewallPorts(nodeID string, stored []protocol.FirewallPortRule) []protocol.FirewallPortRule {
+	out := make([]protocol.FirewallPortRule, 0, len(stored)+4)
+	configuredSSHPort := 0
+	if node, err := h.store.GetNodeByID(h.cfg.TenantID, nodeID); err == nil && node != nil && node.SSHPort > 0 {
+		configuredSSHPort = node.SSHPort
+	}
+	h.mu.RLock()
+	var sshListeners []protocol.SSHListener
+	if snap := h.nodeRuntime[nodeID]; snap != nil && len(snap.SSHListeners) > 0 {
+		sshListeners = append([]protocol.SSHListener(nil), snap.SSHListeners...)
+	}
+	h.mu.RUnlock()
+
+	if len(sshListeners) > 0 {
+		coveredSysSSH := make(map[int]bool, len(sshListeners))
+		for _, sl := range sshListeners {
+			coveredSysSSH[sl.Port] = true
+			if !storedCoversProtoPort(stored, "tcp", sl.Port) {
+				out = append(out, protocol.FirewallPortRule{
+					Proto: "tcp", Port: sl.Port, IPFamily: protocol.NormalizeIPFamily(sl.IPFamily),
+					Action: "accept", Source: "system", Remark: formatSystemSSHRemark(sl.IPFamily),
+				})
+			}
+		}
+		if configuredSSHPort > 0 && !coveredSysSSH[configuredSSHPort] && !storedCoversProtoPort(stored, "tcp", configuredSSHPort) {
+			out = append(out, protocol.FirewallPortRule{
+				Proto: "tcp", Port: configuredSSHPort, Action: "accept", Source: "system", Remark: "SSH 远程管理",
+			})
+		}
+	} else {
+		sshPort := 22
+		if configuredSSHPort > 0 {
+			sshPort = configuredSSHPort
+		}
+		if !storedCoversProtoPort(stored, "tcp", sshPort) {
+			out = append(out, protocol.FirewallPortRule{
+				Proto: "tcp", Port: sshPort, Action: "accept", Source: "system", Remark: "SSH 远程管理",
+			})
+		}
 	}
 	if mn, err := h.store.GetMeshNode(nodeID); err == nil && mn != nil && mn.Enabled {
 		mp := mn.ListenPort
@@ -834,6 +960,7 @@ func (h *Hub) EffectiveFirewallPorts(nodeID string, stored []protocol.FirewallPo
 		if strings.TrimSpace(r.Action) == "" {
 			r.Action = "accept"
 		}
+		r.IPFamily = protocol.NormalizeIPFamily(r.IPFamily)
 		out = append(out, r)
 	}
 	return out
@@ -851,6 +978,7 @@ func (h *Hub) EffectiveStrictExemptPorts(nodeID string, stored []protocol.Firewa
 		if strings.TrimSpace(r.Proto) == "" {
 			r.Proto = "tcp"
 		}
+		r.IPFamily = protocol.NormalizeIPFamily(r.IPFamily)
 		r.Action = "accept"
 		r.AllowIPs = ""
 		r.Source = "manual"

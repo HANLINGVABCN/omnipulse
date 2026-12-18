@@ -3,6 +3,8 @@ package sshmgmt
 import (
 	"bufio"
 	"bytes"
+	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/user"
@@ -10,14 +12,74 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
 
 // DetectLocalSSH inspects the host's sshd configuration and runtime user to report
-// the real SSH listening port and recommended login user automatically.
+// the primary SSH listening port and recommended login user automatically.
 func DetectLocalSSH() (int, string) {
-	port := detectSSHPort()
-	usr := detectSSHUser()
+	port, usr, _ := DetectLocalSSHFull()
 	return port, usr
+}
+
+// DetectLocalSSHFull returns the primary SSH port, login user, and all detected public
+// SSH listener endpoints in a single sshd inspection pass.
+func DetectLocalSSHFull() (int, string, []protocol.SSHListener) {
+	listeners := DetectLocalSSHListeners()
+	return pickPrimarySSHPort(listeners), detectSSHUser(), listeners
+}
+
+// DetectLocalSSHListeners returns all active public SSH listener endpoints (port + IP stack)
+// configured on the host (e.g. ListenAddress 0.0.0.0:22 + ListenAddress [::]:23425).
+func DetectLocalSSHListeners() []protocol.SSHListener {
+	for _, cand := range []string{"sshd", "/usr/sbin/sshd", "/sbin/sshd"} {
+		bin := cand
+		if !strings.Contains(cand, "/") {
+			if p, err := exec.LookPath(cand); err == nil {
+				bin = p
+			} else {
+				continue
+			}
+		}
+		if st, err := os.Stat(bin); err != nil || st.IsDir() {
+			continue
+		}
+		if out, err := exec.Command(bin, "-T").Output(); err == nil {
+			if listeners := parseSshdDumpListeners(string(out)); len(listeners) > 0 {
+				return listeners
+			}
+		}
+	}
+
+	var files []string
+	if entries, err := filepath.Glob("/etc/ssh/sshd_config.d/*.conf"); err == nil {
+		sort.Strings(entries)
+		files = append(files, entries...)
+	}
+	files = append(files, "/etc/ssh/sshd_config")
+	if listeners := parseSSHListenersFromFiles(files); len(listeners) > 0 {
+		return listeners
+	}
+	return []protocol.SSHListener{{Port: 22}}
+}
+
+func pickPrimarySSHPort(listeners []protocol.SSHListener) int {
+	if len(listeners) == 0 {
+		return 22
+	}
+	// Prefer a dual-stack or IPv4 listener so local loopback / IPv4 SSH tunnels work seamlessly.
+	for _, l := range listeners {
+		if l.Port > 0 && l.IPFamily != "ipv6" {
+			return l.Port
+		}
+	}
+	for _, l := range listeners {
+		if l.Port > 0 {
+			return l.Port
+		}
+	}
+	return 22
 }
 
 func detectSSHUser() string {
@@ -37,52 +99,205 @@ func detectSSHUser() string {
 	return name
 }
 
-func detectSSHPort() int {
-	for _, cand := range []string{"sshd", "/usr/sbin/sshd", "/sbin/sshd"} {
-		bin := cand
-		if !strings.Contains(cand, "/") {
-			if p, err := exec.LookPath(cand); err == nil {
-				bin = p
-			} else {
-				continue
-			}
-		}
-		if st, err := os.Stat(bin); err != nil || st.IsDir() {
-			continue
-		}
-		if out, err := exec.Command(bin, "-T").Output(); err == nil {
-			if p := parseSshdDumpPort(string(out)); p > 0 {
-				return p
-			}
-		}
+func parseListenAddressToken(raw string) (host string, port int, fam string, loopback bool, ok bool) {
+	tok := strings.TrimSpace(raw)
+	if tok == "" {
+		return "", 0, "", false, false
+	}
+	// Strip optional routing domain suffix (e.g., "0.0.0.0:22 rdomain ...").
+	if fields := strings.Fields(tok); len(fields) > 0 {
+		tok = fields[0]
 	}
 
-	var files []string
-	if entries, err := filepath.Glob("/etc/ssh/sshd_config.d/*.conf"); err == nil {
-		sort.Strings(entries)
-		files = append(files, entries...)
+	// Bracketed IPv6: [::]:23425 or [::]
+	if strings.HasPrefix(tok, "[") {
+		if h, pStr, err := net.SplitHostPort(tok); err == nil {
+			p, pErr := strconv.Atoi(pStr)
+			if pErr == nil && p > 0 && p <= 65535 {
+				host = h
+				port = p
+			}
+		} else {
+			host = strings.Trim(tok, "[]")
+		}
+	} else if strings.Count(tok, ":") == 1 {
+		// IPv4:port or hostname:port (e.g., 0.0.0.0:22)
+		if h, pStr, err := net.SplitHostPort(tok); err == nil {
+			if p, pErr := strconv.Atoi(pStr); pErr == nil && p > 0 && p <= 65535 {
+				host = h
+				port = p
+			}
+		}
+	} else {
+		// Bare IPv4 or bare IPv6 (e.g. 0.0.0.0 or :: or 2404:...)
+		host = tok
 	}
-	files = append(files, "/etc/ssh/sshd_config")
-	if p := parseSSHPortFromFiles(files); p > 0 {
-		return p
+
+	host = strings.TrimSpace(host)
+	if idx := strings.IndexByte(host, '%'); idx >= 0 {
+		host = host[:idx]
 	}
-	return 22
+	if host == "" || host == "*" {
+		return host, port, "", false, true
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if ip.IsLoopback() {
+			loopback = true
+		}
+		if ip.Is6() {
+			fam = "ipv6"
+		} else {
+			fam = "ipv4"
+		}
+		return host, port, fam, loopback, true
+	}
+	return host, port, "", false, true
 }
 
-func parseSshdDumpPort(out string) int {
+func mergeSSHListeners(ports []int, listenAddrs []string) []protocol.SSHListener {
+	type famFlags struct {
+		v4 bool
+		v6 bool
+	}
+	pub := make(map[int]*famFlags)
+	local := make(map[int]*famFlags)
+	add := func(m map[int]*famFlags, p int, fam string) {
+		if p <= 0 || p > 65535 {
+			return
+		}
+		f, ok := m[p]
+		if !ok {
+			f = &famFlags{}
+			m[p] = f
+		}
+		switch fam {
+		case "ipv4":
+			f.v4 = true
+		case "ipv6":
+			f.v6 = true
+		default:
+			f.v4 = true
+			f.v6 = true
+		}
+	}
+
+	if len(ports) == 0 {
+		ports = []int{22}
+	}
+
+	if len(listenAddrs) > 0 {
+		for _, raw := range listenAddrs {
+			_, lp, fam, isLoop, ok := parseListenAddressToken(raw)
+			if !ok {
+				continue
+			}
+			target := pub
+			if isLoop {
+				target = local
+			}
+			if lp > 0 {
+				add(target, lp, fam)
+			} else {
+				for _, p := range ports {
+					add(target, p, fam)
+				}
+			}
+		}
+	} else {
+		for _, p := range ports {
+			add(pub, p, "")
+		}
+	}
+
+	chosen := pub
+	if len(chosen) == 0 {
+		chosen = local
+	}
+	if len(chosen) == 0 {
+		return nil
+	}
+
+	keys := make([]int, 0, len(chosen))
+	for p := range chosen {
+		keys = append(keys, p)
+	}
+	sort.Ints(keys)
+	out := make([]protocol.SSHListener, 0, len(keys))
+	for _, p := range keys {
+		f := chosen[p]
+		fam := ""
+		if f.v4 && !f.v6 {
+			fam = "ipv4"
+		} else if f.v6 && !f.v4 {
+			fam = "ipv6"
+		}
+		out = append(out, protocol.SSHListener{Port: p, IPFamily: fam})
+	}
+	return out
+}
+
+func parseSshdDumpListeners(out string) []protocol.SSHListener {
+	var ports []int
+	var listenAddrs []string
+	seenPort := make(map[int]bool)
+
 	sc := bufio.NewScanner(strings.NewReader(out))
 	for sc.Scan() {
 		line := strings.TrimSpace(strings.ToLower(sc.Text()))
 		if strings.HasPrefix(line, "port ") {
 			fields := strings.Fields(line)
 			if len(fields) >= 2 {
-				if p, err := strconv.Atoi(fields[1]); err == nil && p > 0 && p <= 65535 {
-					return p
+				if p, err := strconv.Atoi(fields[1]); err == nil && p > 0 && p <= 65535 && !seenPort[p] {
+					seenPort[p] = true
+					ports = append(ports, p)
 				}
+			}
+		} else if strings.HasPrefix(line, "listenaddress ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				listenAddrs = append(listenAddrs, fields[1])
 			}
 		}
 	}
-	return 0
+	if len(ports) == 0 && len(listenAddrs) == 0 {
+		return nil
+	}
+	return mergeSSHListeners(ports, listenAddrs)
+}
+
+func parseSshdDumpPort(out string) int {
+	listeners := parseSshdDumpListeners(out)
+	if len(listeners) == 0 {
+		return 0
+	}
+	return pickPrimarySSHPort(listeners)
+}
+
+// parseSSHListenersFromFiles reads OpenSSH config files in OpenSSH order (outside Match blocks).
+func parseSSHListenersFromFiles(paths []string) []protocol.SSHListener {
+	var ports []int
+	var listenAddrs []string
+	seenPort := make(map[int]bool)
+
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		fp, fl := parseSSHDirectivesFromContent(raw)
+		for _, p := range fp {
+			if !seenPort[p] {
+				seenPort[p] = true
+				ports = append(ports, p)
+			}
+		}
+		listenAddrs = append(listenAddrs, fl...)
+	}
+	if len(ports) == 0 && len(listenAddrs) == 0 {
+		return nil
+	}
+	return mergeSSHListeners(ports, listenAddrs)
 }
 
 // parseSSHPortFromFiles reads OpenSSH config files in OpenSSH first-match-wins order
@@ -100,7 +315,7 @@ func parseSSHPortFromFiles(paths []string) int {
 	return 0
 }
 
-func parseSSHPortFromContent(raw []byte) int {
+func parseSSHDirectivesFromContent(raw []byte) (ports []int, listenAddrs []string) {
 	sc := bufio.NewScanner(bytes.NewReader(raw))
 	inMatch := false
 	for sc.Scan() {
@@ -124,10 +339,26 @@ func parseSSHPortFromContent(raw []byte) int {
 		if inMatch {
 			continue
 		}
-		if key == "port" {
+		switch key {
+		case "port":
 			if p, err := strconv.Atoi(fields[1]); err == nil && p > 0 && p <= 65535 {
-				return p
+				ports = append(ports, p)
 			}
+		case "listenaddress":
+			listenAddrs = append(listenAddrs, fields[1])
+		}
+	}
+	return ports, listenAddrs
+}
+
+func parseSSHPortFromContent(raw []byte) int {
+	ports, listenAddrs := parseSSHDirectivesFromContent(raw)
+	if len(ports) > 0 {
+		return ports[0]
+	}
+	if len(listenAddrs) > 0 {
+		if listeners := mergeSSHListeners(nil, listenAddrs); len(listeners) > 0 {
+			return pickPrimarySSHPort(listeners)
 		}
 	}
 	return 0

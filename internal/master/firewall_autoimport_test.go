@@ -95,3 +95,72 @@ func TestPushFirewallNodeDefersWhileFirstTakeoverPending(t *testing.T) {
 		t.Fatalf("expected PushFirewallNode to attempt SendCommand once active")
 	}
 }
+
+func TestFilterAutoImportSkipsTruncatedSystemdEasyTierAndPreservesIPFamily(t *testing.T) {
+	scanned := []scannedListeningPort{
+		// Truncated Linux /proc/<pid>/comm names & LLMNR 5355 — MUST be skipped
+		{Proto: "tcp", Port: 5355, Addr: "*", Scope: "public", IPFamily: "both", Process: "systemd-resolve"},
+		{Proto: "udp", Port: 5355, Addr: "*", Scope: "public", IPFamily: "both", Process: "systemd-resolve"},
+		{Proto: "udp", Port: 546, Addr: "fe80::1", Scope: "public", IPFamily: "ipv6", Process: "systemd-network"},
+		// Ephemeral EasyTier & OmniPulse ports — MUST be skipped
+		{Proto: "tcp", Port: 38031, Addr: "::", Scope: "public", IPFamily: "ipv6", Process: "easytier-core"},
+		{Proto: "tcp", Port: 18989, Addr: "0.0.0.0", Scope: "public", IPFamily: "ipv4", Process: "omnipulse-agent"},
+		// Real services with distinct IP stacks
+		{Proto: "tcp", Port: 23425, Addr: "::", Scope: "public", IPFamily: "ipv6", Process: "sshd"},
+		{Proto: "tcp", Port: 30883, Addr: "*", Scope: "public", IPFamily: "both", Process: "sing-box"},
+		{Proto: "udp", Port: 30883, Addr: "*", Scope: "public", IPFamily: "both", Process: "sing-box"},
+		{Proto: "tcp", Port: 8443, Addr: "0.0.0.0", Scope: "public", IPFamily: "ipv4", Process: "caddy"},
+	}
+
+	got := filterAutoImportListeningPorts(scanned, 22, 11010, nil)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 real service ports (23425, 30883, 8443), got %d: %+v", len(got), got)
+	}
+	byPort := map[int]protocol.FirewallPortRule{}
+	for _, r := range got {
+		byPort[r.Port] = r
+	}
+	if r := byPort[23425]; r.Proto != "tcp" || r.IPFamily != "ipv6" {
+		t.Fatalf("expected 23425 to be tcp/ipv6, got %+v", r)
+	}
+	if r := byPort[30883]; r.Proto != "both" || r.IPFamily != "" {
+		t.Fatalf("expected 30883 to be both/dual-stack, got %+v", r)
+	}
+	if r := byPort[8443]; r.Proto != "tcp" || r.IPFamily != "ipv4" {
+		t.Fatalf("expected 8443 to be tcp/ipv4, got %+v", r)
+	}
+}
+
+func TestEffectiveFirewallPortsProtectsMultiStackSSHListeners(t *testing.T) {
+	srv, _, _ := newTestMaster(t)
+	nodeID := "node-dual-ssh"
+	srv.hub.mu.Lock()
+	srv.hub.nodeRuntime[nodeID] = &nodeRuntimeSnapshot{
+		SSHListeners: []protocol.SSHListener{
+			{Port: 22, IPFamily: "ipv4"},
+			{Port: 23425, IPFamily: "ipv6"},
+		},
+	}
+	srv.hub.mu.Unlock()
+
+	eff := srv.hub.EffectiveFirewallPorts(nodeID, nil)
+	if len(eff) != 2 {
+		t.Fatalf("expected 2 system SSH rules, got %+v", eff)
+	}
+	if eff[0].Port != 22 || eff[0].IPFamily != "ipv4" || eff[0].Source != "system" {
+		t.Fatalf("unexpected first system SSH rule: %+v", eff[0])
+	}
+	if eff[1].Port != 23425 || eff[1].IPFamily != "ipv6" || eff[1].Source != "system" {
+		t.Fatalf("unexpected second system SSH rule: %+v", eff[1])
+	}
+
+	// Auto-import must NOT duplicate 23425 because EffectiveFirewallPorts already system-protects it.
+	scanned := []scannedListeningPort{
+		{Proto: "tcp", Port: 22, Addr: "0.0.0.0", Scope: "public", IPFamily: "ipv4", Process: "sshd"},
+		{Proto: "tcp", Port: 23425, Addr: "::", Scope: "public", IPFamily: "ipv6", Process: "sshd"},
+	}
+	added := filterAutoImportListeningPorts(scanned, 22, 11010, eff)
+	if len(added) != 0 {
+		t.Fatalf("expected 0 duplicate SSH auto-imports, got %+v", added)
+	}
+}

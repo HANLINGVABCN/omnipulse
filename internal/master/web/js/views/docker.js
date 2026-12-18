@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, navigateTo, showModal, syncHashRoute, toast } from '../api.js?v=79';
+import { api, closeModal, copyText, esc, navigateTo, showModal, syncHashRoute, toast } from '../api.js?v=80';
 
 let dockerNodeID = '';
 let dockerSubTab = 'containers'; // 'containers' | 'stacks' | 'images'

@@ -590,3 +590,46 @@ func TestWatchdogStatusCachesBlockedPacketsAndDebouncesHash(t *testing.T) {
 		t.Fatalf("expected debounced state file updated to blacklist_version 3, got %s", string(raw))
 	}
 }
+
+func TestRenderNftRulesetIPFamilyRulesAndHashDiff(t *testing.T) {
+	spec := protocol.FirewallAgentConfig{
+		TakeoverEnabled: true,
+		MeshInterface:   "et0",
+		PublicPorts: []protocol.FirewallPortRule{
+			{Proto: "tcp", Port: 22, IPFamily: "ipv4", Action: "accept", Source: "system"},
+			{Proto: "tcp", Port: 23425, IPFamily: "ipv6", Action: "accept", Source: "system"},
+			{Proto: "both", Port: 30883, IPFamily: "", Action: "accept", Source: "proxy"},
+			{Proto: "tcp", Port: 8080, IPFamily: "ipv6", Action: "drop", Source: "manual"},
+			{Proto: "tcp", Port: 3306, IPFamily: "ipv4", Action: "accept", AllowIPs: "1.2.3.4,2001:db8::1", Source: "manual"},
+		},
+	}
+	script := RenderNftRuleset(spec)
+	for _, want := range []string{
+		"meta nfproto ipv4 tcp dport 22 accept",
+		"meta nfproto ipv6 tcp dport 23425 accept",
+		"meta nfproto ipv6 tcp dport 8080 counter drop",
+		"ip saddr 1.2.3.4 tcp dport 3306 accept",
+		"meta nfproto ipv4 tcp dport 3306 counter drop",
+		"elements = { 30883 }",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("missing %q in rendered script:\n%s", want, script)
+		}
+	}
+	// IPv4-only 22 & IPv6-only 23425 must NOT leak into dual-stack @public_tcp_ports set,
+	// and IPv6 source IP must be ignored on an ipv4-only rule.
+	if strings.Contains(script, "ip6 saddr 2001:db8::1 tcp dport 3306 accept") {
+		t.Fatalf("ipv4-only rule must not emit ip6 saddr accept:\n%s", script)
+	}
+	if strings.Contains(script, "elements = { 22") || strings.Contains(script, "23425") && strings.Contains(script, "elements = { 23425") {
+		t.Fatalf("single-stack ports must not be added to dual-stack @public_tcp_ports:\n%s", script)
+	}
+
+	// Changing IPFamily must produce a distinct spec hash so agent reloads nftables.
+	spec2 := spec
+	spec2.PublicPorts = append([]protocol.FirewallPortRule(nil), spec.PublicPorts...)
+	spec2.PublicPorts[0].IPFamily = ""
+	if ComputeFirewallSpecHash(spec) == ComputeFirewallSpecHash(spec2) {
+		t.Fatalf("expected ComputeFirewallSpecHash to differ when IPFamily changes")
+	}
+}

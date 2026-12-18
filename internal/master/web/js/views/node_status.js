@@ -1,4 +1,4 @@
-import { api, copyText, esc, fmtBytes, navigateTo, toast } from '../api.js?v=79';
+import { api, copyText, esc, fmtBytes, navigateTo, toast } from '../api.js?v=80';
 
 let statusPollTimer = null;
 let statusPollInFlight = false;

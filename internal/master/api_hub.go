@@ -1257,6 +1257,7 @@ func (s *Server) handleFirewallNodeAction(w http.ResponseWriter, r *http.Request
 				pr = "tcp"
 			}
 			p.Proto = pr
+			p.IPFamily = protocol.NormalizeIPFamily(p.IPFamily)
 			if p.PortEnd > 0 {
 				if p.PortEnd < p.Port || p.PortEnd > 65535 {
 					http.Error(w, fmt.Sprintf("端口段无效：%d-%d", p.Port, p.PortEnd), http.StatusBadRequest)
@@ -1273,9 +1274,10 @@ func (s *Server) handleFirewallNodeAction(w http.ResponseWriter, r *http.Request
 			p.Action = act
 			if rawIPs := strings.TrimSpace(p.AllowIPs); rawIPs != "" {
 				var norm []string
+				hasV4, hasV6 := false, false
 				for _, tok := range strings.FieldsFunc(rawIPs, func(r rune) bool {
-				return r == ',' || r == ' ' || r == ';' || r == '\n' || r == '\r' || r == '\t'
-			}) {
+					return r == ',' || r == ' ' || r == ';' || r == '\n' || r == '\r' || r == '\t'
+				}) {
 					tok = strings.TrimSpace(tok)
 					if tok == "" {
 						continue
@@ -1286,15 +1288,35 @@ func (s *Server) handleFirewallNodeAction(w http.ResponseWriter, r *http.Request
 							http.Error(w, "无效的来源网段: "+tok, http.StatusBadRequest)
 							return
 						}
-						norm = append(norm, pref.Masked().String())
+						m := pref.Masked()
+						if m.Addr().Is6() {
+							hasV6 = true
+						} else {
+							hasV4 = true
+						}
+						norm = append(norm, m.String())
 					} else {
 						addr, err := netip.ParseAddr(tok)
 						if err != nil {
 							http.Error(w, "无效的来源 IP: "+tok, http.StatusBadRequest)
 							return
 						}
-						norm = append(norm, addr.Unmap().String())
+						u := addr.Unmap()
+						if u.Is6() {
+							hasV6 = true
+						} else {
+							hasV4 = true
+						}
+						norm = append(norm, u.String())
 					}
+				}
+				if p.IPFamily == "ipv4" && !hasV4 {
+					http.Error(w, "协议栈选择了「仅 IPv4」，但限定来源 IP 中未包含任何 IPv4 地址", http.StatusBadRequest)
+					return
+				}
+				if p.IPFamily == "ipv6" && !hasV6 {
+					http.Error(w, "协议栈选择了「仅 IPv6」，但限定来源 IP 中未包含任何 IPv6 地址", http.StatusBadRequest)
+					return
 				}
 				p.AllowIPs = strings.Join(norm, ",")
 			}
@@ -1335,6 +1357,7 @@ func (s *Server) handleFirewallNodeAction(w http.ResponseWriter, r *http.Request
 				pr = "tcp"
 			}
 			p.Proto = pr
+			p.IPFamily = protocol.NormalizeIPFamily(p.IPFamily)
 			if p.PortEnd > 0 {
 				if p.PortEnd < p.Port || p.PortEnd > 65535 {
 					http.Error(w, fmt.Sprintf("端口段无效：%d-%d", p.Port, p.PortEnd), http.StatusBadRequest)

@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=79';
+import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=80';
 import { renderQRSvg } from '../qrcode.js?v=79';
 import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=93';
 import {

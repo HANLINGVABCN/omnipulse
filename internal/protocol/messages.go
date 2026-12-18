@@ -341,21 +341,39 @@ type ProfileStatus struct {
 	ActiveTasks        []string   `json:"active_tasks,omitempty"`
 }
 
+type SSHListener struct {
+	Port     int    `json:"port"`
+	IPFamily string `json:"ip_family,omitempty"` // "" (both) | "ipv4" | "ipv6"
+}
+
+// NormalizeIPFamily canonicalizes an IP protocol stack selector to "ipv4", "ipv6", or "" (both/dual-stack).
+func NormalizeIPFamily(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ipv4", "v4", "4":
+		return "ipv4"
+	case "ipv6", "v6", "6":
+		return "ipv6"
+	default:
+		return ""
+	}
+}
+
 type HeartbeatPayload struct {
-	NodeID         string                 `json:"node_id"`
-	NodeAlias      string                 `json:"node_alias"`
-	Tags           []string               `json:"tags"`
-	AgentVersion   string                 `json:"agent_version"`
-	BinarySHA256   string                 `json:"binary_sha256,omitempty"`
-	Arch           string                 `json:"arch,omitempty"`
-	UptimeSec      int64                  `json:"uptime_sec"`
-	ConfigRevision int64                  `json:"config_revision"`
-	PublicIPv4     string                 `json:"public_ipv4,omitempty"`
-	PublicIPv6     string                 `json:"public_ipv6,omitempty"`
-	DetectedIPs    []string               `json:"detected_ips,omitempty"`
-	DetectedSSHPort int                   `json:"detected_ssh_port,omitempty"`
-	DetectedSSHUser string                `json:"detected_ssh_user,omitempty"`
-	ActiveTasks    []string               `json:"active_tasks,omitempty"`
+	NodeID               string                 `json:"node_id"`
+	NodeAlias            string                 `json:"node_alias"`
+	Tags                 []string               `json:"tags"`
+	AgentVersion         string                 `json:"agent_version"`
+	BinarySHA256         string                 `json:"binary_sha256,omitempty"`
+	Arch                 string                 `json:"arch,omitempty"`
+	UptimeSec            int64                  `json:"uptime_sec"`
+	ConfigRevision       int64                  `json:"config_revision"`
+	PublicIPv4           string                 `json:"public_ipv4,omitempty"`
+	PublicIPv6           string                 `json:"public_ipv6,omitempty"`
+	DetectedIPs          []string               `json:"detected_ips,omitempty"`
+	DetectedSSHPort      int                    `json:"detected_ssh_port,omitempty"`
+	DetectedSSHUser      string                 `json:"detected_ssh_user,omitempty"`
+	DetectedSSHListeners []SSHListener          `json:"detected_ssh_listeners,omitempty"`
+	ActiveTasks          []string               `json:"active_tasks,omitempty"`
 	SysMetrics     *SysMetrics            `json:"sys_metrics,omitempty"`
 	Mesh           *MeshRuntimeStatus     `json:"mesh,omitempty"`
 	Firewall       *FirewallRuntimeStatus `json:"firewall,omitempty"`
@@ -383,9 +401,10 @@ type FirewallPortRule struct {
 	Proto    string `json:"proto"`               // tcp | udp | both
 	Port     int    `json:"port"`                // single port or start port
 	PortEnd  int    `json:"port_end,omitempty"`  // optional end port (> Port) for port range
+	IPFamily string `json:"ip_family,omitempty"` // "" (both) | "ipv4" | "ipv6"
 	Action   string `json:"action,omitempty"`    // accept (default) | drop
 	AllowIPs string `json:"allow_ips,omitempty"` // optional comma-separated source IP/CIDR
-	Source   string `json:"source"`              // manual | proxy
+	Source   string `json:"source"`              // manual | proxy | system | site
 	Remark   string `json:"remark,omitempty"`
 }
 

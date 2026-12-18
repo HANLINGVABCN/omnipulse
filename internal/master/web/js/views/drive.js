@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=79';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=80';
 import { broadcastThemeToEmbeds } from '../themes.js?v=79';
 import { getWorkModeState, onWorkModeChange } from '../workmode.js?v=103';
 import {

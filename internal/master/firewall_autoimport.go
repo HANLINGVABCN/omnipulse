@@ -14,11 +14,12 @@ import (
 )
 
 type scannedListeningPort struct {
-	Proto   string `json:"proto"`
-	Port    int    `json:"port"`
-	Addr    string `json:"addr"`
-	Scope   string `json:"scope"`
-	Process string `json:"process"`
+	Proto    string `json:"proto"`
+	Port     int    `json:"port"`
+	Addr     string `json:"addr"`
+	Scope    string `json:"scope"`
+	IPFamily string `json:"ip_family,omitempty"` // ipv4 | ipv6 | both
+	Process  string `json:"process"`
 }
 
 var autoImportSkipPorts = map[int]bool{
@@ -29,6 +30,7 @@ var autoImportSkipPorts = map[int]bool{
 	546:   true, // DHCPv6 client
 	547:   true, // DHCPv6 server
 	5353:  true, // mDNS / Avahi
+	5355:  true, // LLMNR / systemd-resolved
 	11010: true, // EasyTier default
 	11110: true, // EasyTier alt
 }
@@ -38,19 +40,48 @@ var autoImportSkipProcs = map[string]bool{
 	"dhclient":         true,
 	"dhcpcd":           true,
 	"systemd-networkd": true,
+	"systemd-network":  true, // Linux /proc/<pid>/comm 15-char truncation of systemd-networkd
 	"systemd-resolved": true,
+	"systemd-resolve":  true, // Linux /proc/<pid>/comm 15-char truncation of systemd-resolved
 	"avahi-daemon":     true,
 	"ntpd":             true,
 	"chronyd":          true,
+	"easytier-core":    true, // Main mesh port is system-protected; extra sockets are ephemeral/internal
+	"omnipulse":        true,
+	"omnipulse-agent":  true,
+	"omnipulse-master": true,
+}
+
+func inferScannedIPFamily(lp scannedListeningPort) (hasV4, hasV6 bool) {
+	switch strings.ToLower(strings.TrimSpace(lp.IPFamily)) {
+	case "ipv4", "v4":
+		return true, false
+	case "ipv6", "v6":
+		return false, true
+	case "both", "dual":
+		return true, true
+	}
+	addr := strings.TrimSpace(lp.Addr)
+	if addr == "" || addr == "*" || addr == "::" {
+		// Legacy Agent without ip_family cannot distinguish dual-stack `::` from IPV6_V6ONLY;
+		// keep dual-stack to avoid accidentally breaking IPv4 traffic on Go/sing-box sockets.
+		return true, true
+	}
+	if strings.Contains(addr, ":") {
+		return false, true
+	}
+	return true, false
 }
 
 // filterAutoImportListeningPorts picks real public-facing service ports (e.g. sing-box, nginx, docker-proxy)
-// while skipping loopback/mesh bindings, noisy system daemons (rpcbind/DHCP/mDNS), SSH/EasyTier (already auto-managed),
+// while skipping loopback/mesh bindings, noisy system daemons (rpcbind/DHCP/mDNS/LLMNR), SSH/EasyTier (already auto-managed),
 // ephemeral nameless high UDP sockets, and ports already covered by existing rules.
 func filterAutoImportListeningPorts(ports []scannedListeningPort, sshPort, meshPort int, existing []protocol.FirewallPortRule) []protocol.FirewallPortRule {
 	type agg struct {
 		tcp   bool
 		udp   bool
+		hasV4 bool
+		hasV6 bool
 		procs map[string]bool
 	}
 	byPort := make(map[int]*agg)
@@ -90,6 +121,13 @@ func filterAutoImportListeningPorts(ports []scannedListeningPort, sshPort, meshP
 		} else {
 			entry.udp = true
 		}
+		v4, v6 := inferScannedIPFamily(lp)
+		if v4 {
+			entry.hasV4 = true
+		}
+		if v6 {
+			entry.hasV6 = true
+		}
 		if proc != "" {
 			entry.procs[proc] = true
 		}
@@ -110,6 +148,12 @@ func filterAutoImportListeningPorts(ports []scannedListeningPort, sshPort, meshP
 		} else if a.udp {
 			proto = "udp"
 		}
+		ipFamily := ""
+		if a.hasV4 && !a.hasV6 {
+			ipFamily = "ipv4"
+		} else if a.hasV6 && !a.hasV4 {
+			ipFamily = "ipv6"
+		}
 		pNames := make([]string, 0, len(a.procs))
 		for name := range a.procs {
 			pNames = append(pNames, name)
@@ -120,11 +164,12 @@ func filterAutoImportListeningPorts(ports []scannedListeningPort, sshPort, meshP
 			remark = "自动发现: " + strings.Join(pNames, "/")
 		}
 		out = append(out, protocol.FirewallPortRule{
-			Proto:  proto,
-			Port:   p,
-			Action: "accept",
-			Source: "manual",
-			Remark: remark,
+			Proto:    proto,
+			Port:     p,
+			IPFamily: ipFamily,
+			Action:   "accept",
+			Source:   "manual",
+			Remark:   remark,
 		})
 	}
 	return out

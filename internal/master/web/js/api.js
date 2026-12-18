@@ -355,16 +355,59 @@ export function renderListeningPortsPanel(listening, opts = {}) {
     else pub.push(lp);
   }
 
-  const findRule = (lp, arr) => arr.find(r => {
+  const listenFamily = (lp) => {
+    const f = String(lp.ip_family || '').toLowerCase();
+    if (f === 'ipv4' || f === 'ipv6' || f === 'both') return f;
+    const addr = String(lp.addr || '').trim();
+    if (!addr || addr === '*' || addr === '::') return 'both';
+    return addr.includes(':') ? 'ipv6' : 'ipv4';
+  };
+  const listenFamilyTag = (fam) => fam === 'ipv4' ? 'v4' : (fam === 'ipv6' ? 'v6' : 'v4+v6');
+
+  const matchRules = (lp, arr) => arr.filter(r => {
     const pMatch = r.proto === 'both' || r.proto === lp.proto;
     const end = r.port_end > r.port ? r.port_end : r.port;
     return pMatch && lp.port >= r.port && lp.port <= end;
   });
 
+  const analyzeRules = (lp, arr) => {
+    const matched = matchRules(lp, arr);
+    if (matched.length === 0) return null;
+    const fam = listenFamily(lp);
+    const ruleFam = (r) => {
+      const f = String(r.ip_family || '').toLowerCase();
+      return (f === 'ipv4' || f === 'ipv6') ? f : 'both';
+    };
+    const covers = (r, want) => {
+      const rf = ruleFam(r);
+      return rf === 'both' || rf === want;
+    };
+    const active = matched.filter(r => fam === 'both' || covers(r, fam));
+    if (active.length === 0) return null;
+    const dropAll = active.find(r => r.action === 'drop' && (fam !== 'both' || ruleFam(r) === 'both'));
+    if (dropAll) return { rule: dropAll, status: 'drop', partialStack: '' };
+    const accepts = active.filter(r => r.action !== 'drop');
+    if (accepts.length === 0) return { rule: active[0], status: 'drop', partialStack: '' };
+    const allowAllIPs = accepts.some(r => !r.allow_ips);
+    const hasV4 = accepts.some(r => covers(r, 'ipv4'));
+    const hasV6 = accepts.some(r => covers(r, 'ipv6'));
+    let partialStack = '';
+    if (fam === 'both' && !(hasV4 && hasV6)) {
+      partialStack = hasV4 ? 'v4' : (hasV6 ? 'v6' : '');
+    }
+    return {
+      rule: accepts[0],
+      status: allowAllIPs ? 'accept' : 'allow_ips',
+      partialStack,
+    };
+  };
+
   const badgeHtml = (lp, cls) => {
-    const rule = cls === 'pub' ? findRule(lp, rules) : null;
-    const strictRule = cls === 'pub' ? findRule(lp, strictExempt) : null;
-    const isSSH = sshPort > 0 && lp.proto === 'tcp' && lp.port === sshPort;
+    const fam = listenFamily(lp);
+    const famTag = listenFamilyTag(fam);
+    const ruleInfo = cls === 'pub' ? analyzeRules(lp, rules) : null;
+    const strictInfo = cls === 'pub' ? analyzeRules(lp, strictExempt) : null;
+    const isSSH = (sshPort > 0 && lp.proto === 'tcp' && lp.port === sshPort) || (lp.process === 'sshd');
     let tone = cls === 'mesh' ? 'ok' : '';
     let extra = cls === 'mesh' && lp.addr ? ` · ${esc(lp.addr)}` : '';
     let isAllowed = false;
@@ -373,14 +416,14 @@ export function renderListeningPortsPanel(listening, opts = {}) {
         tone = 'warn';
         extra = isSSH ? ' · SSH' : ' · 未接管';
       } else if (strictWL) {
-        if (strictRule) {
-          tone = 'ok';
-          extra = ' · ✓任意IP放行';
+        if (strictInfo && strictInfo.status !== 'drop') {
+          tone = strictInfo.partialStack ? 'accent' : 'ok';
+          extra = strictInfo.partialStack ? ` · ✓仅${strictInfo.partialStack}任意IP` : ' · ✓任意IP放行';
           isAllowed = true;
-        } else if (rule && rule.action === 'drop') {
+        } else if (ruleInfo && ruleInfo.status === 'drop') {
           tone = 'danger';
           extra = ' · ✕已拦截';
-        } else if (rule) {
+        } else if (ruleInfo) {
           tone = 'accent';
           extra = isSSH ? ' · 🛡️SSH仅白名单' : ' · 🛡️仅白名单IP';
           isAllowed = true;
@@ -389,16 +432,18 @@ export function renderListeningPortsPanel(listening, opts = {}) {
           extra = ' · 🔒未放行';
         }
       } else {
-        if (rule && rule.action === 'drop') {
+        if (ruleInfo && ruleInfo.status === 'drop') {
           tone = 'danger';
           extra = ' · ✕已拦截';
-        } else if (rule && rule.allow_ips) {
+        } else if (ruleInfo && ruleInfo.status === 'allow_ips') {
           tone = 'accent';
-          extra = ' · 🔒限IP';
+          extra = ruleInfo.partialStack ? ` · 🔒仅${ruleInfo.partialStack}限IP` : ' · 🔒限IP';
           isAllowed = true;
-        } else if (rule) {
-          tone = 'ok';
-          extra = isSSH ? ' · SSH 已放行' : ' · ✓已放行';
+        } else if (ruleInfo) {
+          tone = ruleInfo.partialStack ? 'accent' : 'ok';
+          extra = ruleInfo.partialStack
+            ? ` · ✓仅${ruleInfo.partialStack}放行`
+            : (isSSH ? ' · SSH 已放行' : ' · ✓已放行');
           isAllowed = true;
         } else {
           tone = '';
@@ -406,16 +451,18 @@ export function renderListeningPortsPanel(listening, opts = {}) {
         }
       }
     }
+    const stackSpan = cls === 'pub' ? ` <span style="opacity:.78">[${famTag}]</span>` : '';
     const proc = lp.process ? ` <span style="opacity:.82">${esc(lp.process)}</span>` : '';
     const actionTip = interactive && cls === 'pub'
       ? (isAllowed ? '（点击编辑或限制来源 IP）' : '（当前未放行，点击可快速放行）')
       : '';
-    const tip = `${lp.proto}://${lp.addr || '*'}:${lp.port}${lp.process ? ' · ' + lp.process : ''}${actionTip}`;
+    const tip = `${lp.proto}://${lp.addr || '*'}:${lp.port} [${famTag}]${lp.process ? ' · ' + lp.process : ''}${actionTip}`;
+    const clickFam = (fam === 'ipv4' || fam === 'ipv6') ? fam : '';
     const clickAttrs = interactive && cls === 'pub'
-      ? ` data-lp-proto="${esc(lp.proto)}" data-lp-port="${lp.port}" data-lp-proc="${esc(lp.process || '')}" data-lp-open="${isAllowed ? '1' : '0'}"`
+      ? ` data-lp-proto="${esc(lp.proto)}" data-lp-port="${lp.port}" data-lp-proc="${esc(lp.process || '')}" data-lp-family="${esc(clickFam)}" data-lp-open="${isAllowed ? '1' : '0'}"`
       : '';
     const extraCls = interactive && cls === 'pub' ? ' port-badge-btn' : '';
-    return `<span class="badge ${tone} mono${extraCls}"${clickAttrs} title="${esc(tip)}">${esc(lp.proto)}/${lp.port}${proc}${extra}</span>`;
+    return `<span class="badge ${tone} mono${extraCls}"${clickAttrs} title="${esc(tip)}">${esc(lp.proto)}/${lp.port}${stackSpan}${proc}${extra}</span>`;
   };
 
   const row = (label, desc, items, cls) => `

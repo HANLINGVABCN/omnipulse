@@ -1,4 +1,4 @@
-import { api, copyText, esc, syncRoutePath, toast } from '../api.js?v=79';
+import { api, copyText, esc, syncRoutePath, toast } from '../api.js?v=80';
 import { broadcastThemeToEmbeds } from '../themes.js?v=79';
 
 let termPane = null;

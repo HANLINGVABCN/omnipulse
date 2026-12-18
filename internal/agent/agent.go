@@ -111,6 +111,7 @@ type Agent struct {
 	cachedDocker       *protocol.DockerRuntimeStatus
 	cachedSSHPort      int
 	cachedSSHUser      string
+	cachedSSHListeners []protocol.SSHListener
 	profiles           map[string]*profileRuntime
 	configRevision     int64
 	syncedProfilesJSON string
@@ -495,6 +496,7 @@ func (a *Agent) sendHeartbeat() error {
 	}
 	dockerSt := a.cachedDocker
 	sshPort, sshUser := a.cachedSSHPort, a.cachedSSHUser
+	sshListeners := append([]protocol.SSHListener(nil), a.cachedSSHListeners...)
 	a.hbSlowMu.Unlock()
 
 	var meshSt *protocol.MeshRuntimeStatus
@@ -531,29 +533,31 @@ func (a *Agent) sendHeartbeat() error {
 		if a.dockerMgr != nil {
 			dockerSt = a.dockerMgr.Status(context.Background())
 		}
-		sshPort, sshUser = sshmgmt.DetectLocalSSH()
+		sshPort, sshUser, sshListeners = sshmgmt.DetectLocalSSHFull()
 		a.hbSlowMu.Lock()
 		a.cachedDocker = dockerSt
 		a.cachedSSHPort = sshPort
 		a.cachedSSHUser = sshUser
+		a.cachedSSHListeners = append([]protocol.SSHListener(nil), sshListeners...)
 		a.hbSlowMu.Unlock()
 	}
 
 	hb := protocol.HeartbeatPayload{
-		NodeID:          a.cfg.NodeID,
-		NodeAlias:       alias,
-		Tags:            tags,
-		AgentVersion:    a.version,
-		BinarySHA256:    a.selfBinarySHA256(),
-		Arch:            runtime.GOARCH,
-		UptimeSec:       int64(time.Since(a.startedAt).Seconds()),
-		ConfigRevision:  rev,
-		PublicIPv4:      pubV4,
-		PublicIPv6:      pubV6,
-		DetectedIPs:     detectedIPs,
-		DetectedSSHPort: sshPort,
-		DetectedSSHUser: sshUser,
-		ActiveTasks:     nodeTasks,
+		NodeID:               a.cfg.NodeID,
+		NodeAlias:            alias,
+		Tags:                 tags,
+		AgentVersion:         a.version,
+		BinarySHA256:         a.selfBinarySHA256(),
+		Arch:                 runtime.GOARCH,
+		UptimeSec:            int64(time.Since(a.startedAt).Seconds()),
+		ConfigRevision:       rev,
+		PublicIPv4:           pubV4,
+		PublicIPv6:           pubV6,
+		DetectedIPs:          detectedIPs,
+		DetectedSSHPort:      sshPort,
+		DetectedSSHUser:      sshUser,
+		DetectedSSHListeners: sshListeners,
+		ActiveTasks:          nodeTasks,
 		SysMetrics:     sysM,
 		Mesh:           meshSt,
 		Firewall:       fwSt,

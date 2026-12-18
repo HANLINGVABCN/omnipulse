@@ -634,6 +634,7 @@ func compilePortRules(ports []protocol.FirewallPortRule) (tcp []string, udp []st
 			continue
 		}
 		expr := portExpr(pr.Port, pr.PortEnd)
+		fam := protocol.NormalizeIPFamily(pr.IPFamily)
 		act := strings.ToLower(strings.TrimSpace(pr.Action))
 		if act != "drop" {
 			act = "accept"
@@ -645,14 +646,23 @@ func compilePortRules(ports []protocol.FirewallPortRule) (tcp []string, udp []st
 				return r == ',' || r == ' ' || r == ';' || r == '\n' || r == '\r' || r == '\t'
 			})
 			v4s, v6s = splitV4V6(toks)
+			if fam == "ipv4" {
+				v6s = nil
+			} else if fam == "ipv6" {
+				v4s = nil
+			}
 		}
 		protos := protosForRule(pr.Proto)
+		nfPrefix := ""
+		if fam != "" {
+			nfPrefix = "meta nfproto " + fam + " "
+		}
 
 		if act == "drop" {
 			for _, proto := range protos {
 				if len(v4s) == 0 && len(v6s) == 0 {
-					customLines = append(customLines, fmt.Sprintf("%s dport %s counter drop", proto, expr))
-					customFwdLines = append(customFwdLines, fmt.Sprintf("ct status dnat meta l4proto %s ct original proto-dst %s counter drop", proto, expr))
+					customLines = append(customLines, fmt.Sprintf("%s%s dport %s counter drop", nfPrefix, proto, expr))
+					customFwdLines = append(customFwdLines, fmt.Sprintf("ct status dnat %smeta l4proto %s ct original proto-dst %s counter drop", nfPrefix, proto, expr))
 				} else {
 					if len(v4s) > 0 {
 						customLines = append(customLines, fmt.Sprintf("ip saddr %s %s dport %s counter drop", addrMatchExpr(v4s), proto, expr))
@@ -678,8 +688,16 @@ func compilePortRules(ports []protocol.FirewallPortRule) (tcp []string, udp []st
 					customLines = append(customLines, fmt.Sprintf("ip6 saddr %s %s dport %s accept", addrMatchExpr(v6s), proto, expr))
 					customFwdLines = append(customFwdLines, fmt.Sprintf("ct status dnat ip6 saddr %s meta l4proto %s ct original proto-dst %s accept", addrMatchExpr(v6s), proto, expr))
 				}
-				customLines = append(customLines, fmt.Sprintf("%s dport %s counter drop", proto, expr))
-				customFwdLines = append(customFwdLines, fmt.Sprintf("ct status dnat meta l4proto %s ct original proto-dst %s counter drop", proto, expr))
+				customLines = append(customLines, fmt.Sprintf("%s%s dport %s counter drop", nfPrefix, proto, expr))
+				customFwdLines = append(customFwdLines, fmt.Sprintf("ct status dnat %smeta l4proto %s ct original proto-dst %s counter drop", nfPrefix, proto, expr))
+			}
+			continue
+		}
+
+		if fam != "" {
+			for _, proto := range protos {
+				customLines = append(customLines, fmt.Sprintf("%s%s dport %s accept", nfPrefix, proto, expr))
+				customFwdLines = append(customFwdLines, fmt.Sprintf("ct status dnat %smeta l4proto %s ct original proto-dst %s accept", nfPrefix, proto, expr))
 			}
 			continue
 		}

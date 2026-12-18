@@ -1,4 +1,4 @@
-import { api, closeModal, esc, navigateTo, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=79';
+import { api, closeModal, esc, navigateTo, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=80';
 import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from './firewall_policy.js?v=105';
 
 let fwViewMode = 'overview'; // 'overview' | 'whitelist' | 'blacklist' | 'node'
@@ -2577,6 +2577,13 @@ function fmtPortLabel(p) {
   return { proto, portTxt };
 }
 
+function fmtIPFamilyBadge(ipFamily) {
+  const f = String(ipFamily || '').toLowerCase();
+  if (f === 'ipv4') return `<span class="badge mono" style="font-size:10.5px;margin-left:5px" title="仅对 IPv4 生效">仅 IPv4</span>`;
+  if (f === 'ipv6') return `<span class="badge accent mono" style="font-size:10.5px;margin-left:5px" title="仅对 IPv6 生效">仅 IPv6</span>`;
+  return `<span class="badge mono" style="font-size:10.5px;margin-left:5px;opacity:.78" title="IPv4 与 IPv6 双栈同时生效">v4+v6</span>`;
+}
+
 function fmtPortPolicyBadge(p) {
   if (p.action === 'drop') {
     return p.allow_ips
@@ -2605,6 +2612,7 @@ function openPortRuleModal(nodeAlias, nodeID, allPorts, editIdx, prefill, onSave
   const cur = rawTarget || (prefill || {});
   const initPort = cur.port ? (cur.port_end > cur.port ? `${cur.port}-${cur.port_end}` : String(cur.port)) : '';
   const initProto = cur.proto || 'tcp';
+  const initIPFamily = (cur.ip_family === 'ipv4' || cur.ip_family === 'ipv6') ? cur.ip_family : '';
   const initMode = cur.action === 'drop' ? 'drop' : (cur.allow_ips ? 'allow_ips' : 'allow_all');
   const initIPs = (cur.allow_ips || '').trim();
   const initRemark = cur.remark || '';
@@ -2625,6 +2633,14 @@ function openPortRuleModal(nodeAlias, nodeID, allPorts, editIdx, prefill, onSave
         <label>端口或端口段</label>
         <input id="prPort" class="input mono" value="${esc(initPort)}" placeholder="如 443 或 8000-8010">
       </div>
+    </div>
+    <div class="form-row">
+      <label>IP 协议栈</label>
+      <select id="prIPFamily" class="input">
+        <option value="" ${initIPFamily === '' ? 'selected' : ''}>IPv4 + IPv6 双栈（默认）</option>
+        <option value="ipv4" ${initIPFamily === 'ipv4' ? 'selected' : ''}>仅 IPv4</option>
+        <option value="ipv6" ${initIPFamily === 'ipv6' ? 'selected' : ''}>仅 IPv6</option>
+      </select>
     </div>
     <div class="form-row">
       <label>访问策略</label>
@@ -2669,6 +2685,7 @@ function openPortRuleModal(nodeAlias, nodeID, allPorts, editIdx, prefill, onSave
       proto: card.querySelector('#prProto').value,
       port: parsed.port,
       port_end: parsed.port_end,
+      ip_family: card.querySelector('#prIPFamily').value,
       action: mode === 'drop' ? 'drop' : 'accept',
       allow_ips: mode === 'allow_all' ? '' : ips,
       source: 'manual',
@@ -2738,6 +2755,7 @@ function openStrictPortModal(nodeAlias, nodeID, allStrictPorts, editIdx, onSaved
   const cur = isEdit ? allStrictPorts[editIdx] : {};
   const initPort = cur.port ? (cur.port_end > cur.port ? `${cur.port}-${cur.port_end}` : String(cur.port)) : '';
   const initProto = cur.proto || 'tcp';
+  const initIPFamily = (cur.ip_family === 'ipv4' || cur.ip_family === 'ipv6') ? cur.ip_family : '';
   const initRemark = cur.remark || '';
 
   const card = showModal(`
@@ -2758,6 +2776,14 @@ function openStrictPortModal(nodeAlias, nodeID, allStrictPorts, editIdx, onSaved
       </div>
     </div>
     <div class="form-row">
+      <label>IP 协议栈</label>
+      <select id="spIPFamily" class="input">
+        <option value="" ${initIPFamily === '' ? 'selected' : ''}>IPv4 + IPv6 双栈（默认）</option>
+        <option value="ipv4" ${initIPFamily === 'ipv4' ? 'selected' : ''}>仅 IPv4</option>
+        <option value="ipv6" ${initIPFamily === 'ipv6' ? 'selected' : ''}>仅 IPv6</option>
+      </select>
+    </div>
+    <div class="form-row">
       <label>备注说明（可选）</label>
       <input id="spRemark" class="input" value="${esc(initRemark)}" placeholder="如 自建代理 / 对外网站">
     </div>
@@ -2775,6 +2801,7 @@ function openStrictPortModal(nodeAlias, nodeID, allStrictPorts, editIdx, onSaved
       proto: card.querySelector('#spProto').value,
       port: parsed.port,
       port_end: parsed.port_end,
+      ip_family: card.querySelector('#spIPFamily').value,
       action: 'accept',
       source: 'manual',
       remark: card.querySelector('#spRemark').value.trim(),
@@ -2877,11 +2904,11 @@ async function renderFirewallNodePage(container, nodeID) {
         </div>
         ${ports.length === 0 ? `<div class="muted" style="padding:14px;font-size:12px;text-align:center">暂无自定义端口规则（点击「＋ 添加端口规则」或直接点击下方任意公网监听端口即可快速配置）</div>` : `
         <div class="table-wrap"><table class="table">
-          <thead><tr><th>协议</th><th>端口</th><th>策略</th><th>限定来源 IP</th><th>管理方式</th><th>备注</th><th>操作</th></tr></thead>
+          <thead><tr><th>协议 / IP 栈</th><th>端口</th><th>策略</th><th>限定来源 IP</th><th>管理方式</th><th>备注</th><th>操作</th></tr></thead>
           <tbody>${ports.map((p, idx) => {
             const { proto, portTxt } = fmtPortLabel(p);
             return `<tr>
-              <td class="mono">${esc(proto)}</td>
+              <td class="mono">${esc(proto)}${fmtIPFamilyBadge(p.ip_family)}</td>
               <td class="mono"><strong>${esc(portTxt)}</strong></td>
               <td>${fmtPortPolicyBadge(p)}</td>
               <td class="mono muted" style="font-size:11.5px">${p.allow_ips ? esc(p.allow_ips) : '全部来源'}</td>
@@ -2947,11 +2974,11 @@ async function renderFirewallNodePage(container, nodeID) {
             </div>
             ${strictPorts.length === 0 ? `<div class="muted" style="padding:12px 14px;font-size:12px;text-align:center">暂无任意 IP 例外端口（严格白名单模式下，网站与梯子均不会自动放行，全部由你在此亲手添加和管理）</div>` : `
             <div class="table-wrap"><table class="table">
-              <thead><tr><th>协议</th><th>端口</th><th>放行范围</th><th>来源</th><th>备注</th><th>操作</th></tr></thead>
+              <thead><tr><th>协议 / IP 栈</th><th>端口</th><th>放行范围</th><th>来源</th><th>备注</th><th>操作</th></tr></thead>
               <tbody>${strictPorts.map((p, idx) => {
                 const { proto, portTxt } = fmtPortLabel(p);
                 return `<tr>
-                  <td class="mono">${esc(proto)}</td>
+                  <td class="mono">${esc(proto)}${fmtIPFamilyBadge(p.ip_family)}</td>
                   <td class="mono"><strong>${esc(portTxt)}</strong></td>
                   <td><span class="badge ok">任意 IP（黑名单除外）</span></td>
                   <td><span class="badge ${(p.source === 'proxy' || p.source === 'site') ? 'accent' : ''}">${p.source === 'proxy' ? '代理自动（梯子）' : (p.source === 'site' ? '🌐 网站自动（Caddy）' : '手动添加')}</span></td>
@@ -3157,7 +3184,7 @@ async function renderFirewallNodePage(container, nodeID) {
   container.querySelectorAll('.nd-port-del').forEach(btn => {
     btn.onclick = async () => {
       const idx = Number(btn.dataset.pidx);
-      const nextManual = ports.filter((p, i) => p.source !== 'proxy' && p.source !== 'system' && i !== idx);
+      const nextManual = ports.filter((p, i) => p.source !== 'proxy' && p.source !== 'system' && p.source !== 'site' && i !== idx);
       try {
         await api(`/api/firewall/nodes/${encodeURIComponent(nodeID)}/ports`, { method: 'POST', json: { ports: nextManual } });
         toast('已删除端口规则并同步生效', 'ok');
@@ -3170,9 +3197,10 @@ async function renderFirewallNodePage(container, nodeID) {
       const proto = badge.dataset.lpProto || 'tcp';
       const port = Number(badge.dataset.lpPort);
       const proc = badge.dataset.lpProc || '';
-      const existingIdx = ports.findIndex(p => p.source !== 'proxy' && (p.proto === proto || p.proto === 'both') && p.port === port && !p.port_end);
+      const ip_family = badge.dataset.lpFamily || '';
+      const existingIdx = ports.findIndex(p => p.source !== 'proxy' && p.source !== 'site' && (p.proto === proto || p.proto === 'both') && p.port === port && !p.port_end && (!ip_family || !p.ip_family || p.ip_family === ip_family));
       const isOpen = badge.dataset.lpOpen === '1';
-      openPortRuleModal(node.alias, nodeID, ports, existingIdx, { proto, port, action: isOpen ? 'drop' : 'accept', remark: proc ? `${proc}` : '' }, () => renderFirewallView(container));
+      openPortRuleModal(node.alias, nodeID, ports, existingIdx, { proto, port, ip_family, action: isOpen ? 'drop' : 'accept', remark: proc ? `${proc}` : '' }, () => renderFirewallView(container));
     };
   });
 
