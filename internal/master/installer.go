@@ -147,6 +147,28 @@ YAML
   else
     echo "🛡️ [2/3] 已勾选 SSH 免密/网络/防火墙/网盘/代理托管能力，正在配置受控系统服务..."
     chown -R root:root "$CONF_DIR" "$DATA_DIR"
+    if ! command -v nft >/dev/null 2>&1 && [ ! -x /usr/sbin/nft ] && [ ! -x /sbin/nft ] && [ ! -x /usr/bin/nft ]; then
+      echo "🔧 检测到系统缺少 nftables（防火墙联防依赖），正在自动静默安装..."
+      if command -v apt-get >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none apt-get update -qq >/dev/null 2>&1 || true
+        DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none apt-get -o DPkg::Lock::Timeout=30 install -y -qq --no-install-recommends nftables >/dev/null 2>&1 || true
+      elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y -q nftables >/dev/null 2>&1 || true
+      elif command -v yum >/dev/null 2>&1; then
+        yum install -y -q nftables >/dev/null 2>&1 || true
+      elif command -v apk >/dev/null 2>&1; then
+        apk add --no-cache nftables >/dev/null 2>&1 || true
+      elif command -v pacman >/dev/null 2>&1; then
+        pacman -Sy --noconfirm --needed nftables >/dev/null 2>&1 || true
+      elif command -v zypper >/dev/null 2>&1; then
+        zypper --non-interactive install nftables >/dev/null 2>&1 || true
+      fi
+      if command -v nft >/dev/null 2>&1 || [ -x /usr/sbin/nft ] || [ -x /sbin/nft ] || [ -x /usr/bin/nft ]; then
+        echo "✅ nftables 自动安装完成"
+      else
+        echo "⚠️  nftables 自动安装未完成（不影响 Agent 启动；防火墙接管时将再次尝试自动安装）" >&2
+      fi
+    fi
   fi
 
   cat > /usr/local/lib/omnipulse-uninstall.sh <<'UNINST'

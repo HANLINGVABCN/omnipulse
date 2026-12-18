@@ -76,7 +76,7 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 		c.cachedStatic = true
 	}
 	if !c.cachedNft {
-		c.cachedNft = hasAnyBin("nft", "/usr/sbin/nft", "/sbin/nft")
+		c.cachedNft = hasAnyBin("nft", "/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft")
 	}
 	if !c.cachedPy3 {
 		c.cachedPy3 = hasAnyBin("python3")

@@ -3,12 +3,12 @@ package firewall
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
-	"runtime"
-	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -359,26 +359,27 @@ func (d *NftCLIDriver) UpdateBlacklistDiff(ctx context.Context, diff protocol.Bl
 }
 
 func resolveNftBin(configured string) string {
-	bin := strings.TrimSpace(configured)
-	if bin == "" {
-		bin = "nft"
-	}
-	if p, err := exec.LookPath(bin); err == nil {
+	if p, ok := findNftBin(configured); ok {
 		return p
 	}
-	for _, cand := range []string{"/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"} {
-		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-			return cand
-		}
+	bin := strings.TrimSpace(configured)
+	if bin == "" {
+		return "nft"
 	}
 	return bin
 }
 
 func (d *NftCLIDriver) Destroy(ctx context.Context) error {
-	bin := resolveNftBin(d.NftBin)
+	bin, ok := findNftBin(d.NftBin)
+	if !ok {
+		return nil
+	}
 	cmd := exec.CommandContext(ctx, bin, "delete", "table", "inet", TableName)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil
+		}
 		msg := strings.ToLower(string(out))
 		if strings.Contains(msg, "no such file") || strings.Contains(msg, "does not exist") {
 			return nil
@@ -392,7 +393,10 @@ var counterPacketsRegex = regexp.MustCompile(`counter packets (\d+)`)
 
 // HasMeshGuardTable quickly checks via `nft list tables` (~1ms) whether inet meshguard is already loaded in kernel.
 func (d *NftCLIDriver) HasMeshGuardTable(ctx context.Context) bool {
-	bin := resolveNftBin(d.NftBin)
+	bin, ok := findNftBin(d.NftBin)
+	if !ok {
+		return false
+	}
 	out, err := exec.CommandContext(ctx, bin, "list", "tables").Output()
 	if err != nil {
 		return false
@@ -407,7 +411,10 @@ func (d *NftCLIDriver) HasMeshGuardTable(ctx context.Context) bool {
 
 // ReadBlockedPackets reads ONLY the small input/forward_guard chains (never dumping the 100k-entry blacklist sets!).
 func (d *NftCLIDriver) ReadBlockedPackets(ctx context.Context) (uint64, error) {
-	bin := resolveNftBin(d.NftBin)
+	bin, ok := findNftBin(d.NftBin)
+	if !ok {
+		return 0, nil
+	}
 	var total uint64
 	for _, chain := range []string{"input", "forward_guard"} {
 		out, err := exec.CommandContext(ctx, bin, "list", "chain", "inet", TableName, chain).Output()
@@ -433,7 +440,10 @@ func (d *NftCLIDriver) execNft(ctx context.Context, script string) error {
 }
 
 func (d *NftCLIDriver) execNftArgs(ctx context.Context, script string, args ...string) error {
-	bin := resolveNftBin(d.NftBin)
+	bin, err := ensureNftAvailable(ctx, d.NftBin)
+	if err != nil {
+		return err
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "linux" {
 		if niceBin, err := exec.LookPath("nice"); err == nil {

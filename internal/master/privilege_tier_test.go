@@ -49,6 +49,9 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 	if !strings.Contains(string(scriptBytes), `PRIV_TIER="managed"`) {
 		t.Fatalf("expected PRIV_TIER=\"managed\" in install script")
 	}
+	if !strings.Contains(string(scriptBytes), "nftables") || !strings.Contains(string(scriptBytes), "command -v nft") {
+		t.Fatalf("expected managed install script to include automatic nftables dependency check/install")
+	}
 
 	// 2. Pure IPCare/probe node without ShellPilot or other managed caps stays "nonroot".
 	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/nodes/provision", map[string]any{
