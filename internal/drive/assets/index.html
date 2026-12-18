@@ -3286,7 +3286,7 @@ body {
 /* ============================================================
    State
    ============================================================ */
-let curPath = '/';
+let curPath = (typeof window.__OP_INIT_PATH === 'string' && window.__OP_INIT_PATH.startsWith('/')) ? window.__OP_INIT_PATH : '/';
 let files = [];
 let selected = new Set();       // Set of file.path
 let clipboard = null;           // { action: 'copy'|'cut', paths: [] }
@@ -3521,7 +3521,10 @@ function startApp() {
     if (appStarted) return;
     appStarted = true;
     loadDiskInfo();
-    loadFiles('/');
+    const initPath = (typeof window.__OP_INIT_PATH === 'string' && window.__OP_INIT_PATH.startsWith('/'))
+        ? window.__OP_INIT_PATH
+        : '/';
+    loadFiles(initPath, initPath !== '/');
 }
 
 function showLogin() {
@@ -3582,7 +3585,7 @@ async function apiFetch(url, opts = {}) {
 /* ============================================================
    Load Data
    ============================================================ */
-async function loadFiles(path) {
+async function loadFiles(path, fallbackToRoot = false) {
     showLoading(true);
     try {
         const data = await apiFetch('/api/list?path=' + encodeURIComponent(path));
@@ -3592,6 +3595,9 @@ async function loadFiles(path) {
         renderBreadcrumb();
         renderFiles();
     } catch (e) {
+        if (fallbackToRoot && path && path !== '/') {
+            return loadFiles('/', false);
+        }
         toast(e.message, 'error');
     } finally {
         showLoading(false);
@@ -9618,6 +9624,7 @@ function renderFiles() {
             ${!searchQ && currentCategory === 'all' ? `<button class="btn btn-primary" style="margin-top:6px;" onclick="openUploadModal('files')">📤 上传文件 / 文件夹 / 链接</button>` : ''}
         </div>`;
         updateSelectionUI();
+        notifyParentDriveState();
         return;
     }
 

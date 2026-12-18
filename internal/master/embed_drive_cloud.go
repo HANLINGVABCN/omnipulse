@@ -249,6 +249,18 @@ func (s *Server) serveEmbeddedCloudDriveFastShell(w http.ResponseWriter, r *http
 		Body:   string(pinnedBytes),
 	}
 
+	rawInit := strings.TrimSpace(r.URL.Query().Get("initPath"))
+	if rawInit == "" {
+		rawInit = strings.TrimSpace(r.URL.Query().Get("path"))
+	}
+	initRel, initOK := cleanCloudFMPath(rawInit)
+	initNorm := "/"
+	if initOK && initRel != "" {
+		initNorm = "/" + initRel
+	} else {
+		initRel = ""
+	}
+
 	var pmu sync.Mutex
 	var wg sync.WaitGroup
 	pctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -265,14 +277,14 @@ func (s *Server) serveEmbeddedCloudDriveFastShell(w http.ResponseWriter, r *http
 	}()
 	go func() {
 		defer wg.Done()
-		if entries, err := prov.List(pctx, ""); err == nil {
+		if entries, err := prov.List(pctx, initRel); err == nil {
 			items := make([]map[string]any, 0, len(entries))
 			for _, e := range entries {
 				items = append(items, cloudEntryToFMItem(e))
 			}
-			b, _ := json.Marshal(map[string]any{"path": "/", "items": items})
+			b, _ := json.Marshal(map[string]any{"path": initNorm, "items": items})
 			pmu.Lock()
-			preload["/api/list?path=/"] = drivePreloadItem{Status: http.StatusOK, Body: string(b)}
+			preload["/api/list?path="+initNorm] = drivePreloadItem{Status: http.StatusOK, Body: string(b)}
 			pmu.Unlock()
 		}
 	}()
@@ -288,8 +300,8 @@ func (s *Server) serveEmbeddedCloudDriveFastShell(w http.ResponseWriter, r *http
 
 	basePrefix := "/embed/drive/mount/" + url.PathEscape(mount.ID)
 	inject := fmt.Sprintf(
-		`<script>window.__OP_DRIVE_BASE=%q;window.__OP_DRIVE_MOUNT_NAME=%q;window.__OP_DRIVE_MOUNT_ID=%q;window.__OP_DRIVE_KIND=%q;window.__OP_PRELOAD=%s;</script><script>%s</script><style>%s</style>`,
-		basePrefix, mount.MountName, mount.ID, mount.Kind, safePreload, safeJS, safeCSS,
+		`<script>window.__OP_DRIVE_BASE=%q;window.__OP_DRIVE_MOUNT_NAME=%q;window.__OP_DRIVE_MOUNT_ID=%q;window.__OP_DRIVE_KIND=%q;window.__OP_INIT_PATH=%q;window.__OP_PRELOAD=%s;</script><script>%s</script><style>%s</style>`,
+		basePrefix, mount.MountName, mount.ID, mount.Kind, initNorm, safePreload, safeJS, safeCSS,
 	)
 
 	htmlStr := string(htmlBytes)
@@ -760,6 +772,13 @@ func (s *Server) handleCloudFMMkdir(w http.ResponseWriter, r *http.Request, prov
 	if parentRel != "" {
 		fullRel = parentRel + "/" + name
 	}
+	if _, found, err := lookupCloudEntry(r.Context(), prov, fullRel); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "检查目录失败: " + err.Error()})
+		return
+	} else if found {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "已存在同名文件或文件夹"})
+		return
+	}
 	if err := prov.Mkdir(r.Context(), fullRel); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建失败: " + err.Error()})
 		return
@@ -791,6 +810,17 @@ func (s *Server) handleCloudFMRename(w http.ResponseWriter, r *http.Request, pro
 	if parent != "." && parent != "/" && parent != "" {
 		newRel = parent + "/" + newName
 	}
+	if oldRel == newRel {
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "message": "重命名成功"})
+		return
+	}
+	if _, found, err := lookupCloudEntry(r.Context(), prov, newRel); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "检查目标名称失败: " + err.Error()})
+		return
+	} else if found {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "已存在同名文件或文件夹"})
+		return
+	}
 	if err := prov.Rename(r.Context(), oldRel, newRel); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "重命名失败: " + err.Error()})
 		return
@@ -817,6 +847,12 @@ func (s *Server) handleCloudFMMove(w http.ResponseWriter, r *http.Request, prov 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "目标目录非法"})
 		return
 	}
+	existingDest := make(map[string]bool)
+	if entries, lErr := prov.List(r.Context(), destRel); lErr == nil {
+		for _, e := range entries {
+			existingDest[e.Name] = true
+		}
+	}
 	var errs []string
 	for _, src := range req.Sources {
 		srcRel, srcOK := cleanCloudFMPath(src)
@@ -836,9 +872,15 @@ func (s *Server) handleCloudFMMove(w http.ResponseWriter, r *http.Request, prov 
 			errs = append(errs, fmt.Sprintf("%s: 不能移动到自身或子目录中", src))
 			continue
 		}
+		if existingDest[targetName] {
+			errs = append(errs, fmt.Sprintf("%s: 目标目录已存在同名文件或文件夹", src))
+			continue
+		}
 		if err := prov.Rename(r.Context(), srcRel, dstRel); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %s", src, err.Error()))
+			continue
 		}
+		existingDest[targetName] = true
 	}
 	if len(errs) > 0 {
 		writeJSON(w, http.StatusMultiStatus, map[string]any{"success": false, "errors": errs})
@@ -862,6 +904,13 @@ func copyCloudItemRecursive(ctx context.Context, prov drive.CloudProvider, srcRe
 		return fmt.Errorf("文件不存在")
 	}
 	if !entry.IsDir {
+		if cp, ok := prov.(drive.NativeCopyCloudProvider); ok {
+			if err := cp.CopyFile(ctx, srcRel, dstRel); err != nil {
+				return err
+			}
+			*copied++
+			return nil
+		}
 		rc, _, sz, err := prov.Download(ctx, srcRel)
 		if err != nil {
 			return err
@@ -910,6 +959,12 @@ func (s *Server) handleCloudFMCopy(w http.ResponseWriter, r *http.Request, mount
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "目标目录非法"})
 		return
 	}
+	existingDest := make(map[string]bool)
+	if entries, lErr := prov.List(r.Context(), destRel); lErr == nil {
+		for _, e := range entries {
+			existingDest[e.Name] = true
+		}
+	}
 	var errs []string
 	copied := 0
 	for _, src := range req.Sources {
@@ -930,9 +985,15 @@ func (s *Server) handleCloudFMCopy(w http.ResponseWriter, r *http.Request, mount
 			errs = append(errs, fmt.Sprintf("%s: 不能复制到自身或子目录中", src))
 			continue
 		}
+		if existingDest[targetName] {
+			errs = append(errs, fmt.Sprintf("%s: 目标目录已存在同名文件或文件夹", src))
+			continue
+		}
 		if err := copyCloudItemRecursive(r.Context(), prov, srcRel, dstRel, 0, &copied); err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %s", src, err.Error()))
+			continue
 		}
+		existingDest[targetName] = true
 	}
 	if len(errs) > 0 {
 		writeJSON(w, http.StatusMultiStatus, map[string]any{"success": false, "errors": errs})
@@ -1011,10 +1072,13 @@ func (s *Server) handleCloudFMPinnedPost(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "pinned": next})
 }
 
-func ensureCloudParentDirs(ctx context.Context, prov drive.CloudProvider, fullRel string) {
-	dir := path.Dir(fullRel)
-	if dir == "." || dir == "/" || dir == "" {
-		return
+func ensureCloudDirPath(ctx context.Context, prov drive.CloudProvider, dirRel string, ensured map[string]bool) error {
+	dir, ok := cleanCloudFMPath(dirRel)
+	if !ok || dir == "" {
+		return nil
+	}
+	if ensured != nil && ensured[dir] {
+		return nil
 	}
 	parts := strings.Split(dir, "/")
 	acc := ""
@@ -1027,8 +1091,25 @@ func ensureCloudParentDirs(ctx context.Context, prov drive.CloudProvider, fullRe
 		} else {
 			acc += "/" + part
 		}
-		_ = prov.Mkdir(ctx, acc)
+		if ensured != nil && ensured[acc] {
+			continue
+		}
+		if err := prov.Mkdir(ctx, acc); err != nil {
+			return err
+		}
+		if ensured != nil {
+			ensured[acc] = true
+		}
 	}
+	return nil
+}
+
+func ensureCloudParentDirs(ctx context.Context, prov drive.CloudProvider, fullRel string) error {
+	dir := path.Dir(fullRel)
+	if dir == "." || dir == "/" || dir == "" {
+		return nil
+	}
+	return ensureCloudDirPath(ctx, prov, dir, nil)
 }
 
 func resolveCloudUploadTarget(targetDir, rawName, rawRelPath string) (string, bool) {
@@ -1063,7 +1144,10 @@ func (s *Server) handleCloudFMUploadDirect(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "文件名或路径无效"})
 		return
 	}
-	ensureCloudParentDirs(r.Context(), prov, fullRel)
+	if err := ensureCloudParentDirs(r.Context(), prov, fullRel); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建目标目录失败: " + err.Error()})
+		return
+	}
 	if err := prov.Upload(r.Context(), fullRel, r.Body, r.ContentLength); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "上传失败: " + err.Error()})
 		return
@@ -1205,7 +1289,11 @@ func (s *Server) handleCloudFMUploadComplete(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "读取上传临时文件失败: " + err.Error()})
 		return
 	}
-	ensureCloudParentDirs(r.Context(), prov, sess.relPath)
+	if err := ensureCloudParentDirs(r.Context(), prov, sess.relPath); err != nil {
+		_ = f.Close()
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "创建目标目录失败: " + err.Error()})
+		return
+	}
 	upErr := prov.Upload(r.Context(), sess.relPath, f, sess.size)
 	_ = f.Close()
 	if upErr != nil {

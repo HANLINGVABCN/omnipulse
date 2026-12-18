@@ -126,6 +126,11 @@ type RangeCloudProvider interface {
 	DownloadRange(ctx context.Context, relPath string, rangeHeader string) (*CloudDownloadResult, error)
 }
 
+// NativeCopyCloudProvider is optionally implemented by CloudProviders supporting server-side file copy.
+type NativeCopyCloudProvider interface {
+	CopyFile(ctx context.Context, srcRel, dstRel string) error
+}
+
 // DownloadCloud downloads a file from a CloudProvider, transparently forwarding HTTP Range headers when supported.
 func DownloadCloud(ctx context.Context, p CloudProvider, relPath string, rangeHeader string) (*CloudDownloadResult, error) {
 	if rp, ok := p.(RangeCloudProvider); ok {
@@ -483,13 +488,22 @@ func (p *externalWebDAVProvider) Quota(ctx context.Context) (CloudQuota, error) 
 
 // ==================== 2. Google Drive Provider (API v3) ====================
 
+const (
+	googleDriveDefaultAPIBase  = "https://www.googleapis.com"
+	googleDriveDefaultTokenURL = "https://oauth2.googleapis.com/token"
+	googleDriveFolderMIME      = "application/vnd.google-apps.folder"
+)
+
 type googleDriveProvider struct {
 	cfg          CloudMountConfig
 	client       *http.Client
 	streamClient *http.Client
+	apiBase      string
+	tokenURL     string
 	tokMu        sync.Mutex
 	cachedTok    string
 	tokExpiry    time.Time
+	mkdirMu      sync.Mutex
 }
 
 func newGoogleDriveProvider(cfg CloudMountConfig) (*googleDriveProvider, error) {
@@ -500,8 +514,10 @@ func newGoogleDriveProvider(cfg CloudMountConfig) (*googleDriveProvider, error) 
 		cfg.RootFolderID = "root"
 	}
 	return &googleDriveProvider{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 45 * time.Second},
+		cfg:      cfg,
+		apiBase:  googleDriveDefaultAPIBase,
+		tokenURL: googleDriveDefaultTokenURL,
+		client:   &http.Client{Timeout: 45 * time.Second},
 		streamClient: &http.Client{
 			Transport: &http.Transport{
 				ResponseHeaderTimeout: 60 * time.Second,
@@ -509,6 +525,27 @@ func newGoogleDriveProvider(cfg CloudMountConfig) (*googleDriveProvider, error) 
 			Timeout: 0, // controlled by request context so multi-GB downloads/uploads never time out prematurely
 		},
 	}, nil
+}
+
+func (g *googleDriveProvider) endpoint(p string) string {
+	base := strings.TrimRight(strings.TrimSpace(g.apiBase), "/")
+	if base == "" {
+		base = googleDriveDefaultAPIBase
+	}
+	return base + p
+}
+
+func (g *googleDriveProvider) oauthTokenEndpoint() string {
+	u := strings.TrimSpace(g.tokenURL)
+	if u == "" {
+		return googleDriveDefaultTokenURL
+	}
+	return u
+}
+
+func escapeGoogleDriveQueryValue(s string) string {
+	s = strings.ReplaceAll(s, "\\", "\\\\")
+	return strings.ReplaceAll(s, "'", "\\'")
 }
 
 func (g *googleDriveProvider) token(ctx context.Context) (string, error) {
@@ -527,7 +564,7 @@ func (g *googleDriveProvider) token(ctx context.Context) (string, error) {
 			"refresh_token": {g.cfg.RefreshToken},
 			"grant_type":    {"refresh_token"},
 		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://oauth2.googleapis.com/token", strings.NewReader(form.Encode()))
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, g.oauthTokenEndpoint(), strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		resp, err := g.client.Do(req)
 		if err != nil {
@@ -558,6 +595,113 @@ func (g *googleDriveProvider) token(ctx context.Context) (string, error) {
 	return g.cfg.AccessToken, nil
 }
 
+// findChild searches for a direct child of parentID matching name (and optional kind: "folder" | "file" | "").
+// It always returns an error on HTTP >= 300 so transient API failures are never mistaken for "not found".
+func (g *googleDriveProvider) findChild(ctx context.Context, tok, parentID, name, kind string) (string, bool, bool, error) {
+	escapedParent := escapeGoogleDriveQueryValue(parentID)
+	escapedName := escapeGoogleDriveQueryValue(name)
+	q := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", escapedParent, escapedName)
+	switch kind {
+	case "folder":
+		q += " and mimeType = '" + googleDriveFolderMIME + "'"
+	case "file":
+		q += " and mimeType != '" + googleDriveFolderMIME + "'"
+	}
+	u := g.endpoint("/drive/v3/files?fields=files(id,name,mimeType)&orderBy=folder,createdTime&pageSize=5&q=") + url.QueryEscape(q)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return "", false, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", false, false, fmt.Errorf("Google Drive lookup failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var res struct {
+		Files []struct {
+			ID       string `json:"id"`
+			MimeType string `json:"mimeType"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		return "", false, false, err
+	}
+	if len(res.Files) == 0 {
+		return "", false, false, nil
+	}
+	return res.Files[0].ID, res.Files[0].MimeType == googleDriveFolderMIME, true, nil
+}
+
+func (g *googleDriveProvider) createFolder(ctx context.Context, tok, parentID, name string) (string, error) {
+	payload, _ := json.Marshal(map[string]any{
+		"name":     name,
+		"mimeType": googleDriveFolderMIME,
+		"parents":  []string{parentID},
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, g.endpoint("/drive/v3/files?fields=id"), bytes.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return "", fmt.Errorf("Google Drive mkdir failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(er)))
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+		return "", err
+	}
+	if created.ID == "" {
+		return "", errors.New("Google Drive mkdir returned empty folder id")
+	}
+	return created.ID, nil
+}
+
+func (g *googleDriveProvider) trashByID(ctx context.Context, tok, id string) error {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, g.endpoint("/drive/v3/files/"+url.PathEscape(id)), strings.NewReader(`{"trashed":true}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := g.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("Google Drive delete failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(er)))
+	}
+	return nil
+}
+
+func (g *googleDriveProvider) resolveDir(ctx context.Context, tok, relPath string) (string, error) {
+	clean := cleanRelPath(relPath)
+	curID := g.cfg.RootFolderID
+	if clean == "" {
+		return curID, nil
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" {
+			continue
+		}
+		id, _, found, err := g.findChild(ctx, tok, curID, seg, "folder")
+		if err != nil {
+			return "", err
+		}
+		if !found {
+			return "", fmt.Errorf("目录不存在: %s", relPath)
+		}
+		curID = id
+	}
+	return curID, nil
+}
+
 func (g *googleDriveProvider) resolveItem(ctx context.Context, tok, relPath string) (string, bool, error) {
 	clean := cleanRelPath(relPath)
 	curID := g.cfg.RootFolderID
@@ -566,28 +710,21 @@ func (g *googleDriveProvider) resolveItem(ctx context.Context, tok, relPath stri
 	}
 	parts := strings.Split(clean, "/")
 	for i, seg := range parts {
-		escaped := strings.ReplaceAll(seg, "'", "\\'")
-		q := fmt.Sprintf("'%s' in parents and name = '%s' and trashed = false", curID, escaped)
-		u := "https://www.googleapis.com/drive/v3/files?fields=files(id,name,mimeType)&pageSize=5&q=" + url.QueryEscape(q)
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-		req.Header.Set("Authorization", "Bearer "+tok)
-		resp, err := g.client.Do(req)
+		if seg == "" {
+			continue
+		}
+		kind := ""
+		if i < len(parts)-1 {
+			kind = "folder"
+		}
+		id, isDir, found, err := g.findChild(ctx, tok, curID, seg, kind)
 		if err != nil {
 			return "", false, err
 		}
-		var res struct {
-			Files []struct {
-				ID       string `json:"id"`
-				MimeType string `json:"mimeType"`
-			} `json:"files"`
-		}
-		_ = json.NewDecoder(resp.Body).Decode(&res)
-		_ = resp.Body.Close()
-		if resp.StatusCode >= 300 || len(res.Files) == 0 {
+		if !found {
 			return "", false, fmt.Errorf("路径不存在: %s", relPath)
 		}
-		curID = res.Files[0].ID
-		isDir := res.Files[0].MimeType == "application/vnd.google-apps.folder"
+		curID = id
 		if i == len(parts)-1 {
 			return curID, isDir, nil
 		}
@@ -600,16 +737,16 @@ func (g *googleDriveProvider) List(ctx context.Context, relPath string) ([]Cloud
 	if err != nil {
 		return nil, err
 	}
-	dirID, _, err := g.resolveItem(ctx, tok, relPath)
+	dirID, err := g.resolveDir(ctx, tok, relPath)
 	if err != nil {
 		return nil, err
 	}
-	q := fmt.Sprintf("'%s' in parents and trashed = false", dirID)
+	q := fmt.Sprintf("'%s' in parents and trashed = false", escapeGoogleDriveQueryValue(dirID))
 	cleanDir := cleanRelPath(relPath)
 	out := make([]CloudEntry, 0, 64)
 	pageToken := ""
 	for page := 0; page < 200; page++ {
-		u := "https://www.googleapis.com/drive/v3/files?fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&pageSize=200&q=" + url.QueryEscape(q)
+		u := g.endpoint("/drive/v3/files?fields=nextPageToken,files(id,name,mimeType,size,modifiedTime)&pageSize=200&q=") + url.QueryEscape(q)
 		if pageToken != "" {
 			u += "&pageToken=" + url.QueryEscape(pageToken)
 		}
@@ -647,7 +784,7 @@ func (g *googleDriveProvider) List(ctx context.Context, relPath string) ([]Cloud
 				ep = cleanDir + "/" + f.Name
 			}
 			out = append(out, CloudEntry{
-				Name: f.Name, Path: ep, IsDir: f.MimeType == "application/vnd.google-apps.folder", Size: sz, ModTime: mod, Mime: f.MimeType,
+				Name: f.Name, Path: ep, IsDir: f.MimeType == googleDriveFolderMIME, Size: sz, ModTime: mod, Mime: f.MimeType,
 			})
 		}
 		if res.NextPageToken == "" {
@@ -676,7 +813,7 @@ func (g *googleDriveProvider) DownloadRange(ctx context.Context, relPath string,
 	if err != nil {
 		return nil, err
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(id)+"?alt=media", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, g.endpoint("/drive/v3/files/"+url.PathEscape(id)+"?alt=media"), nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	if rangeHeader != "" {
 		req.Header.Set("Range", rangeHeader)
@@ -699,18 +836,26 @@ func (g *googleDriveProvider) Upload(ctx context.Context, relPath string, body i
 		return err
 	}
 	clean := cleanRelPath(relPath)
+	if clean == "" {
+		return errors.New("无效的文件路径")
+	}
 	parentRel := path.Dir(clean)
 	if parentRel == "." {
 		parentRel = ""
 	}
 	name := path.Base(clean)
-	parentID, _, err := g.resolveItem(ctx, tok, parentRel)
+	parentID, err := g.resolveDir(ctx, tok, parentRel)
 	if err != nil {
 		return err
 	}
 
 	existingID := ""
-	if eid, isDir, rErr := g.resolveItem(ctx, tok, clean); rErr == nil && !isDir {
+	if eid, isDir, found, rErr := g.findChild(ctx, tok, parentID, name, ""); rErr != nil {
+		return rErr
+	} else if found {
+		if isDir {
+			return fmt.Errorf("目标路径已存在同名文件夹: %s", name)
+		}
 		existingID = eid
 	}
 
@@ -722,7 +867,7 @@ func (g *googleDriveProvider) Upload(ctx context.Context, relPath string, body i
 		}
 		if int64(len(raw)) <= gdriveSimpleUploadMax {
 			if existingID != "" {
-				req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, "https://www.googleapis.com/upload/drive/v3/files/"+url.PathEscape(existingID)+"?uploadType=media", bytes.NewReader(raw))
+				req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, g.endpoint("/upload/drive/v3/files/"+url.PathEscape(existingID)+"?uploadType=media"), bytes.NewReader(raw))
 				req.Header.Set("Authorization", "Bearer "+tok)
 				req.Header.Set("Content-Type", "application/octet-stream")
 				resp, err := g.streamClient.Do(req)
@@ -742,7 +887,7 @@ func (g *googleDriveProvider) Upload(ctx context.Context, relPath string, body i
 			fmt.Fprintf(&mb, "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n--%s\r\nContent-Type: application/octet-stream\r\n\r\n", boundary, metaBytes, boundary)
 			mb.Write(raw)
 			fmt.Fprintf(&mb, "\r\n--%s--", boundary)
-			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", &mb)
+			req, _ := http.NewRequestWithContext(ctx, http.MethodPost, g.endpoint("/upload/drive/v3/files?uploadType=multipart"), &mb)
 			req.Header.Set("Authorization", "Bearer "+tok)
 			req.Header.Set("Content-Type", "multipart/related; boundary="+boundary)
 			resp, err := g.streamClient.Do(req)
@@ -766,11 +911,11 @@ func (g *googleDriveProvider) Upload(ctx context.Context, relPath string, body i
 	var metaBytes []byte
 	if existingID != "" {
 		initMethod = http.MethodPatch
-		initURL = "https://www.googleapis.com/upload/drive/v3/files/" + url.PathEscape(existingID) + "?uploadType=resumable"
+		initURL = g.endpoint("/upload/drive/v3/files/" + url.PathEscape(existingID) + "?uploadType=resumable")
 		metaBytes = []byte("{}")
 	} else {
 		initMethod = http.MethodPost
-		initURL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable"
+		initURL = g.endpoint("/upload/drive/v3/files?uploadType=resumable")
 		metaBytes, _ = json.Marshal(map[string]any{"name": name, "parents": []string{parentID}})
 	}
 	initReq, _ := http.NewRequestWithContext(ctx, initMethod, initURL, bytes.NewReader(metaBytes))
@@ -889,26 +1034,78 @@ func streamGoogleDriveResumable(ctx context.Context, client *http.Client, upload
 	}
 }
 
+// Mkdir idempotently ensures every folder along relPath exists on Google Drive without creating duplicates.
 func (g *googleDriveProvider) Mkdir(ctx context.Context, relPath string) error {
 	tok, err := g.token(ctx)
 	if err != nil {
 		return err
 	}
 	clean := cleanRelPath(relPath)
-	parentRel := path.Dir(clean)
-	if parentRel == "." {
-		parentRel = ""
+	if clean == "" {
+		return nil
 	}
-	parentID, _, err := g.resolveItem(ctx, tok, parentRel)
+	g.mkdirMu.Lock()
+	defer g.mkdirMu.Unlock()
+
+	curID := g.cfg.RootFolderID
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" {
+			continue
+		}
+		id, _, found, err := g.findChild(ctx, tok, curID, seg, "folder")
+		if err != nil {
+			return err
+		}
+		if found {
+			curID = id
+			continue
+		}
+		createdID, err := g.createFolder(ctx, tok, curID, seg)
+		if err != nil {
+			return err
+		}
+		curID = createdID
+	}
+	return nil
+}
+
+// CopyFile performs a server-side copy of a single file within Google Drive (0 VPS traffic).
+func (g *googleDriveProvider) CopyFile(ctx context.Context, srcRel, dstRel string) error {
+	tok, err := g.token(ctx)
 	if err != nil {
 		return err
 	}
+	cleanSrc := cleanRelPath(srcRel)
+	cleanDst := cleanRelPath(dstRel)
+	if cleanSrc == "" || cleanDst == "" {
+		return errors.New("无效的复制路径")
+	}
+	srcID, isDir, err := g.resolveItem(ctx, tok, cleanSrc)
+	if err != nil {
+		return err
+	}
+	if isDir {
+		return fmt.Errorf("不能使用单文件复制接口复制文件夹: %s", srcRel)
+	}
+	parentRel := path.Dir(cleanDst)
+	if parentRel == "." {
+		parentRel = ""
+	}
+	parentID, err := g.resolveDir(ctx, tok, parentRel)
+	if err != nil {
+		return err
+	}
+	name := path.Base(cleanDst)
+	if existingID, _, found, err := g.findChild(ctx, tok, parentID, name, ""); err != nil {
+		return err
+	} else if found && existingID != "" {
+		return fmt.Errorf("目标路径已存在同名项目: %s", name)
+	}
 	payload, _ := json.Marshal(map[string]any{
-		"name":     path.Base(clean),
-		"mimeType": "application/vnd.google-apps.folder",
-		"parents":  []string{parentID},
+		"name":    name,
+		"parents": []string{parentID},
 	})
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://www.googleapis.com/drive/v3/files", bytes.NewReader(payload))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, g.endpoint("/drive/v3/files/"+url.PathEscape(srcID)+"/copy?fields=id"), bytes.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := g.client.Do(req)
@@ -918,7 +1115,7 @@ func (g *googleDriveProvider) Mkdir(ctx context.Context, relPath string) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("Google Drive mkdir failed (%d): %s", resp.StatusCode, string(er))
+		return fmt.Errorf("Google Drive copy failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(er)))
 	}
 	return nil
 }
@@ -932,18 +1129,7 @@ func (g *googleDriveProvider) Delete(ctx context.Context, relPath string) error 
 	if err != nil {
 		return err
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, "https://www.googleapis.com/drive/v3/files/"+url.PathEscape(id), nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
-	resp, err := g.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 {
-		er, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("Google Drive delete failed (%d): %s", resp.StatusCode, string(er))
-	}
-	return nil
+	return g.trashByID(ctx, tok, id)
 }
 
 func (g *googleDriveProvider) Rename(ctx context.Context, oldRel, newRel string) error {
@@ -953,7 +1139,13 @@ func (g *googleDriveProvider) Rename(ctx context.Context, oldRel, newRel string)
 	}
 	cleanOld := cleanRelPath(oldRel)
 	cleanNew := cleanRelPath(newRel)
-	id, _, err := g.resolveItem(ctx, tok, cleanOld)
+	if cleanOld == "" || cleanNew == "" {
+		return errors.New("无效的路径")
+	}
+	if cleanOld == cleanNew {
+		return nil
+	}
+	id, srcIsDir, err := g.resolveItem(ctx, tok, cleanOld)
 	if err != nil {
 		return err
 	}
@@ -965,13 +1157,25 @@ func (g *googleDriveProvider) Rename(ctx context.Context, oldRel, newRel string)
 	if newParent == "." {
 		newParent = ""
 	}
-	patchURL := "https://www.googleapis.com/drive/v3/files/" + url.PathEscape(id)
-	if oldParent != newParent {
-		oldParentID, _, err := g.resolveItem(ctx, tok, oldParent)
-		if err != nil {
+	newParentID, err := g.resolveDir(ctx, tok, newParent)
+	if err != nil {
+		return err
+	}
+	newBase := path.Base(cleanNew)
+	if existingID, existingIsDir, found, err := g.findChild(ctx, tok, newParentID, newBase, ""); err != nil {
+		return err
+	} else if found && existingID != id {
+		if srcIsDir || existingIsDir {
+			return fmt.Errorf("目标路径已存在同名项目: %s", newBase)
+		}
+		// File replacing an existing file (e.g. WebDAV MOVE overwrite): trash displaced file to avoid duplicate names.
+		if err := g.trashByID(ctx, tok, existingID); err != nil {
 			return err
 		}
-		newParentID, _, err := g.resolveItem(ctx, tok, newParent)
+	}
+	patchURL := g.endpoint("/drive/v3/files/" + url.PathEscape(id))
+	if oldParent != newParent {
+		oldParentID, err := g.resolveDir(ctx, tok, oldParent)
 		if err != nil {
 			return err
 		}
@@ -980,7 +1184,7 @@ func (g *googleDriveProvider) Rename(ctx context.Context, oldRel, newRel string)
 		q.Set("removeParents", oldParentID)
 		patchURL += "?" + q.Encode()
 	}
-	payload, _ := json.Marshal(map[string]string{"name": path.Base(cleanNew)})
+	payload, _ := json.Marshal(map[string]string{"name": newBase})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, patchURL, bytes.NewReader(payload))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
@@ -1001,7 +1205,7 @@ func (g *googleDriveProvider) Quota(ctx context.Context) (CloudQuota, error) {
 	if err != nil {
 		return CloudQuota{}, err
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.googleapis.com/drive/v3/about?fields=storageQuota", nil)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, g.endpoint("/drive/v3/about?fields=storageQuota"), nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := g.client.Do(req)
 	if err != nil {

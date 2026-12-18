@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
@@ -507,5 +511,411 @@ func TestDriveFSHidesIncompletePartFilesAndHardDeletesStage(t *testing.T) {
 	trash, err := fs.ListTrash()
 	if err != nil || len(trash) != 0 {
 		t.Fatalf("HardDelete must not put staging file into trash, got %+v err=%v", trash, err)
+	}
+}
+
+func TestGoogleDriveIdempotentMkdirConcurrentCopyTrashAndEscaping(t *testing.T) {
+	type gdNode struct {
+		ID       string
+		Name     string
+		MimeType string
+		Parent   string
+		Trashed  bool
+		Data     []byte
+		Created  int
+	}
+
+	var mu sync.Mutex
+	nodes := map[string]*gdNode{
+		"root": {ID: "root", Name: "root", MimeType: googleDriveFolderMIME, Created: 0},
+	}
+	nextID := 1
+	copyCalls := 0
+	trashCalls := 0
+	hardDeleteCalls := 0
+	failLookupOnce := false
+
+	unescapeGD := func(s string) string {
+		s = strings.ReplaceAll(s, `\'`, `'`)
+		s = strings.ReplaceAll(s, `\\`, `\`)
+		return s
+	}
+	extractQuotedAfter := func(q, prefix string) (string, bool) {
+		idx := strings.Index(q, prefix)
+		if idx < 0 {
+			return "", false
+		}
+		rest := q[idx+len(prefix):]
+		var out strings.Builder
+		escaped := false
+		for i := 0; i < len(rest); i++ {
+			ch := rest[i]
+			if escaped {
+				out.WriteByte('\\')
+				out.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '\'' {
+				return unescapeGD(out.String()), true
+			}
+			out.WriteByte(ch)
+		}
+		return "", false
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		// 1. List / query files
+		if r.Method == http.MethodGet && r.URL.Path == "/drive/v3/files" {
+			if failLookupOnce {
+				failLookupOnce = false
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"transient"}`))
+				return
+			}
+			q := r.URL.Query().Get("q")
+			// Parse '<parent>' in parents
+			parentID := ""
+			if idx := strings.Index(q, "' in parents"); idx > 0 && q[0] == '\'' {
+				parentID = unescapeGD(q[1:idx])
+			}
+			nameFilter, hasName := extractQuotedAfter(q, "name = '")
+			onlyFolder := strings.Contains(q, "mimeType = '"+googleDriveFolderMIME+"'")
+			onlyFile := strings.Contains(q, "mimeType != '"+googleDriveFolderMIME+"'")
+
+			var matched []*gdNode
+			for _, n := range nodes {
+				if n.ID == "root" || n.Trashed {
+					continue
+				}
+				if parentID != "" && n.Parent != parentID {
+					continue
+				}
+				if hasName && n.Name != nameFilter {
+					continue
+				}
+				if onlyFolder && n.MimeType != googleDriveFolderMIME {
+					continue
+				}
+				if onlyFile && n.MimeType == googleDriveFolderMIME {
+					continue
+				}
+				matched = append(matched, n)
+			}
+			// Sort oldest-first (simulating orderBy=folder,createdTime)
+			for i := 0; i < len(matched); i++ {
+				for j := i + 1; j < len(matched); j++ {
+					iDir := matched[i].MimeType == googleDriveFolderMIME
+					jDir := matched[j].MimeType == googleDriveFolderMIME
+					if (jDir && !iDir) || (iDir == jDir && matched[j].Created < matched[i].Created) {
+						matched[i], matched[j] = matched[j], matched[i]
+					}
+				}
+			}
+			files := make([]map[string]any, 0, len(matched))
+			for _, n := range matched {
+				files = append(files, map[string]any{
+					"id":           n.ID,
+					"name":         n.Name,
+					"mimeType":     n.MimeType,
+					"size":         fmt.Sprintf("%d", len(n.Data)),
+					"modifiedTime": "2026-12-18T08:54:00Z",
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": files})
+			return
+		}
+
+		// 2. Create folder (faithfully allows duplicates if caller blindly POSTs!)
+		if r.Method == http.MethodPost && r.URL.Path == "/drive/v3/files" {
+			var body struct {
+				Name     string   `json:"name"`
+				MimeType string   `json:"mimeType"`
+				Parents  []string `json:"parents"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			parent := "root"
+			if len(body.Parents) > 0 {
+				parent = body.Parents[0]
+			}
+			id := fmt.Sprintf("gd_%d", nextID)
+			nextID++
+			nodes[id] = &gdNode{
+				ID:       id,
+				Name:     body.Name,
+				MimeType: body.MimeType,
+				Parent:   parent,
+				Created:  nextID,
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
+			return
+		}
+
+		// 3. Multipart upload (create small file)
+		if r.Method == http.MethodPost && r.URL.Path == "/upload/drive/v3/files" {
+			_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mr := multipart.NewReader(r.Body, params["boundary"])
+			var meta struct {
+				Name    string   `json:"name"`
+				Parents []string `json:"parents"`
+			}
+			var data []byte
+			if p1, err := mr.NextPart(); err == nil {
+				_ = json.NewDecoder(p1).Decode(&meta)
+			}
+			if p2, err := mr.NextPart(); err == nil {
+				data, _ = io.ReadAll(p2)
+			}
+			parent := "root"
+			if len(meta.Parents) > 0 {
+				parent = meta.Parents[0]
+			}
+			id := fmt.Sprintf("gd_%d", nextID)
+			nextID++
+			nodes[id] = &gdNode{
+				ID:       id,
+				Name:     meta.Name,
+				MimeType: "application/octet-stream",
+				Parent:   parent,
+				Data:     data,
+				Created:  nextID,
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
+			return
+		}
+
+		// 4. Media update existing file
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/upload/drive/v3/files/") {
+			id := strings.TrimPrefix(r.URL.Path, "/upload/drive/v3/files/")
+			n := nodes[id]
+			if n == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			n.Data, _ = io.ReadAll(r.Body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
+			return
+		}
+
+		// 5. Server-side copy
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/drive/v3/files/") && strings.HasSuffix(r.URL.Path, "/copy") {
+			srcID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/drive/v3/files/"), "/copy")
+			src := nodes[srcID]
+			if src == nil || src.Trashed {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			var body struct {
+				Name    string   `json:"name"`
+				Parents []string `json:"parents"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			parent := src.Parent
+			if len(body.Parents) > 0 {
+				parent = body.Parents[0]
+			}
+			id := fmt.Sprintf("gd_%d", nextID)
+			nextID++
+			cpData := append([]byte(nil), src.Data...)
+			nodes[id] = &gdNode{
+				ID:       id,
+				Name:     body.Name,
+				MimeType: src.MimeType,
+				Parent:   parent,
+				Data:     cpData,
+				Created:  nextID,
+			}
+			copyCalls++
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
+			return
+		}
+
+		// 6. Download file content
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/drive/v3/files/") {
+			id := strings.TrimPrefix(r.URL.Path, "/drive/v3/files/")
+			n := nodes[id]
+			if n == nil || n.Trashed {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(n.Data)
+			return
+		}
+
+		// 7. PATCH metadata (trash or rename/move)
+		if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/drive/v3/files/") {
+			id := strings.TrimPrefix(r.URL.Path, "/drive/v3/files/")
+			n := nodes[id]
+			if n == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			var body struct {
+				Name    string `json:"name"`
+				Trashed *bool  `json:"trashed"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Trashed != nil && *body.Trashed {
+				n.Trashed = true
+				trashCalls++
+			}
+			if body.Name != "" {
+				n.Name = body.Name
+			}
+			if addP := r.URL.Query().Get("addParents"); addP != "" {
+				n.Parent = addP
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
+			return
+		}
+
+		if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/drive/v3/files/") {
+			hardDeleteCalls++
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	prov, err := newGoogleDriveProvider(CloudMountConfig{AccessToken: "test-tok"})
+	if err != nil {
+		t.Fatalf("newGoogleDriveProvider: %v", err)
+	}
+	prov.apiBase = srv.URL
+
+	ctx := context.Background()
+
+	// 1. Sequential repeated Mkdir must be strictly idempotent (zero duplicates)
+	for i := 0; i < 4; i++ {
+		if err := prov.Mkdir(ctx, "xgent备份/cloudcone"); err != nil {
+			t.Fatalf("Mkdir #%d failed: %v", i, err)
+		}
+	}
+	rootEntries, err := prov.List(ctx, "")
+	if err != nil || len(rootEntries) != 1 || rootEntries[0].Name != "xgent备份" {
+		t.Fatalf("expected exactly 1 'xgent备份' in root, got %+v err=%v", rootEntries, err)
+	}
+	subEntries, err := prov.List(ctx, "xgent备份")
+	if err != nil || len(subEntries) != 1 || subEntries[0].Name != "cloudcone" {
+		t.Fatalf("expected exactly 1 'cloudcone' in xgent备份, got %+v err=%v", subEntries, err)
+	}
+
+	// 2. Concurrent Mkdir from 16 goroutines must create only 1 folder per level
+	var wg sync.WaitGroup
+	errCh := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := prov.Mkdir(ctx, "测试/xgent备份/cloudcone"); err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent Mkdir error: %v", e)
+	}
+	rootEntries, _ = prov.List(ctx, "")
+	testDirCount := 0
+	for _, e := range rootEntries {
+		if e.Name == "测试" {
+			testDirCount++
+		}
+	}
+	if testDirCount != 1 {
+		t.Fatalf("expected exactly 1 '测试' folder after 16 concurrent Mkdir calls, got %d", testDirCount)
+	}
+
+	// 3. Transient lookup 500 must fail Mkdir rather than blindly creating a duplicate
+	mu.Lock()
+	failLookupOnce = true
+	mu.Unlock()
+	if err := prov.Mkdir(ctx, "测试"); err == nil {
+		t.Fatalf("expected Mkdir to fail on transient HTTP 500 lookup error")
+	}
+	rootEntries, _ = prov.List(ctx, "")
+	testDirCount = 0
+	for _, e := range rootEntries {
+		if e.Name == "测试" {
+			testDirCount++
+		}
+	}
+	if testDirCount != 1 {
+		t.Fatalf("transient lookup error caused duplicate folder! got %d", testDirCount)
+	}
+
+	// 4. Upload multiple files into 测试 and nested 测试/xgent备份/cloudcone -> all live in the SINGLE 测试
+	if err := prov.Upload(ctx, "测试/03.jpg", strings.NewReader("img-bytes"), 9); err != nil {
+		t.Fatalf("upload 03.jpg: %v", err)
+	}
+	if err := prov.Upload(ctx, "测试/xgent备份/cloudcone/backup.zip", strings.NewReader("zip-bytes"), 9); err != nil {
+		t.Fatalf("upload backup.zip: %v", err)
+	}
+	testChildren, err := prov.List(ctx, "测试")
+	if err != nil || len(testChildren) != 2 {
+		t.Fatalf("expected 2 entries in 测试 (xgent备份 + 03.jpg), got %+v err=%v", testChildren, err)
+	}
+
+	// 5. Special characters (' and \) in folder & file names
+	if err := prov.Mkdir(ctx, `O'Reilly\docs`); err != nil {
+		t.Fatalf("Mkdir escaped name: %v", err)
+	}
+	if err := prov.Mkdir(ctx, `O'Reilly\docs`); err != nil {
+		t.Fatalf("Mkdir escaped name repeat: %v", err)
+	}
+	if err := prov.Upload(ctx, `O'Reilly\docs/note's.txt`, strings.NewReader("ok"), 2); err != nil {
+		t.Fatalf("Upload escaped name: %v", err)
+	}
+
+	// 6. List on a file must fail (fixes WebDAV PROPFIND treating files as empty dirs)
+	if _, err := prov.List(ctx, "测试/03.jpg"); err == nil {
+		t.Fatalf("expected List on file '测试/03.jpg' to return error")
+	}
+
+	// 7. Native server-side CopyFile works and refuses duplicate target
+	if err := prov.CopyFile(ctx, "测试/03.jpg", "测试/03_copy.jpg"); err != nil {
+		t.Fatalf("CopyFile failed: %v", err)
+	}
+	if copyCalls != 1 {
+		t.Fatalf("expected 1 native copy call, got %d", copyCalls)
+	}
+	if err := prov.CopyFile(ctx, "测试/03.jpg", "测试/03_copy.jpg"); err == nil {
+		t.Fatalf("expected CopyFile to reject duplicate target name")
+	}
+
+	// 8. Delete moves file to Google Drive Trash (PATCH trashed=true), never hard DELETE
+	if err := prov.Delete(ctx, "测试/03_copy.jpg"); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	if trashCalls != 1 || hardDeleteCalls != 0 {
+		t.Fatalf("expected Delete to use Trash PATCH (trash=%d, hardDelete=%d)", trashCalls, hardDeleteCalls)
+	}
+	testChildren, _ = prov.List(ctx, "测试")
+	if len(testChildren) != 2 {
+		t.Fatalf("trashed file should disappear from List, got %+v", testChildren)
+	}
+
+	// 9. Rename rejects folder collision, and uploading file onto folder name fails cleanly
+	if err := prov.Rename(ctx, "测试/03.jpg", "测试/xgent备份"); err == nil {
+		t.Fatalf("expected Rename onto existing folder name to fail")
+	}
+	if err := prov.Upload(ctx, "测试/xgent备份", strings.NewReader("nope"), 4); err == nil {
+		t.Fatalf("expected Upload onto existing folder name to fail")
 	}
 }

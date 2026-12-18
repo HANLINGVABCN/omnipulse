@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,7 +84,7 @@ func TestEmbeddedCloudDriveFullFileManagerAPI(t *testing.T) {
 	}
 	shellBody, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(shellBody), "__OP_DRIVE_KIND") || !strings.Contains(string(shellBody), base) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(shellBody), "__OP_DRIVE_KIND") || !strings.Contains(string(shellBody), "__OP_INIT_PATH") || !strings.Contains(string(shellBody), base) {
 		t.Fatalf("unexpected cloud drive shell (%d)", resp.StatusCode)
 	}
 
@@ -101,6 +102,19 @@ func TestEmbeddedCloudDriveFullFileManagerAPI(t *testing.T) {
 	code, raw = apiDo(t, ts, tok, http.MethodGet, base+"/api/list?path=/", nil)
 	if code != http.StatusOK || !strings.Contains(string(raw), "hello.txt") || !strings.Contains(string(raw), "docs") {
 		t.Fatalf("list failed (%d): %s", code, raw)
+	}
+
+	// Verify fast shell with ?initPath=/docs injects __OP_INIT_PATH="/docs" and preloads that exact dir
+	reqInit, _ := http.NewRequest(http.MethodGet, ts.URL+base+"/?initPath=/docs", nil)
+	reqInit.Header.Set("Authorization", "Bearer "+tok)
+	respInit, err := http.DefaultClient.Do(reqInit)
+	if err != nil {
+		t.Fatalf("GET shell with initPath failed: %v", err)
+	}
+	initBody, _ := io.ReadAll(respInit.Body)
+	_ = respInit.Body.Close()
+	if respInit.StatusCode != http.StatusOK || !strings.Contains(string(initBody), `window.__OP_INIT_PATH="/docs"`) || !strings.Contains(string(initBody), `/api/list?path=/docs`) {
+		t.Fatalf("expected initPath=/docs preload in fast shell (%d)", respInit.StatusCode)
 	}
 
 	// 3. text get + save-text + fileinfo + download preview
@@ -700,5 +714,226 @@ func TestCrossDriveTransferPauseResumeCancel(t *testing.T) {
 	}
 	if snap := job.snapshot(); snap["status"] != "canceled" {
 		t.Fatalf("expected status=canceled, got %v", snap["status"])
+	}
+}
+
+type spyCloudFS struct {
+	mu         sync.Mutex
+	dirs       map[string]bool
+	files      map[string][]byte
+	mkdirCalls map[string]int
+}
+
+func newSpyCloudFS() *spyCloudFS {
+	return &spyCloudFS{
+		dirs:       map[string]bool{"": true},
+		files:      make(map[string][]byte),
+		mkdirCalls: make(map[string]int),
+	}
+}
+
+func (s *spyCloudFS) List(_ context.Context, relPath string) ([]drive.CloudEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean, _ := cleanCloudFMPath(relPath)
+	if !s.dirs[clean] {
+		return nil, fmt.Errorf("dir not found: %s", clean)
+	}
+	seen := make(map[string]bool)
+	var out []drive.CloudEntry
+	prefix := clean
+	if prefix != "" {
+		prefix += "/"
+	}
+	for d := range s.dirs {
+		if d == "" || d == clean || !strings.HasPrefix(d, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(d, prefix)
+		if !strings.Contains(rest, "/") && !seen[rest] {
+			seen[rest] = true
+			out = append(out, drive.CloudEntry{Name: rest, Path: d, IsDir: true})
+		}
+	}
+	for f, b := range s.files {
+		if !strings.HasPrefix(f, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(f, prefix)
+		if !strings.Contains(rest, "/") && !seen[rest] {
+			seen[rest] = true
+			out = append(out, drive.CloudEntry{Name: rest, Path: f, IsDir: false, Size: int64(len(b))})
+		}
+	}
+	return out, nil
+}
+
+func (s *spyCloudFS) Mkdir(_ context.Context, relPath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean, _ := cleanCloudFMPath(relPath)
+	s.mkdirCalls[clean]++
+	s.dirs[clean] = true
+	return nil
+}
+
+func (s *spyCloudFS) OpenRead(_ context.Context, relPath string) (io.ReadCloser, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean, _ := cleanCloudFMPath(relPath)
+	b, ok := s.files[clean]
+	if !ok {
+		return nil, 0, fmt.Errorf("not found: %s", clean)
+	}
+	return io.NopCloser(bytes.NewReader(b)), int64(len(b)), nil
+}
+
+func (s *spyCloudFS) WriteFile(_ context.Context, relPath string, r io.Reader, _ int64) error {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean, _ := cleanCloudFMPath(relPath)
+	s.files[clean] = b
+	return nil
+}
+
+func (s *spyCloudFS) Delete(_ context.Context, relPath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean, _ := cleanCloudFMPath(relPath)
+	delete(s.files, clean)
+	delete(s.dirs, clean)
+	return nil
+}
+
+func TestEnsureCrossParentDirsDeduplicatesPrefixes(t *testing.T) {
+	fs := newSpyCloudFS()
+	fs.dirs["测试"] = true
+
+	ensured := make(map[string]bool)
+	markEnsuredDirPrefixes(ensured, "测试")
+
+	paths := []string{
+		"测试/03.jpg",
+		"测试/xgent备份/cloudcone/a.zip",
+		"测试/xgent备份/cloudcone/b.zip",
+		"测试/xgent备份/other/c.txt",
+	}
+	for _, p := range paths {
+		if err := ensureCrossParentDirs(context.Background(), fs, p, ensured); err != nil {
+			t.Fatalf("ensureCrossParentDirs(%q): %v", p, err)
+		}
+	}
+
+	if got := fs.mkdirCalls["测试"]; got != 0 {
+		t.Fatalf("expected 0 Mkdir calls for pre-existing '测试', got %d", got)
+	}
+	if got := fs.mkdirCalls["测试/xgent备份"]; got != 1 {
+		t.Fatalf("expected 1 Mkdir call for '测试/xgent备份', got %d", got)
+	}
+	if got := fs.mkdirCalls["测试/xgent备份/cloudcone"]; got != 1 {
+		t.Fatalf("expected 1 Mkdir call for '测试/xgent备份/cloudcone', got %d", got)
+	}
+	if got := fs.mkdirCalls["测试/xgent备份/other"]; got != 1 {
+		t.Fatalf("expected 1 Mkdir call for '测试/xgent备份/other', got %d", got)
+	}
+}
+
+func TestCloudFMMkdirAndRenameRejectDuplicateNames(t *testing.T) {
+	_, ts, tok := newTestMaster(t)
+	drive.AllowPrivateEndpointsForTest = true
+	defer func() { drive.AllowPrivateEndpointsForTest = false }()
+
+	upDir := t.TempDir()
+	mockDav := httptest.NewServer(&webdav.Handler{
+		FileSystem: webdav.Dir(upDir),
+		LockSystem: webdav.NewMemLS(),
+	})
+	defer mockDav.Close()
+
+	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/drive/mounts", map[string]any{
+		"kind": "webdav", "mount_name": "去重测试盘", "config": map[string]any{"url": mockDav.URL},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create mount failed (%d): %s", code, raw)
+	}
+	var created struct {
+		Mount storage.DriveMountRecord `json:"mount"`
+	}
+	_ = json.Unmarshal(raw, &created)
+	base := "/embed/drive/mount/" + created.Mount.ID
+
+	// Duplicate mkdir should be rejected with 400
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/mkdir", map[string]any{"path": "/", "name": "dupdir"})
+	if code != http.StatusOK {
+		t.Fatalf("first mkdir failed (%d): %s", code, raw)
+	}
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/mkdir", map[string]any{"path": "/", "name": "dupdir"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on duplicate mkdir, got %d: %s", code, raw)
+	}
+
+	// Duplicate rename should be rejected with 400
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/mkdir", map[string]any{"path": "/", "name": "otherdir"})
+	if code != http.StatusOK {
+		t.Fatalf("second mkdir failed (%d): %s", code, raw)
+	}
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/rename", map[string]any{"path": "/otherdir", "newName": "dupdir"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on rename collision, got %d: %s", code, raw)
+	}
+}
+
+func TestDriveShelfCrossDeviceSyncAPI(t *testing.T) {
+	_, ts, tok := newTestMaster(t)
+
+	// 1. Empty initial state
+	code, raw := apiDo(t, ts, tok, http.MethodGet, "/api/drive/shelf", nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), `"items":[]`) {
+		t.Fatalf("initial shelf GET failed (%d): %s", code, raw)
+	}
+
+	// 2. PUT items + bookmarks (with duplicate entry to verify deduplication)
+	nowMs := time.Now().UnixMilli()
+	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/drive/shelf", map[string]any{
+		"updated_at": nowMs,
+		"items": []map[string]any{
+			{"mount_id": "m1", "mount_name": "GoogleDrive", "kind": "gdrive", "path": "/03.jpg", "name": "03.jpg", "size": 123},
+			{"mount_id": "m1", "mount_name": "GoogleDrive", "kind": "gdrive", "path": "/03.jpg", "name": "03.jpg", "size": 123},
+		},
+		"bookmarks": []map[string]any{
+			{"mount_id": "m1", "mount_name": "GoogleDrive", "path": "/xgent备份/cloudcone"},
+		},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("shelf PUT failed (%d): %s", code, raw)
+	}
+	var putRes struct {
+		OK        bool `json:"ok"`
+		UpdatedAt int64 `json:"updated_at"`
+		Items     []map[string]any `json:"items"`
+		Bookmarks []map[string]any `json:"bookmarks"`
+	}
+	_ = json.Unmarshal(raw, &putRes)
+	if !putRes.OK || len(putRes.Items) != 1 || len(putRes.Bookmarks) != 1 || putRes.UpdatedAt <= 0 {
+		t.Fatalf("unexpected shelf PUT response: %s", raw)
+	}
+
+	// 3. GET with since=updated_at returns lightweight unchanged payload
+	code, raw = apiDo(t, ts, tok, http.MethodGet, fmt.Sprintf("/api/drive/shelf?since=%d", putRes.UpdatedAt), nil)
+	if code != http.StatusOK || !strings.Contains(string(raw), `"unchanged":true`) {
+		t.Fatalf("expected unchanged=true on since poll (%d): %s", code, raw)
+	}
+
+	// 4. Stale PUT with older updated_at must not overwrite newer server state
+	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/drive/shelf", map[string]any{
+		"updated_at": putRes.UpdatedAt - 1000,
+		"items":      []map[string]any{},
+	})
+	if code != http.StatusOK || !strings.Contains(string(raw), `"stale":true`) || !strings.Contains(string(raw), "/03.jpg") {
+		t.Fatalf("expected stale=true preserving newer items (%d): %s", code, raw)
 	}
 }

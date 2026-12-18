@@ -126,6 +126,7 @@ type Server struct {
 
 	transferMu   sync.Mutex
 	transferJobs map[string]*driveTransferJob
+	shelfMu      sync.Mutex
 
 	knockMu            sync.Mutex
 	knockUsedCodes     map[string]time.Time

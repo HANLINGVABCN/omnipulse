@@ -9,7 +9,7 @@ import {
   registerDriveDockHooks,
   setDriveShelfVisible,
   updateDriveDockMounts,
-} from '../drive-shelf.js?v=110';
+} from '../drive-shelf.js?v=111';
 
 let driveContainer = null;
 let driveMounts = [];
@@ -17,6 +17,7 @@ let selectedMountKey = ''; // '' => Root directory (/); otherwise mount_name | i
 let selectedRootMountId = '';
 let mountedIframeKey = '';
 let pendingNavigatePath = '';
+let currentDriveSubPath = '/';
 let activeCloudPath = '';
 let activeCtxMenu = null;
 let searchQuery = '';
@@ -40,9 +41,29 @@ onWorkModeChange(() => {
   }
 });
 
-export function selectDriveNode(key) {
+function normalizeDriveSubPath(p) {
+  let s = String(p || '/').trim().replace(/\\+/g, '/');
+  if (!s || s === '/') return '/';
+  if (!s.startsWith('/')) s = '/' + s;
+  s = s.replace(/\/+/g, '/').replace(/\/+$/, '');
+  return s || '/';
+}
+
+function buildDriveRoute(mountName, subPath = '/') {
+  const base = `drive/${encodeURIComponent(mountName)}`;
+  const norm = normalizeDriveSubPath(subPath);
+  if (norm !== '/') {
+    return `${base}?path=${encodeURIComponent(norm)}`;
+  }
+  return base;
+}
+
+export function selectDriveNode(key, initPath = '') {
   selectedMountKey = key || '';
   activeCloudPath = '';
+  const norm = key ? normalizeDriveSubPath(initPath || '/') : '/';
+  currentDriveSubPath = norm;
+  pendingNavigatePath = norm !== '/' ? norm : '';
 }
 
 function openMountAtPath(mountKey, targetPath = '/') {
@@ -51,9 +72,11 @@ function openMountAtPath(mountKey, targetPath = '/') {
     navigateTo('drive');
     return;
   }
-  const cleanTarget = targetPath || '/';
+  const cleanTarget = normalizeDriveSubPath(targetPath || '/');
   const expectedKey = m.kind === 'node' ? `node:${m.node_id}:${m.mount_name}` : `cloud:${m.id}:${m.mount_name}`;
   if (mountedIframeKey === expectedKey) {
+    currentDriveSubPath = cleanTarget;
+    syncRoutePath(buildDriveRoute(m.mount_name, cleanTarget), false);
     const fr = driveContainer?.querySelector('iframe[data-embed-frame="drive"]');
     if (fr && fr.contentWindow) {
       try {
@@ -62,8 +85,9 @@ function openMountAtPath(mountKey, targetPath = '/') {
       } catch {}
     }
   }
+  currentDriveSubPath = cleanTarget;
   pendingNavigatePath = cleanTarget !== '/' ? cleanTarget : '';
-  navigateTo(`drive/${encodeURIComponent(m.mount_name)}`);
+  navigateTo(buildDriveRoute(m.mount_name, cleanTarget));
 }
 
 export async function initDriveView(container) {
@@ -174,6 +198,18 @@ window.addEventListener('message', (e) => {
   if (e.origin !== window.location.origin || !e.data) return;
   if (e.data.type === 'omnipulse-drive-close-menus') {
     closeContextMenu();
+    return;
+  }
+  if (e.data.type === 'omnipulse-drive-state') {
+    const fr = driveContainer?.querySelector('iframe[data-embed-frame="drive"]');
+    if (!fr || e.source !== fr.contentWindow) return;
+    const cur = selectedMountKey ? findMountByKey(selectedMountKey) : null;
+    if (!cur) return;
+    const nextSub = normalizeDriveSubPath(e.data.curPath || '/');
+    if (nextSub !== currentDriveSubPath) {
+      currentDriveSubPath = nextSub;
+      syncRoutePath(buildDriveRoute(cur.mount_name, currentDriveSubPath), false);
+    }
     return;
   }
   if (e.data.type === 'omnipulse-drive-host-menu') {
@@ -290,13 +326,15 @@ function renderDriveView() {
 
   if (!cur) {
     mountedIframeKey = '';
+    currentDriveSubPath = '/';
+    pendingNavigatePath = '';
     clearActiveDriveContext();
     syncRoutePath('drive', false);
     renderDriveRootDirectory();
     return;
   }
 
-  syncRoutePath(`drive/${encodeURIComponent(cur.mount_name)}`, false);
+  syncRoutePath(buildDriveRoute(cur.mount_name, currentDriveSubPath), false);
   renderDriveOpened(cur);
 }
 
@@ -1244,6 +1282,13 @@ function mountFullDriveIframe(m, iframeKey, iframeSrc) {
   fr.className = 'embed-frame';
   fr.setAttribute('data-embed-frame', 'drive');
   fr.style.cssText = 'position:relative;z-index:1;opacity:0;transition:opacity 0.12s ease';
+  const initSub = normalizeDriveSubPath(pendingNavigatePath || currentDriveSubPath || '/');
+  currentDriveSubPath = initSub;
+  pendingNavigatePath = '';
+  const effectiveSrc = initSub !== '/'
+    ? `${iframeSrc}${iframeSrc.includes('?') ? '&' : '?'}initPath=${encodeURIComponent(initSub)}`
+    : iframeSrc;
+
   const reveal = () => {
     fr.style.opacity = '1';
     if (loader && loader.parentNode) loader.remove();
@@ -1262,7 +1307,7 @@ function mountFullDriveIframe(m, iframeKey, iframeSrc) {
     }
   };
   window.addEventListener('message', onVis);
-  fr.src = iframeSrc;
+  fr.src = effectiveSrc;
   fr.onload = () => {
     broadcastThemeToEmbeds(fr.contentWindow);
     setTimeout(() => {

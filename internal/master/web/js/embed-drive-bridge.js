@@ -4,6 +4,13 @@
   const MOUNT_ID = window.__OP_DRIVE_MOUNT_ID || '';
   const DRIVE_KIND = window.__OP_DRIVE_KIND || 'node';
   const PREFIXES = ['/api/', '/dav/', '/s/', '/download/', '/speedtest/'];
+  if (!window.__OP_INIT_PATH) {
+    try {
+      const qs = new URLSearchParams(window.location.search || '');
+      const ip = (qs.get('initPath') || qs.get('path') || '').trim();
+      if (ip && ip.startsWith('/')) window.__OP_INIT_PATH = ip;
+    } catch {}
+  }
   if (DRIVE_KIND && DRIVE_KIND !== 'node') {
     document.documentElement.setAttribute('data-op-drive-cloud', '1');
   }
@@ -77,7 +84,7 @@
       else if (p === '/api/tasks') key = '/api/tasks';
       else if (p === '/api/list') {
         const lp = u.searchParams.get('path') || '/';
-        if (lp === '/' || lp === '') key = '/api/list?path=/';
+        key = '/api/list?path=' + (lp || '/');
       }
       if (key && Object.prototype.hasOwnProperty.call(PRELOAD, key)) {
         const hit = PRELOAD[key];

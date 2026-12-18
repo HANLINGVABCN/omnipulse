@@ -9,8 +9,8 @@ import { setSecurityTab } from './views/security.js?v=104';
 import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=94';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=102';
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=103';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=110';
-import { setDriveShelfVisible } from './drive-shelf.js?v=110';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=111';
+import { setDriveShelfVisible } from './drive-shelf.js?v=111';
 import { renderSettingsView, setSettingsSection } from './views/settings.js?v=107';
 import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
 
@@ -246,8 +246,13 @@ function parseRouteURL(rawInput) {
       opts.resetSub = true;
     }
   } else if (view === 'drive') {
-    if (parts[1]) opts.nodeId = parts[1];
-    else opts.resetSub = true;
+    if (parts[1]) {
+      opts.nodeId = parts[1];
+      const dp = queryParams ? (queryParams.get('path') || '').trim() : '';
+      if (dp && dp !== '/') opts.drivePath = dp;
+    } else {
+      opts.resetSub = true;
+    }
   } else if (view === 'settings') {
     if (parts[1] === 'shellpilot') {
       return { view: 'terminal', opts: { subTab: 'settings' } };
@@ -303,7 +308,11 @@ function buildRoutePath(view, opts = null) {
     if (opts && opts.nodeId) return `proxy/${encodeURIComponent(opts.nodeId)}`;
   }
   if (view === 'drive' && opts && opts.nodeId) {
-    return `drive/${encodeURIComponent(opts.nodeId)}`;
+    const base = `drive/${encodeURIComponent(opts.nodeId)}`;
+    if (opts.drivePath && opts.drivePath !== '/') {
+      return `${base}?path=${encodeURIComponent(opts.drivePath)}`;
+    }
+    return base;
   }
   if (view === 'settings' && opts && opts.section) {
     return `settings/${encodeURIComponent(opts.section)}`;
@@ -655,8 +664,8 @@ export async function switchView(view, opts = null) {
     else if (effOpts.nodeId) setProxySelectedNode(effOpts.nodeId);
     else if (effOpts.resetSub) setProxySelectedNode('');
   } else if (view === 'drive') {
-    if (effOpts.nodeId) selectDriveNode(effOpts.nodeId);
-    else if (effOpts.resetSub) selectDriveNode('');
+    if (effOpts.nodeId) selectDriveNode(effOpts.nodeId, effOpts.drivePath || '');
+    else if (effOpts.resetSub) selectDriveNode('', '');
   } else if (view === 'settings') {
     if (effOpts.section) setSettingsSection(effOpts.section);
     if (effOpts.secTab) setSecurityTab(effOpts.secTab);

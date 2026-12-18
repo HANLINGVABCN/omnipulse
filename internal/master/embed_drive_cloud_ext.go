@@ -829,7 +829,13 @@ func (s *Server) startCloudRemoteWorker(task *cloudRemoteTask) {
 		if destDir != "" {
 			fullRel = destDir + "/" + fn
 		}
-		ensureCloudParentDirs(ctx, prov, fullRel)
+		if err := ensureCloudParentDirs(ctx, prov, fullRel); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			setFail("创建目标目录失败: " + err.Error())
+			return
+		}
 		if err := prov.Upload(ctx, fullRel, tmp, total); err != nil {
 			if ctx.Err() != nil {
 				return
@@ -1658,7 +1664,9 @@ func (s *Server) runCloudArchiveCompressJob(
 		j.Percent = 80
 	})
 
-	ensureCloudParentDirs(ctx, prov, targetRel)
+	if err := ensureCloudParentDirs(ctx, prov, targetRel); err != nil {
+		return fail(http.StatusBadGateway, fmt.Errorf("创建目标目录失败: %w", err))
+	}
 	upReader := &cloudProgressReader{
 		r: tmp,
 		onDelta: func(delta int64) {
@@ -1924,12 +1932,11 @@ func (s *Server) runCloudArchiveExtractJob(
 	count := 0
 	var totalBytes int64
 	createdDirs := make(map[string]bool)
-	ensureDir := func(dir string) {
+	ensureDir := func(dir string) error {
 		if dir == "" || createdDirs[dir] {
-			return
+			return nil
 		}
-		ensureCloudParentDirs(ctx, prov, dir+"/placeholder")
-		createdDirs[dir] = true
+		return ensureCloudDirPath(ctx, prov, dir, createdDirs)
 	}
 
 	if isZip {
@@ -1967,7 +1974,9 @@ func (s *Server) runCloudArchiveExtractJob(
 				fullRel = destRel + "/" + cleanEntry
 			}
 			if f.FileInfo().IsDir() {
-				ensureDir(fullRel)
+				if err := ensureDir(fullRel); err != nil {
+					return fail(http.StatusBadGateway, fmt.Errorf("创建解压目录失败: %w", err))
+				}
 				continue
 			}
 			s.updateCloudArchiveJob(jobID, func(j *cloudArchiveJob) {
@@ -1979,7 +1988,10 @@ func (s *Server) runCloudArchiveExtractJob(
 				return fail(http.StatusBadRequest, fmt.Errorf("解压条目失败: %w", err))
 			}
 			if pdir := path.Dir(fullRel); pdir != "." && pdir != "/" && pdir != "" {
-				ensureDir(pdir)
+				if err := ensureDir(pdir); err != nil {
+					_ = frc.Close()
+					return fail(http.StatusBadGateway, fmt.Errorf("创建解压目录失败: %w", err))
+				}
 			}
 			written, exceeded, uErr := uploadCloudArchiveEntry(ctx, prov, fullRel, frc, maxExtractTotal-totalBytes)
 			_ = frc.Close()
@@ -2043,7 +2055,9 @@ func (s *Server) runCloudArchiveExtractJob(
 				fullRel = destRel + "/" + cleanEntry
 			}
 			if hdr.Typeflag == tar.TypeDir {
-				ensureDir(fullRel)
+				if err := ensureDir(fullRel); err != nil {
+					return fail(http.StatusBadGateway, fmt.Errorf("创建解压目录失败: %w", err))
+				}
 				continue
 			}
 			if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
@@ -2054,7 +2068,9 @@ func (s *Server) runCloudArchiveExtractJob(
 				j.PhaseText = fmt.Sprintf("正在解压第 %d 个文件", count+1)
 			})
 			if pdir := path.Dir(fullRel); pdir != "." && pdir != "/" && pdir != "" {
-				ensureDir(pdir)
+				if err := ensureDir(pdir); err != nil {
+					return fail(http.StatusBadGateway, fmt.Errorf("创建解压目录失败: %w", err))
+				}
 			}
 			written, exceeded, uErr := uploadCloudArchiveEntry(ctx, prov, fullRel, tr, maxExtractTotal-totalBytes)
 			if uErr != nil {

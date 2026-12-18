@@ -1,11 +1,13 @@
 import { api, copyText, esc, fmtBytes, navigateTo, toast } from './api.js?v=80';
 
 const STORAGE_KEY = 'omnipulse_drive_shelf_v1';
+const SHELF_META_KEY = 'omnipulse_drive_shelf_meta_v1';
 const POS_STORAGE_KEY = 'omnipulse_drive_shelf_pos_v1';
 const SIZE_STORAGE_KEY = 'omnipulse_drive_shelf_size_v1';
 const BOOKMARKS_KEY = 'omnipulse_drive_bookmarks_v1';
 const RECENT_KEY = 'omnipulse_drive_recent_v1';
 const SPEED_UNIT_KEY = 'omnipulse_drive_xfr_unit_v1';
+const SYNC_CHANNEL_NAME = 'omnipulse_drive_sync_v1';
 
 const DEFAULT_DOCK_WIDTH = 400;
 const DEFAULT_DOCK_HEIGHT = 468;
@@ -22,9 +24,15 @@ let visible = false;
 let expanded = false;
 let activeTab = 'basket'; // 'basket' | 'transfers' | 'progress' | 'tools'
 let transferMode = 'copy'; // 'copy' | 'move'
-let transferUnit = (() => {
-  try { return localStorage.getItem(SPEED_UNIT_KEY) === 'Mbps' ? 'Mbps' : 'MB'; } catch { return 'MB'; }
-})();
+function loadTransferUnit() {
+  try {
+    const raw = localStorage.getItem(SPEED_UNIT_KEY);
+    return (raw === 'Mbps' || raw === '"Mbps"') ? 'Mbps' : 'MB';
+  } catch {
+    return 'MB';
+  }
+}
+let transferUnit = loadTransferUnit();
 
 // Basket staged items (100% decoupled from transferJobs!)
 let items = loadJSON(STORAGE_KEY, []).filter((x) => x && x.mount_id && x.path && x.name);
@@ -34,6 +42,15 @@ let lastClickedIdx = -1;
 // Bookmarks & Recent folders across all drives
 let bookmarks = loadJSON(BOOKMARKS_KEY, []).filter((x) => x && x.mount_id && x.path);
 let recentDirs = loadJSON(RECENT_KEY, []).filter((x) => x && x.mount_id && x.path);
+
+// Multi-tab + cross-device sync state
+let shelfUpdatedAt = Number(loadJSON(SHELF_META_KEY, {})?.updated_at || 0) || 0;
+let shelfSyncChannel = null;
+let shelfPushTimer = null;
+let shelfPullInFlight = false;
+let shelfRemotePollTimer = null;
+let shelfRemotePollMs = 0;
+let shelfGlobalListenersBound = false;
 
 // Independent Cross-Drive Transfer Jobs (synced with backend /api/drive/transfer)
 let transferJobs = [];
@@ -98,8 +115,220 @@ function itemKey(it) {
   return `${it.mount_id}::${it.path}`;
 }
 
+function normalizeShelfItems(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of rawList) {
+    if (!raw || !raw.mount_id || !raw.path) continue;
+    const it = {
+      mount_id: String(raw.mount_id),
+      mount_name: String(raw.mount_name || raw.mount_id),
+      kind: String(raw.kind || 'node'),
+      path: String(raw.path),
+      name: String(raw.name || String(raw.path).split('/').filter(Boolean).pop() || raw.path),
+      is_dir: !!raw.is_dir,
+      size: Math.max(0, Number(raw.size) || 0),
+    };
+    const k = itemKey(it);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(it);
+  }
+  return out;
+}
+
+function normalizeShelfBookmarks(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const b of rawList) {
+    if (!b || !b.mount_id) continue;
+    const p = String(b.path || '/');
+    const k = `${b.mount_id}::${p}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({
+      mount_id: String(b.mount_id),
+      mount_name: String(b.mount_name || b.mount_id),
+      path: p,
+      created_at: Number(b.created_at) || 0,
+    });
+  }
+  return out;
+}
+
+function broadcastShelfSync(msg) {
+  if (!shelfSyncChannel) return;
+  try {
+    shelfSyncChannel.postMessage(msg);
+  } catch {}
+}
+
+function pruneSelectionForItems() {
+  const valid = new Set(items.map(itemKey));
+  for (const k of [...selectedKeys]) {
+    if (!valid.has(k)) selectedKeys.delete(k);
+  }
+  if (lastClickedIdx >= items.length) lastClickedIdx = items.length - 1;
+}
+
+function applyExternalShelfState(nextItems, nextBookmarks, nextUpdatedAt, persistLocal = false) {
+  const prevSig = JSON.stringify({ items, bookmarks });
+  if (Array.isArray(nextItems)) {
+    items = normalizeShelfItems(nextItems);
+    pruneSelectionForItems();
+  }
+  if (Array.isArray(nextBookmarks)) {
+    bookmarks = normalizeShelfBookmarks(nextBookmarks);
+  }
+  const ts = Number(nextUpdatedAt) || 0;
+  if (ts > shelfUpdatedAt) {
+    shelfUpdatedAt = ts;
+  }
+  if (persistLocal) {
+    saveJSON(STORAGE_KEY, items);
+    saveJSON(BOOKMARKS_KEY, bookmarks);
+    saveJSON(SHELF_META_KEY, { updated_at: shelfUpdatedAt });
+  }
+  const nextSig = JSON.stringify({ items, bookmarks });
+  if (nextSig !== prevSig) {
+    renderShelf();
+  }
+}
+
+function schedulePushShelfToServer() {
+  if (shelfPushTimer) clearTimeout(shelfPushTimer);
+  shelfPushTimer = setTimeout(() => {
+    shelfPushTimer = null;
+    pushShelfToServer();
+  }, 140);
+}
+
+async function pushShelfToServer() {
+  try {
+    const res = await api('/api/drive/shelf', {
+      method: 'PUT',
+      json: {
+        items,
+        bookmarks,
+        updated_at: shelfUpdatedAt,
+      },
+      skipNavAbort: true,
+    });
+    if (!res || !res.ok) return;
+    if (res.stale) {
+      applyExternalShelfState(res.items, res.bookmarks, res.updated_at, true);
+      broadcastShelfSync({
+        type: 'shelf-updated',
+        items,
+        bookmarks,
+        updated_at: shelfUpdatedAt,
+      });
+      return;
+    }
+    const srvTs = Number(res.updated_at) || 0;
+    if (srvTs > shelfUpdatedAt) {
+      shelfUpdatedAt = srvTs;
+      saveJSON(SHELF_META_KEY, { updated_at: shelfUpdatedAt });
+    }
+  } catch {}
+}
+
+async function pullShelfFromServer(initial = false) {
+  if (shelfPullInFlight) return;
+  shelfPullInFlight = true;
+  try {
+    const qs = (!initial && shelfUpdatedAt > 0) ? `?since=${encodeURIComponent(String(shelfUpdatedAt))}` : '';
+    const res = await api(`/api/drive/shelf${qs}`, { skipNavAbort: true, timeoutMs: 8000 });
+    if (!res || !res.ok || res.unchanged) return;
+    const srvTs = Number(res.updated_at) || 0;
+    if (srvTs > shelfUpdatedAt) {
+      applyExternalShelfState(res.items, res.bookmarks, srvTs, true);
+      broadcastShelfSync({
+        type: 'shelf-updated',
+        items,
+        bookmarks,
+        updated_at: shelfUpdatedAt,
+      });
+    } else if (initial && srvTs === 0 && (items.length > 0 || bookmarks.length > 0)) {
+      if (shelfUpdatedAt <= 0) {
+        shelfUpdatedAt = Date.now();
+        saveJSON(SHELF_META_KEY, { updated_at: shelfUpdatedAt });
+      }
+      schedulePushShelfToServer();
+    }
+  } catch {} finally {
+    shelfPullInFlight = false;
+  }
+}
+
+function reloadLocalShelfFromStorage() {
+  const prevUnit = transferUnit;
+  const prevRecentSig = JSON.stringify(recentDirs);
+  const localMetaTs = Number(loadJSON(SHELF_META_KEY, {})?.updated_at || 0) || 0;
+  const nextItems = normalizeShelfItems(loadJSON(STORAGE_KEY, []));
+  const nextBookmarks = normalizeShelfBookmarks(loadJSON(BOOKMARKS_KEY, []));
+  recentDirs = loadJSON(RECENT_KEY, []).filter((x) => x && x.mount_id && x.path);
+  transferUnit = loadTransferUnit();
+  const prevShelfSig = JSON.stringify({ items, bookmarks });
+  applyExternalShelfState(nextItems, nextBookmarks, localMetaTs, false);
+  if (JSON.stringify({ items, bookmarks }) === prevShelfSig && (transferUnit !== prevUnit || JSON.stringify(recentDirs) !== prevRecentSig)) {
+    renderShelf();
+  }
+}
+
+function scheduleShelfRemotePoll() {
+  const hidden = typeof document !== 'undefined' && document.hidden;
+  const wantMs = (!visible || hidden)
+    ? 0
+    : (expanded && (activeTab === 'basket' || activeTab === 'tools' || activeTab === 'transfers') ? 3500 : 7000);
+  if (wantMs === shelfRemotePollMs && shelfRemotePollTimer) return;
+  if (shelfRemotePollTimer) {
+    clearInterval(shelfRemotePollTimer);
+    shelfRemotePollTimer = null;
+  }
+  shelfRemotePollMs = wantMs;
+  if (wantMs > 0) {
+    shelfRemotePollTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        scheduleShelfRemotePoll();
+        return;
+      }
+      pullShelfFromServer(false);
+      // When no fast transfer poll is running, also lightly sync cross-device transfers
+      if (transferPollIntervalMs === 0) {
+        fetchTransferJobs(true);
+      }
+    }, wantMs);
+  }
+}
+
 function saveItems() {
+  shelfUpdatedAt = Math.max(Date.now(), shelfUpdatedAt + 1);
   saveJSON(STORAGE_KEY, items);
+  saveJSON(BOOKMARKS_KEY, bookmarks);
+  saveJSON(SHELF_META_KEY, { updated_at: shelfUpdatedAt });
+  broadcastShelfSync({
+    type: 'shelf-updated',
+    items,
+    bookmarks,
+    updated_at: shelfUpdatedAt,
+  });
+  schedulePushShelfToServer();
+}
+
+function saveBookmarks() {
+  shelfUpdatedAt = Math.max(Date.now(), shelfUpdatedAt + 1);
+  saveJSON(BOOKMARKS_KEY, bookmarks);
+  saveJSON(SHELF_META_KEY, { updated_at: shelfUpdatedAt });
+  broadcastShelfSync({
+    type: 'shelf-updated',
+    items,
+    bookmarks,
+    updated_at: shelfUpdatedAt,
+  });
+  schedulePushShelfToServer();
 }
 
 function loadPosition() {
@@ -244,11 +473,13 @@ async function fetchTransferJobs(silent = true) {
     const jobs = Array.isArray(res?.jobs) ? res.jobs : [];
     const nowRunning = new Set();
     let justCompleted = false;
+    const completedDestMountIds = new Set();
 
     for (const j of jobs) {
       if (j.status === 'running') nowRunning.add(j.id);
       if (prevRunningJobIds.has(j.id) && j.status === 'done') {
         justCompleted = true;
+        if (j.dest_mount_id) completedDestMountIds.add(j.dest_mount_id);
       }
     }
     prevRunningJobIds = nowRunning;
@@ -262,6 +493,10 @@ async function fetchTransferJobs(silent = true) {
           fr.contentWindow.postMessage({ type: 'omnipulse-drive-reload' }, window.location.origin);
         } catch {}
       }
+      broadcastShelfSync({
+        type: 'transfer-completed',
+        destMountIds: [...completedDestMountIds],
+      });
     }
 
     scheduleTransferPoll();
@@ -310,6 +545,9 @@ async function fetchArchiveJobs(silent = true) {
         } catch {}
       }
     }
+    if (reloadMountId) {
+      broadcastShelfSync({ type: 'archive-completed', mountId: reloadMountId });
+    }
 
     scheduleArchivePoll();
     if (visible) {
@@ -351,6 +589,7 @@ async function runArchiveJobAction(id, action) {
     if (action === 'cancel') toast('已取消归档任务', 'info');
     else if (action === 'clear_finished') toast('已清除已结束的压缩/解压记录', 'ok');
     scheduleArchivePoll();
+    broadcastShelfSync({ type: 'archive-updated' });
     renderShelf();
   } catch (err) {
     toast(err.message || '操作失败', 'err');
@@ -397,6 +636,7 @@ async function runTransferAction(id, action) {
     prevRunningJobIds = new Set(transferJobs.filter((j) => j.status === 'running').map((j) => j.id));
     notifyTransferCountChanged();
     scheduleTransferPoll();
+    broadcastShelfSync({ type: 'transfer-updated' });
     renderShelf();
     if (transferModalOpen) renderTransferModal();
   } catch (err) {
@@ -432,6 +672,7 @@ async function startCrossDriveTransfer(dragItems, target, mode = 'copy') {
     selectedModalJobId = job.id;
     notifyTransferCountChanged();
     scheduleTransferPoll();
+    broadcastShelfSync({ type: 'transfer-updated' });
     const verb = mode === 'move' ? '移动' : '复制';
     toast(`开始${verb} ${dragItems.length} 项到「${target.mountName}:${target.destDir || '/'}」（与中转篮独立运行）`, 'ok');
     renderShelf();
@@ -517,8 +758,10 @@ function addItemsToShelf(incoming) {
       added++;
     }
   }
-  saveItems();
-  renderShelf();
+  if (added > 0) {
+    saveItems();
+    renderShelf();
+  }
   if (shelfEl) {
     shelfEl.classList.remove('shelf-pulse');
     void shelfEl.offsetWidth;
@@ -555,14 +798,14 @@ function addBookmark(mountId, mountName, dirPath) {
   }
   bookmarks.unshift({ mount_id: mountId, mount_name: mountName || mountId, path: p, created_at: Date.now() });
   if (bookmarks.length > 24) bookmarks = bookmarks.slice(0, 24);
-  saveJSON(BOOKMARKS_KEY, bookmarks);
+  saveBookmarks();
   toast(`已收藏「${mountName}:${p}」`, 'ok');
   renderShelf();
 }
 
 function removeBookmark(idx) {
   bookmarks.splice(idx, 1);
-  saveJSON(BOOKMARKS_KEY, bookmarks);
+  saveBookmarks();
   renderShelf();
 }
 
@@ -581,7 +824,9 @@ function jumpToDriveLocation(mountKey, dirPath = '/') {
     return;
   }
   const m = mountsCache.find((x) => x.id === mountKey || x.mount_name === mountKey || x.node_id === mountKey);
-  navigateTo(`drive/${encodeURIComponent(m ? m.mount_name : mountKey)}`);
+  const base = `drive/${encodeURIComponent(m ? m.mount_name : mountKey)}`;
+  const target = (dirPath && dirPath !== '/') ? `${base}?path=${encodeURIComponent(dirPath)}` : base;
+  navigateTo(target);
 }
 
 function sendDriveIframeAction(action, extra = {}) {
@@ -1489,8 +1734,10 @@ function bindCollapsedEvents() {
       fetchTransferJobs(true);
     } else {
       activeTab = 'basket';
+      pullShelfFromServer(false);
     }
     expanded = true;
+    scheduleShelfRemotePoll();
     renderShelf();
   });
 }
@@ -1619,6 +1866,7 @@ function bindExpandedEvents() {
   if (collapseBtn) {
     collapseBtn.onclick = () => {
       expanded = false;
+      scheduleShelfRemotePoll();
       renderShelf();
     };
   }
@@ -1632,8 +1880,11 @@ function bindExpandedEvents() {
       else if (activeTab === 'progress') {
         fetchArchiveJobs(true);
         fetchTransferJobs(true);
+      } else if (activeTab === 'basket' || activeTab === 'tools') {
+        pullShelfFromServer(false);
       }
       scheduleArchivePoll();
+      scheduleShelfRemotePoll();
       renderShelf();
     };
   });
@@ -2285,6 +2536,7 @@ function handleWindowMessage(e) {
     }
     fetchArchiveJobs(true);
     scheduleArchivePoll();
+    broadcastShelfSync({ type: 'archive-updated' });
     if (visible) {
       if (!expanded || activeTab === 'progress') renderShelf();
       else updateShelfTabBadges();
@@ -2468,7 +2720,85 @@ export function clearActiveDriveContext() {
   else updateShelfTabBadges();
 }
 
+function bindCrossTabSyncListeners() {
+  if (shelfGlobalListenersBound) return;
+  shelfGlobalListenersBound = true;
+
+  // 1. Native localStorage 'storage' event: instant zero-latency sync across all tabs in the same browser
+  window.addEventListener('storage', (ev) => {
+    if (!ev || !ev.key) return;
+    if (
+      ev.key === STORAGE_KEY ||
+      ev.key === BOOKMARKS_KEY ||
+      ev.key === RECENT_KEY ||
+      ev.key === SPEED_UNIT_KEY ||
+      ev.key === SHELF_META_KEY
+    ) {
+      reloadLocalShelfFromStorage();
+      broadcastCrossTransfersToEmbed();
+      if (transferModalOpen) renderTransferModal();
+    }
+  });
+
+  // 2. BroadcastChannel: instant sync for basket, transfer progress wake-ups, and destination folder auto-reload
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      shelfSyncChannel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+      shelfSyncChannel.onmessage = (ev) => {
+        const msg = ev && ev.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'shelf-updated') {
+          applyExternalShelfState(msg.items, msg.bookmarks, msg.updated_at, false);
+        } else if (msg.type === 'transfer-updated') {
+          fetchTransferJobs(true);
+        } else if (msg.type === 'transfer-completed') {
+          fetchTransferJobs(true);
+          const ids = Array.isArray(msg.destMountIds) ? msg.destMountIds : [];
+          if (activeDriveContext.mountId && ids.includes(activeDriveContext.mountId)) {
+            const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+            if (fr && fr.contentWindow) {
+              try {
+                fr.contentWindow.postMessage({ type: 'omnipulse-drive-reload' }, window.location.origin);
+              } catch {}
+            }
+          }
+        } else if (msg.type === 'archive-updated') {
+          fetchArchiveJobs(true);
+        } else if (msg.type === 'archive-completed') {
+          fetchArchiveJobs(true);
+          if (msg.mountId && activeDriveContext.mountId === msg.mountId) {
+            const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+            if (fr && fr.contentWindow) {
+              try {
+                fr.contentWindow.postMessage({ type: 'omnipulse-drive-reload' }, window.location.origin);
+              } catch {}
+            }
+          }
+        }
+      };
+    } catch {}
+  }
+
+  // 3. Tab activation / focus reconciliation (catches cross-device updates & suspended tabs immediately)
+  const onResume = () => {
+    if (typeof document !== 'undefined' && document.hidden) {
+      scheduleShelfRemotePoll();
+      return;
+    }
+    reloadLocalShelfFromStorage();
+    if (visible) {
+      pullShelfFromServer(false);
+      fetchTransferJobs(true);
+      fetchArchiveJobs(true);
+    }
+    scheduleShelfRemotePoll();
+  };
+  document.addEventListener('visibilitychange', onResume);
+  window.addEventListener('focus', onResume);
+}
+
 export function initDriveShelf() {
+  bindCrossTabSyncListeners();
   if (shelfEl && shelfEl.isConnected) return;
   shelfEl = document.createElement('div');
   shelfEl.id = 'opDriveShelf';
@@ -2527,8 +2857,10 @@ export function initDriveShelf() {
   }, true);
 
   renderShelf();
+  pullShelfFromServer(true);
   fetchTransferJobs(true);
   fetchArchiveJobs(true);
+  scheduleShelfRemotePoll();
 }
 
 export function setDriveShelfVisible(show) {
@@ -2538,8 +2870,11 @@ export function setDriveShelfVisible(show) {
     shelfEl.classList.toggle('hidden', !visible);
     if (visible) {
       clampShelfIntoViewport();
+      reloadLocalShelfFromStorage();
+      pullShelfFromServer(false);
       fetchTransferJobs(true);
       fetchArchiveJobs(true);
     }
   }
+  scheduleShelfRemotePoll();
 }

@@ -97,6 +97,16 @@ func (s *Server) serveEmbeddedDriveFastShell(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	rawInit := strings.TrimSpace(r.URL.Query().Get("initPath"))
+	if rawInit == "" {
+		rawInit = strings.TrimSpace(r.URL.Query().Get("path"))
+	}
+	initRel, initOK := cleanCloudFMPath(rawInit)
+	initNorm := "/"
+	if initOK && initRel != "" {
+		initNorm = "/" + initRel
+	}
+
 	// Fetch the 4 tiny JSON boot payloads from the Agent in parallel within one single HTTP RTT
 	preload := map[string]drivePreloadItem{
 		"/api/auth/status": {
@@ -109,13 +119,14 @@ func (s *Server) serveEmbeddedDriveFastShell(w http.ResponseWriter, r *http.Requ
 	pctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
+	listQuery := url.Values{"path": {initNorm}}.Encode()
 	targets := []struct {
 		key   string
 		path  string
 		query string
 	}{
 		{"/api/disk", "/api/disk", ""},
-		{"/api/list?path=/", "/api/list", "path=/"},
+		{"/api/list?path=" + initNorm, "/api/list", listQuery},
 		{"/api/pinned", "/api/pinned", ""},
 		{"/api/tasks", "/api/tasks", ""},
 	}
@@ -124,6 +135,9 @@ func (s *Server) serveEmbeddedDriveFastShell(w http.ResponseWriter, r *http.Requ
 		go func(key, p, q string) {
 			defer wg.Done()
 			if st, body, ok := s.proxyDriveJSONGet(pctx, nodeID, p, q); ok {
+				if p == "/api/list" && st >= 300 {
+					return
+				}
 				pmu.Lock()
 				preload[key] = drivePreloadItem{Status: st, Body: string(body)}
 				pmu.Unlock()
@@ -142,8 +156,8 @@ func (s *Server) serveEmbeddedDriveFastShell(w http.ResponseWriter, r *http.Requ
 
 	basePrefix := "/embed/drive/" + nodeID
 	inject := fmt.Sprintf(
-		`<script>window.__OP_DRIVE_BASE=%q;window.__OP_DRIVE_MOUNT_NAME=%q;window.__OP_DRIVE_MOUNT_ID=%q;window.__OP_PRELOAD=%s;</script><script>%s</script><style>%s</style>`,
-		basePrefix, mountName, mountID, safePreload, safeJS, safeCSS,
+		`<script>window.__OP_DRIVE_BASE=%q;window.__OP_DRIVE_MOUNT_NAME=%q;window.__OP_DRIVE_MOUNT_ID=%q;window.__OP_INIT_PATH=%q;window.__OP_PRELOAD=%s;</script><script>%s</script><style>%s</style>`,
+		basePrefix, mountName, mountID, initNorm, safePreload, safeJS, safeCSS,
 	)
 
 	htmlStr := string(htmlBytes)

@@ -72,6 +72,18 @@ func (c *cloudCrossDriveFS) Delete(ctx context.Context, relPath string) error {
 	return c.prov.Delete(ctx, relPath)
 }
 
+func (c *cloudCrossDriveFS) Rename(ctx context.Context, oldRel, newRel string) error {
+	return c.prov.Rename(ctx, oldRel, newRel)
+}
+
+func (c *cloudCrossDriveFS) NativeCopyFile(ctx context.Context, srcRel, dstRel string) (bool, error) {
+	cp, ok := c.prov.(drive.NativeCopyCloudProvider)
+	if !ok {
+		return false, nil
+	}
+	return true, cp.CopyFile(ctx, srcRel, dstRel)
+}
+
 // ---- Node (Agent RPC) adapter ----
 
 type nodeCrossDriveFS struct {
@@ -696,14 +708,16 @@ func pickUniqueTransferName(baseName string, existing map[string]bool) string {
 	return cand
 }
 
-func ensureCrossParentDirs(ctx context.Context, fs crossDriveFS, fullRel string) {
-	dir := path.Dir(fullRel)
-	if dir == "." || dir == "/" || dir == "" {
+func markEnsuredDirPrefixes(ensured map[string]bool, dirRel string) {
+	if ensured == nil {
 		return
 	}
-	parts := strings.Split(dir, "/")
+	clean, ok := cleanCloudFMPath(dirRel)
+	if !ok || clean == "" {
+		return
+	}
 	acc := ""
-	for _, p := range parts {
+	for _, p := range strings.Split(clean, "/") {
 		if p == "" {
 			continue
 		}
@@ -712,19 +726,59 @@ func ensureCrossParentDirs(ctx context.Context, fs crossDriveFS, fullRel string)
 		} else {
 			acc += "/" + p
 		}
-		_ = fs.Mkdir(ctx, acc)
+		ensured[acc] = true
 	}
 }
 
+func ensureCrossDir(ctx context.Context, fs crossDriveFS, dirRel string, ensured map[string]bool) error {
+	clean, ok := cleanCloudFMPath(dirRel)
+	if !ok || clean == "" {
+		return nil
+	}
+	if ensured != nil && ensured[clean] {
+		return nil
+	}
+	acc := ""
+	for _, p := range strings.Split(clean, "/") {
+		if p == "" {
+			continue
+		}
+		if acc == "" {
+			acc = p
+		} else {
+			acc += "/" + p
+		}
+		if ensured != nil && ensured[acc] {
+			continue
+		}
+		if err := fs.Mkdir(ctx, acc); err != nil {
+			return err
+		}
+		if ensured != nil {
+			ensured[acc] = true
+		}
+	}
+	return nil
+}
+
+func ensureCrossParentDirs(ctx context.Context, fs crossDriveFS, fullRel string, ensured map[string]bool) error {
+	dir := path.Dir(fullRel)
+	if dir == "." || dir == "/" || dir == "" {
+		return nil
+	}
+	return ensureCrossDir(ctx, fs, dir, ensured)
+}
+
 type plannedTransferUnit struct {
-	srcMount   *storage.DriveMountRecord
-	srcFS      crossDriveFS
-	srcRel     string
-	dstRel     string
-	isDir      bool
-	sameNode   bool
-	rootDelete bool // delete this top-level source after successful move
-	fileItem   *driveTransferFileItem
+	srcMount      *storage.DriveMountRecord
+	srcFS         crossDriveFS
+	srcRel        string
+	dstRel        string
+	isDir         bool
+	sameNode      bool
+	sameCloudMove bool
+	rootDelete    bool // delete this top-level source after successful move
+	fileItem      *driveTransferFileItem
 }
 
 func (s *Server) expandTransferPlan(
@@ -732,6 +786,7 @@ func (s *Server) expandTransferPlan(
 	srcMount *storage.DriveMountRecord,
 	srcFS crossDriveFS,
 	dstMount *storage.DriveMountRecord,
+	mode string,
 	srcRel, dstRel, displayName string,
 	isDir bool,
 	knownSize int64,
@@ -749,7 +804,9 @@ func (s *Server) expandTransferPlan(
 		return fmt.Errorf("单次跨盘传输文件数超过上限 (%d)", crossDriveMaxItems)
 	}
 	sameNode := srcMount.Kind == "node" && dstMount.Kind == "node" && srcMount.NodeID == dstMount.NodeID
-	if !isDir || sameNode {
+	sameCloudMove := mode == "move" && srcMount.Kind != "node" && dstMount.Kind != "node" &&
+		srcMount.ID == dstMount.ID && (dstMount.Kind == "gdrive" || dstMount.Kind == "onedrive")
+	if !isDir || sameNode || sameCloudMove {
 		sz := knownSize
 		if sz < 0 {
 			sz = 0
@@ -766,13 +823,14 @@ func (s *Server) expandTransferPlan(
 			Status:       "queued",
 		}
 		*units = append(*units, plannedTransferUnit{
-			srcMount: srcMount,
-			srcFS:    srcFS,
-			srcRel:   srcRel,
-			dstRel:   dstRel,
-			isDir:    isDir,
-			sameNode: sameNode,
-			fileItem: fi,
+			srcMount:      srcMount,
+			srcFS:         srcFS,
+			srcRel:        srcRel,
+			dstRel:        dstRel,
+			isDir:         isDir,
+			sameNode:      sameNode,
+			sameCloudMove: sameCloudMove,
+			fileItem:      fi,
 		})
 		*fileCount++
 		return nil
@@ -816,7 +874,7 @@ func (s *Server) expandTransferPlan(
 			}
 		}
 		childDst := dstRel + "/" + ch.Name
-		if err := s.expandTransferPlan(ctx, srcMount, srcFS, dstMount, childSrc, childDst, ch.Name, ch.IsDir, ch.Size, depth+1, units, fileCount); err != nil {
+		if err := s.expandTransferPlan(ctx, srcMount, srcFS, dstMount, mode, childSrc, childDst, ch.Name, ch.IsDir, ch.Size, depth+1, units, fileCount); err != nil {
 			return err
 		}
 	}
@@ -906,7 +964,9 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 
 		// 1. Pre-check destination names to avoid clobbering existing files/folders
 		existingNames := make(map[string]bool)
+		ensuredDirs := make(map[string]bool)
 		if entries, lErr := dstFS.List(ctx, dstRelDir); lErr == nil {
+			markEnsuredDirPrefixes(ensuredDirs, dstRelDir)
 			for _, e := range entries {
 				existingNames[e.Name] = true
 			}
@@ -986,14 +1046,14 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 			}
 
 			startIdx := len(units)
-			if err := s.expandTransferPlan(ctx, srcMount, srcFS, dstMount, srcRel, dstRel, targetName, it.IsDir, knownSize, 0, &units, &fileCount); err != nil {
+			if err := s.expandTransferPlan(ctx, srcMount, srcFS, dstMount, job.Mode, srcRel, dstRel, targetName, it.IsDir, knownSize, 0, &units, &fileCount); err != nil {
 				if errors.Is(err, context.Canceled) {
 					break
 				}
 				errs = append(errs, fmt.Sprintf("%s: %s", baseName, err.Error()))
 				continue
 			}
-			if job.Mode == "move" && len(units) > startIdx {
+			if job.Mode == "move" && len(units) > startIdx && !units[startIdx].sameNode && !units[startIdx].sameCloudMove {
 				sub := make([]*driveTransferFileItem, 0, len(units)-startIdx)
 				for _, u := range units[startIdx:] {
 					sub = append(sub, u.fileItem)
@@ -1013,7 +1073,7 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 		manifest := make([]*driveTransferFileItem, 0, len(units))
 		for _, u := range units {
 			manifest = append(manifest, u.fileItem)
-			if !u.isDir || u.sameNode {
+			if !u.isDir || u.sameNode || u.sameCloudMove {
 				totalWorkFiles++
 				totalBytes += u.fileItem.Size
 			}
@@ -1063,36 +1123,71 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 						job.recordBytes(fi, fi.Size, true)
 					}
 				}
-			} else if u.isDir {
-				uErr = dstFS.Mkdir(ctx, u.dstRel)
-			} else {
-				rc, sz, oErr := u.srcFS.OpenRead(ctx, u.srcRel)
-				if oErr != nil {
-					uErr = oErr
-				} else {
-					if sz > 0 && fi.Size != sz {
-						job.mu.Lock()
-						job.BytesTotal += (sz - fi.Size)
-						fi.Size = sz
-						job.CurrentFileSize = sz
-						job.mu.Unlock()
+			} else if u.sameCloudMove {
+				if cFS, ok := dstFS.(*cloudCrossDriveFS); ok {
+					if mErr := ensureCrossParentDirs(ctx, dstFS, u.dstRel, ensuredDirs); mErr != nil {
+						uErr = mErr
+					} else if rErr := cFS.Rename(ctx, u.srcRel, u.dstRel); rErr != nil {
+						uErr = rErr
+					} else if fi.Size > 0 {
+						job.recordBytes(fi, fi.Size, true)
 					}
-					if sz > crossDriveMaxFileBytes {
-						_ = rc.Close()
-						uErr = fmt.Errorf("单文件超过跨盘传输上限 (%s)", formatCloudSize(crossDriveMaxFileBytes))
+				} else {
+					uErr = fmt.Errorf("云盘不支持原生移动")
+				}
+			} else if u.isDir {
+				uErr = ensureCrossDir(ctx, dstFS, u.dstRel, ensuredDirs)
+			} else {
+				// Fast path: server-side file copy within the same cloud mount (e.g. Google Drive files.copy)
+				usedNativeCopy := false
+				if u.srcMount.ID == dstMount.ID {
+					if cFS, ok := dstFS.(*cloudCrossDriveFS); ok {
+						if mErr := ensureCrossParentDirs(ctx, dstFS, u.dstRel, ensuredDirs); mErr != nil {
+							uErr = mErr
+							usedNativeCopy = true
+						} else if supported, cErr := cFS.NativeCopyFile(ctx, u.srcRel, u.dstRel); supported {
+							usedNativeCopy = true
+							uErr = cErr
+							if cErr == nil && fi.Size > 0 {
+								job.recordBytes(fi, fi.Size, true)
+							}
+						}
+					}
+				}
+				if !usedNativeCopy {
+					rc, sz, oErr := u.srcFS.OpenRead(ctx, u.srcRel)
+					if oErr != nil {
+						uErr = oErr
 					} else {
-						if _, isNodeDst := dstFS.(*nodeCrossDriveFS); !isNodeDst {
-							ensureCrossParentDirs(ctx, dstFS, u.dstRel)
+						if sz > 0 && fi.Size != sz {
+							job.mu.Lock()
+							job.BytesTotal += (sz - fi.Size)
+							fi.Size = sz
+							job.CurrentFileSize = sz
+							job.mu.Unlock()
 						}
-						pr := &transferProgressReader{
-							ctx: ctx,
-							job: job,
-							fi:  fi,
-							r:   io.LimitReader(rc, crossDriveMaxFileBytes),
+						if sz > crossDriveMaxFileBytes {
+							_ = rc.Close()
+							uErr = fmt.Errorf("单文件超过跨盘传输上限 (%s)", formatCloudSize(crossDriveMaxFileBytes))
+						} else {
+							if _, isNodeDst := dstFS.(*nodeCrossDriveFS); !isNodeDst {
+								if mErr := ensureCrossParentDirs(ctx, dstFS, u.dstRel, ensuredDirs); mErr != nil {
+									_ = rc.Close()
+									uErr = mErr
+								}
+							}
+							if uErr == nil {
+								pr := &transferProgressReader{
+									ctx: ctx,
+									job: job,
+									fi:  fi,
+									r:   io.LimitReader(rc, crossDriveMaxFileBytes),
+								}
+								wErr := dstFS.WriteFile(ctx, u.dstRel, pr, sz)
+								_ = rc.Close()
+								uErr = wErr
+							}
 						}
-						wErr := dstFS.WriteFile(ctx, u.dstRel, pr, sz)
-						_ = rc.Close()
-						uErr = wErr
 					}
 				}
 			}
@@ -1122,7 +1217,7 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 				fi.Done = fi.Size
 				job.BytesDone += diff
 			}
-			if !u.isDir || u.sameNode {
+			if !u.isDir || u.sameNode || u.sameCloudMove {
 				job.DoneFiles++
 			}
 			job.mu.Unlock()
@@ -1363,5 +1458,224 @@ func (s *Server) handleDriveTransferAction(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "job_id": newJob.ID, "job": newJob.snapshot()})
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported action"})
+	}
+}
+
+// ==================== Cross-Device / Multi-Tab Drive Shelf Sync (/api/drive/shelf) ====================
+
+const (
+	driveShelfKVKey        = "drive_shelf_state_v1"
+	driveShelfMaxItems     = 500
+	driveShelfMaxBookmarks = 50
+)
+
+type driveShelfItem struct {
+	MountID   string `json:"mount_id"`
+	MountName string `json:"mount_name"`
+	Kind      string `json:"kind"`
+	Path      string `json:"path"`
+	Name      string `json:"name"`
+	IsDir     bool   `json:"is_dir"`
+	Size      int64  `json:"size,omitempty"`
+}
+
+type driveShelfBookmark struct {
+	MountID   string `json:"mount_id"`
+	MountName string `json:"mount_name"`
+	Path      string `json:"path"`
+	CreatedAt int64  `json:"created_at,omitempty"`
+}
+
+type driveShelfState struct {
+	Items     []driveShelfItem     `json:"items"`
+	Bookmarks []driveShelfBookmark `json:"bookmarks"`
+	UpdatedAt int64                `json:"updated_at"`
+}
+
+func sanitizeDriveShelfItems(in []driveShelfItem) []driveShelfItem {
+	out := make([]driveShelfItem, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, it := range in {
+		mid := strings.TrimSpace(it.MountID)
+		p := strings.TrimSpace(it.Path)
+		if mid == "" || p == "" {
+			continue
+		}
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		name := strings.TrimSpace(it.Name)
+		if name == "" {
+			name = path.Base(p)
+		}
+		key := mid + "::" + p
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		mname := strings.TrimSpace(it.MountName)
+		if mname == "" {
+			mname = mid
+		}
+		kind := strings.TrimSpace(it.Kind)
+		if kind == "" {
+			kind = "node"
+		}
+		sz := it.Size
+		if sz < 0 {
+			sz = 0
+		}
+		out = append(out, driveShelfItem{
+			MountID:   mid,
+			MountName: mname,
+			Kind:      kind,
+			Path:      p,
+			Name:      name,
+			IsDir:     it.IsDir,
+			Size:      sz,
+		})
+		if len(out) >= driveShelfMaxItems {
+			break
+		}
+	}
+	return out
+}
+
+func sanitizeDriveShelfBookmarks(in []driveShelfBookmark) []driveShelfBookmark {
+	out := make([]driveShelfBookmark, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, b := range in {
+		mid := strings.TrimSpace(b.MountID)
+		p := strings.TrimSpace(b.Path)
+		if mid == "" {
+			continue
+		}
+		if p == "" {
+			p = "/"
+		}
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		key := mid + "::" + p
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		mname := strings.TrimSpace(b.MountName)
+		if mname == "" {
+			mname = mid
+		}
+		out = append(out, driveShelfBookmark{
+			MountID:   mid,
+			MountName: mname,
+			Path:      p,
+			CreatedAt: b.CreatedAt,
+		})
+		if len(out) >= driveShelfMaxBookmarks {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Server) loadDriveShelfStateLocked() driveShelfState {
+	st := driveShelfState{
+		Items:     []driveShelfItem{},
+		Bookmarks: []driveShelfBookmark{},
+	}
+	raw, ok, err := s.store.GetKV(driveShelfKVKey)
+	if err != nil || !ok || strings.TrimSpace(raw) == "" {
+		return st
+	}
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return driveShelfState{Items: []driveShelfItem{}, Bookmarks: []driveShelfBookmark{}}
+	}
+	if st.Items == nil {
+		st.Items = []driveShelfItem{}
+	}
+	if st.Bookmarks == nil {
+		st.Bookmarks = []driveShelfBookmark{}
+	}
+	return st
+}
+
+func (s *Server) handleDriveShelf(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		since, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("since")), 10, 64)
+		s.shelfMu.Lock()
+		st := s.loadDriveShelfStateLocked()
+		s.shelfMu.Unlock()
+		if since > 0 && st.UpdatedAt <= since {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"unchanged":  true,
+				"updated_at": st.UpdatedAt,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"items":      st.Items,
+			"bookmarks":  st.Bookmarks,
+			"updated_at": st.UpdatedAt,
+		})
+
+	case http.MethodPut, http.MethodPost:
+		var req struct {
+			Items     *[]driveShelfItem     `json:"items"`
+			Bookmarks *[]driveShelfBookmark `json:"bookmarks"`
+			UpdatedAt int64                 `json:"updated_at"`
+			Force     bool                  `json:"force"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+			return
+		}
+		s.shelfMu.Lock()
+		cur := s.loadDriveShelfStateLocked()
+		// Reject stale overwrite unless forced; return latest state so caller reconciles cleanly.
+		if !req.Force && req.UpdatedAt > 0 && cur.UpdatedAt > req.UpdatedAt {
+			s.shelfMu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":         true,
+				"stale":      true,
+				"items":      cur.Items,
+				"bookmarks":  cur.Bookmarks,
+				"updated_at": cur.UpdatedAt,
+			})
+			return
+		}
+		if req.Items != nil {
+			cur.Items = sanitizeDriveShelfItems(*req.Items)
+		}
+		if req.Bookmarks != nil {
+			cur.Bookmarks = sanitizeDriveShelfBookmarks(*req.Bookmarks)
+		}
+		nowMs := time.Now().UnixMilli()
+		nextTS := req.UpdatedAt
+		if nextTS < nowMs {
+			nextTS = nowMs
+		}
+		if nextTS <= cur.UpdatedAt {
+			nextTS = cur.UpdatedAt + 1
+		}
+		cur.UpdatedAt = nextTS
+		raw, _ := json.Marshal(cur)
+		err := s.store.SetKV(driveShelfKVKey, string(raw))
+		s.shelfMu.Unlock()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存中转篮状态失败: " + err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"items":      cur.Items,
+			"bookmarks":  cur.Bookmarks,
+			"updated_at": cur.UpdatedAt,
+		})
+
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
