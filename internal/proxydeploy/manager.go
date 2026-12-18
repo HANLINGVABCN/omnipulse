@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/HANLINGVABCN/omnipulse/internal/binfetch"
 	"github.com/HANLINGVABCN/omnipulse/internal/procadopt"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
@@ -157,19 +156,9 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 		return err
 	}
 
-	baseURL := m.masterBaseURL
-	certPin := m.certSHA256
-	insecure := m.insecureTLS
 	m.mu.Unlock()
 
-	binRes, err := binfetch.EnsureBinary(ctx, binfetch.Options{
-		MasterBaseURL:      baseURL,
-		CertSHA256:         certPin,
-		InsecureSkipVerify: insecure,
-		BinDir:             filepath.Join(m.dataDir, "bin"),
-		RemoteName:         binfetch.PlatformRemoteName("sing-box"),
-		LocalName:          "sing-box",
-	})
+	binRes, err := m.ensureSingBoxBinary(ctx)
 	if err != nil {
 		m.mu.Lock()
 		m.protocols = protos
@@ -190,8 +179,8 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	}
 	stateHash := procadopt.HashStrings(hashParts...)
 
-	// Zero-downtime OTA adopt: if sing-box survived agent syscall.Exec with identical config & certs, adopt it untouched!
-	if !m.running {
+	// Zero-downtime OTA adopt: if sing-box survived agent syscall.Exec with identical config, binary & certs, adopt it untouched!
+	if !m.running && !binRes.Updated {
 		if pid, ok := procadopt.TryAdopt(m.statePath(), binRes.Path, stateHash); ok {
 			m.running = true
 			m.protocols = protos

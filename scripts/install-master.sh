@@ -8,8 +8,10 @@ SERVICE_FILE="/etc/systemd/system/omnipulse-master.service"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." 2>/dev/null && pwd || echo "${SCRIPT_DIR}")"
 VERSION="latest"
+SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.9}"
 ACTION="install"
 FORCE_REMOTE=0
+SYNC_DEPS=0
 
 usage() {
   cat << 'USAGE'
@@ -18,6 +20,7 @@ OmniPulse Master 本地安装 / 升级 / 卸载脚本
 用法:
   sudo bash scripts/install-master.sh                    # 安装（优先使用本地 dist/ 文件；无本地文件时自动拉取 Release）
   sudo bash scripts/install-master.sh --upgrade          # 从 GitHub Releases 拉取最新版升级（保留全部数据与配置）
+  sudo bash scripts/install-master.sh --sync-deps        # 同步/更新 dist/ 中第三方运行组件（如 sing-box 双架构）
   sudo bash scripts/install-master.sh --version v1.0.1   # 安装或升级到指定 Release 版本
   sudo bash scripts/install-master.sh --uninstall        # 卸载服务与二进制（默认保留 /opt/omnipulse/data 数据）
 USAGE
@@ -28,6 +31,10 @@ while [ $# -gt 0 ]; do
     --upgrade|-u)
       ACTION="upgrade"
       FORCE_REMOTE=1
+      shift
+      ;;
+    --sync-deps)
+      SYNC_DEPS=1
       shift
       ;;
     --uninstall)
@@ -179,6 +186,42 @@ else
   install -m 0755 "${TMP_DIR}/omnipulse-linux-arm64" "${BASE_DIR}/dist/omnipulse-linux-arm64.new"
   mv -f "${BASE_DIR}/dist/omnipulse-linux-arm64.new" "${BASE_DIR}/dist/omnipulse-linux-arm64"
   merge_checksums "${TMP_DIR}/checksums.sha256" "${BASE_DIR}/dist/checksums.sha256"
+fi
+
+# 2. 按需补齐中枢分发目录的 sing-box 双架构（首次缺失或显式传 --sync-deps 时自动从官方 Releases 拉取）
+if command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
+  NEED_SB_SYNC=0
+  if [ "$SYNC_DEPS" -eq 1 ]; then
+    NEED_SB_SYNC=1
+  elif [ -z "$LOCAL_DIST" ] && { [ ! -x "${BASE_DIR}/dist/sing-box-linux-amd64" ] || [ ! -x "${BASE_DIR}/dist/sing-box-linux-arm64" ]; }; then
+    NEED_SB_SYNC=1
+  fi
+  if [ "$NEED_SB_SYNC" -eq 1 ]; then
+    SB_TMP="$(mktemp -d)"
+    SB_SUMS="${SB_TMP}/sb.sha256"
+    : > "$SB_SUMS"
+    echo "📦 正在同步中枢分发组件 sing-box v${SINGBOX_VERSION} (amd64 / arm64)..."
+    for SB_ARCH in amd64 arm64; do
+      if [ "$SYNC_DEPS" -eq 0 ] && [ -x "${BASE_DIR}/dist/sing-box-linux-${SB_ARCH}" ]; then
+        continue
+      fi
+      SB_URL="https://github.com/SagerNet/sing-box/releases/download/v${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION}-linux-${SB_ARCH}.tar.gz"
+      echo "   ↓ sing-box-linux-${SB_ARCH}"
+      if curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${SB_TMP}/sb-${SB_ARCH}.tar.gz" "$SB_URL" \
+        && tar -xzf "${SB_TMP}/sb-${SB_ARCH}.tar.gz" -C "$SB_TMP" \
+        && [ -f "${SB_TMP}/sing-box-${SINGBOX_VERSION}-linux-${SB_ARCH}/sing-box" ]; then
+        install -m 0755 "${SB_TMP}/sing-box-${SINGBOX_VERSION}-linux-${SB_ARCH}/sing-box" "${BASE_DIR}/dist/sing-box-linux-${SB_ARCH}.new"
+        mv -f "${BASE_DIR}/dist/sing-box-linux-${SB_ARCH}.new" "${BASE_DIR}/dist/sing-box-linux-${SB_ARCH}"
+        (cd "${BASE_DIR}/dist" && sha256sum "sing-box-linux-${SB_ARCH}") >> "$SB_SUMS"
+      else
+        echo "   ⚠️  sing-box-linux-${SB_ARCH} 拉取跳过（子机在需要时仍会自动从 GitHub 官方兜底下载）" >&2
+      fi
+    done
+    if [ -s "$SB_SUMS" ]; then
+      merge_checksums "$SB_SUMS" "${BASE_DIR}/dist/checksums.sha256"
+    fi
+    rm -rf "$SB_TMP"
+  fi
 fi
 
 install -m 0755 "${BASE_DIR}/dist/omnipulse-linux-${ARCH}" "${BIN_PATH}.new"
