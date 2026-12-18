@@ -172,9 +172,17 @@ func (s *Server) filterActiveDailyReports(recs []storage.DailyReportRecord) []st
 			delProfs[pf.NodeID+"\x00"+pf.ProfileID] = true
 		}
 	}
+	unenrolledNodes := make(map[string]bool)
+	if allNodes, nErr := s.store.ListNodes(s.cfg.TenantID, ""); nErr == nil {
+		for _, n := range allNodes {
+			if !n.IsIPCareEnabled() {
+				unenrolledNodes[n.ID] = true
+			}
+		}
+	}
 	out := make([]storage.DailyReportRecord, 0, len(recs))
 	for _, rec := range recs {
-		if delNodes[rec.NodeID] || delProfs[rec.NodeID+"\x00"+rec.ProfileID] {
+		if delNodes[rec.NodeID] || delProfs[rec.NodeID+"\x00"+rec.ProfileID] || unenrolledNodes[rec.NodeID] {
 			continue
 		}
 		out = append(out, rec)

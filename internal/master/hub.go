@@ -657,14 +657,30 @@ func (h *Hub) IngestHeartbeat(hb protocol.HeartbeatPayload) {
 		h.RecordMetricsSample(hb.NodeID, hb.SysMetrics)
 	}
 	prevNode, _ := h.store.GetNodeByID(h.cfg.TenantID, hb.NodeID)
+	needResyncEmptyProfiles := false
+	if prevNode != nil && !prevNode.IsIPCareEnabled() {
+		if len(hb.Profiles) > 0 {
+			hb.Profiles = nil
+			needResyncEmptyProfiles = true
+		}
+		if len(prevNode.Profiles) > 0 {
+			_ = h.store.ClearNodeRuntimeProfiles(h.cfg.TenantID, hb.NodeID)
+		}
+	}
 	if err := h.store.UpsertHeartbeat(h.cfg.TenantID, hb, time.Now().UTC()); err != nil && h.logger != nil {
 		h.logger.Error("upsert heartbeat failed", "node_id", hb.NodeID, "error", err)
 	}
 	h.ingestHubHeartbeat(prevNode, hb)
+	if needResyncEmptyProfiles {
+		go func(id string) { _ = h.PushConfigSync(id) }(hb.NodeID)
+	}
 }
 
 func (h *Hub) IngestProbeResult(pr protocol.ProbeResultPayload) {
 	h.clearPendingTask(pr.NodeID, "probe")
+	if node, err := h.store.GetNodeByID(h.cfg.TenantID, pr.NodeID); err == nil && !node.IsIPCareEnabled() {
+		return
+	}
 	prev, _ := h.store.GetLatestSnapshot(h.cfg.TenantID, pr.NodeID, pr.ProfileID)
 	if err := h.store.SaveProbeResult(h.cfg.TenantID, pr); err != nil {
 		if h.logger != nil {
@@ -689,6 +705,9 @@ func (h *Hub) IngestMaintenanceEvent(ev protocol.MaintenanceEventPayload) {
 	} else {
 		h.clearPendingTask(ev.NodeID, "google_remediate")
 	}
+	if node, err := h.store.GetNodeByID(h.cfg.TenantID, ev.NodeID); err == nil && !node.IsIPCareEnabled() {
+		return
+	}
 	if err := h.store.SaveMaintenanceEvent(h.cfg.TenantID, ev); err != nil && h.logger != nil {
 		h.logger.Error("save maintenance event failed", "node_id", ev.NodeID, "error", err)
 		return
@@ -697,6 +716,9 @@ func (h *Hub) IngestMaintenanceEvent(ev protocol.MaintenanceEventPayload) {
 }
 
 func (h *Hub) IngestIPChanged(ev protocol.IPChangedPayload) {
+	if node, err := h.store.GetNodeByID(h.cfg.TenantID, ev.NodeID); err == nil && !node.IsIPCareEnabled() {
+		return
+	}
 	nodeAlias, _ := h.lookupProfileMeta(ev.NodeID, ev.ProfileID)
 	al := h.diffEng.EvaluateIPChange(nodeAlias, ev)
 	_ = h.store.SaveAlert(al)
@@ -852,6 +874,16 @@ func (h *Hub) PushConfigSync(nodeID string) error {
 	alias, tags, rev, profiles, err := h.store.GetNodeConfig(h.cfg.TenantID, nodeID)
 	if err != nil {
 		return err
+	}
+	if nodeType != "proxy" {
+		if node, nErr := h.store.GetNodeByID(h.cfg.TenantID, nodeID); nErr == nil && !node.IsIPCareEnabled() {
+			// When IP Care is disabled on an agent machine, always push empty profiles so the
+			// agent stops all IP probe/remediation/maintenance loops cleanly.
+			profiles = []config.ProfileConfig{}
+			if len(node.Profiles) > 0 {
+				_ = h.store.ClearNodeRuntimeProfiles(h.cfg.TenantID, nodeID)
+			}
+		}
 	}
 	payload := protocol.ConfigSyncPayload{
 		Revision:  rev,
@@ -1039,12 +1071,28 @@ func (h *Hub) SendCommand(nodeID string, cmd protocol.CommandPayload) error {
 	return nil
 }
 
+func isIPCareCommandAction(act protocol.CommandAction) bool {
+	switch act {
+	case protocol.CmdTriggerProbe,
+		protocol.CmdTriggerMaintenance,
+		protocol.CmdTriggerIPMaintenance,
+		protocol.CmdSetMaintenanceMode:
+		return true
+	default:
+		return false
+	}
+}
+
 func (h *Hub) BatchCommand(tag string, cmd protocol.CommandPayload) (sent int, failed []string, err error) {
 	nodes, err := h.store.ListNodes(h.cfg.TenantID, tag)
 	if err != nil {
 		return 0, nil, err
 	}
+	ipCareOnly := isIPCareCommandAction(cmd.Action)
 	for _, n := range nodes {
+		if ipCareOnly && !n.IsIPCareEnabled() {
+			continue
+		}
 		if sendErr := h.SendCommand(n.ID, cmd); sendErr != nil {
 			failed = append(failed, n.ID)
 		} else {

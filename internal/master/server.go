@@ -1321,13 +1321,10 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 	if reg == "" {
 		reg = strings.TrimSpace(req.DefaultRegion)
 	}
-	res, err := s.ProvisionNode(req.NodeID, req.NodeType, req.Alias, req.Tags, reg, req.MaintenanceMode, req.ProxyURL, req.Features, req.Profiles, s.resolvePublicBaseURL(r))
-	if err != nil {
-		http.Error(w, "provision failed: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if res.NodeType == "agent" {
-		caps := protocol.NodeCapabilities{IPCare: true, ShellPilot: true}
+	nodeTypeNorm := strings.ToLower(strings.TrimSpace(req.NodeType))
+	var caps protocol.NodeCapabilities
+	if nodeTypeNorm != "proxy" {
+		caps = protocol.NodeCapabilities{IPCare: true, ShellPilot: true}
 		if req.Capabilities != nil {
 			caps = *req.Capabilities
 		}
@@ -1336,6 +1333,24 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 			caps.ProxyDeploy = false
 			caps.Mesh = false
 		}
+	}
+	provReg := reg
+	provMode := req.MaintenanceMode
+	provFeatures := req.Features
+	provProfiles := req.Profiles
+	if nodeTypeNorm != "proxy" && !caps.IPCare {
+		// User explicitly disabled IP Care during deployment: do not create any default IP Care profile.
+		provReg = ""
+		provMode = ""
+		provFeatures = nil
+		provProfiles = nil
+	}
+	res, err := s.ProvisionNode(req.NodeID, req.NodeType, req.Alias, req.Tags, provReg, provMode, req.ProxyURL, provFeatures, provProfiles, s.resolvePublicBaseURL(r))
+	if err != nil {
+		http.Error(w, "provision failed: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if res.NodeType == "agent" {
 		tier := caps.PrivilegeTier()
 		_ = s.store.SetNodeCapabilities(s.cfg.TenantID, res.NodeID, caps, req.ProtectedLock, tier, req.SSHPort, req.SSHUser)
 		res.PrivilegeTier = tier
@@ -1779,11 +1794,34 @@ func (s *Server) handleNodeConfig(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func filterIPCareNodes(nodes []storage.NodeRecord) []storage.NodeRecord {
+	out := make([]storage.NodeRecord, 0, len(nodes))
+	for _, n := range nodes {
+		if n.IsIPCareEnabled() {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
-	nodes, err := s.store.ListNodes(s.cfg.TenantID, "")
+	allNodes, err := s.store.ListNodes(s.cfg.TenantID, "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	ipCareScope := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("scope")), "ipcare")
+	nodes := allNodes
+	var excludedIDs []string
+	if ipCareScope {
+		nodes = make([]storage.NodeRecord, 0, len(allNodes))
+		for _, n := range allNodes {
+			if n.IsIPCareEnabled() {
+				nodes = append(nodes, n)
+			} else {
+				excludedIDs = append(excludedIDs, n.ID)
+			}
+		}
 	}
 	online, profiles, cnLocked, highRisk := 0, 0, 0, 0
 	for _, n := range nodes {
@@ -1801,6 +1839,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	alertsTotal, maintOK, maintBlocked := s.store.CountStats(s.cfg.TenantID)
+	if ipCareScope && len(excludedIDs) > 0 {
+		alertsTotal = s.store.CountAlertsExcludingNodes(s.cfg.TenantID, excludedIDs)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"master_version":      s.BuildVersion(),
 		"nodes_total":         len(nodes),
@@ -1856,6 +1897,9 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("scope")), "ipcare") {
+		nodes = filterIPCareNodes(nodes)
+	}
 	s.hub.EnrichNodesWithLiveTasks(nodes)
 	writeJSON(w, http.StatusOK, nodes)
 }
@@ -1895,6 +1939,25 @@ func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("scope")), "ipcare") {
+		if allNodes, nErr := s.store.ListNodes(s.cfg.TenantID, ""); nErr == nil {
+			excluded := make(map[string]bool)
+			for _, n := range allNodes {
+				if !n.IsIPCareEnabled() {
+					excluded[n.ID] = true
+				}
+			}
+			if len(excluded) > 0 {
+				filtered := alerts[:0]
+				for _, a := range alerts {
+					if !excluded[a.NodeID] {
+						filtered = append(filtered, a)
+					}
+				}
+				alerts = filtered
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, alerts)
 }
@@ -1952,6 +2015,9 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("scope")), "ipcare") {
+		nodes = filterIPCareNodes(nodes)
 	}
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")

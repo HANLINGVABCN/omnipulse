@@ -2,9 +2,9 @@ import { api, closeModal, esc, showModal, toast } from '../api.js?v=79';
 
 export async function renderIPCareView(container) {
   const [ov, nodesRaw, alertsRaw] = await Promise.all([
-    api('/api/overview'),
-    api('/api/nodes'),
-    api('/api/alerts').catch(() => []),
+    api('/api/overview?scope=ipcare'),
+    api('/api/nodes?scope=ipcare'),
+    api('/api/alerts?scope=ipcare').catch(() => []),
   ]);
   const nodes = Array.isArray(nodesRaw) ? nodesRaw : [];
   const alerts = Array.isArray(alertsRaw) ? alertsRaw : [];

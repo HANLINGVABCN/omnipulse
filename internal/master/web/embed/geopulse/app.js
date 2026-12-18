@@ -12,8 +12,16 @@
 
   let sessionToken = localStorage.getItem('geopulse_session') || '';
   let cookieAuthed = false;
-  let cachedNodes = [];
+  let allMasterNodes = [];
+  let cachedNodes = []; // IP-Care-enabled nodes only (proxy nodes + agent nodes with capabilities.ip_care)
+  let unenrolledAgentNodes = []; // Existing agent nodes without capabilities.ip_care
   let typeFilter = ''; // '' | 'agent' | 'proxy'
+
+  function isIPCareNode(n) {
+    if (!n) return false;
+    if (n.node_type === 'proxy') return true;
+    return !!(n.capabilities && n.capabilities.ip_care);
+  }
   let masterVersion = '';
   let regionCatalog = null;
   let regionById = {};
@@ -361,6 +369,7 @@
 
   const addRegionPicker = createRegionPicker('regCountry', 'regState', 'regCity', 'regGeoHint');
   const cfgRegionPicker = createRegionPicker('cfgRegCountry', 'cfgRegState', 'cfgRegCity', 'cfgRegGeoHint');
+  const enrollRegionPicker = createRegionPicker('enrollRegCountry', 'enrollRegState', 'enrollRegCity', 'enrollRegGeoHint');
 
   async function ensureRegions() {
     if (regionCatalog) return regionCatalog;
@@ -370,6 +379,8 @@
     addRegionPicker.populate();
     addRegionPicker.setValue('US-CA-Los_Angeles');
     cfgRegionPicker.populate();
+    enrollRegionPicker.populate();
+    enrollRegionPicker.setValue('US-CA-Los_Angeles');
     return regionCatalog;
   }
 
@@ -486,13 +497,16 @@
     try {
       await ensureRegions();
       const [ov, nodes, alerts] = await Promise.all([
-        apiFetch('/api/overview'),
+        apiFetch('/api/overview?scope=ipcare'),
         apiFetch('/api/nodes'),
-        apiFetch('/api/alerts')
+        apiFetch('/api/alerts?scope=ipcare')
       ]);
       hideLogin();
       masterVersion = ov.master_version || '';
-      cachedNodes = nodes || [];
+      allMasterNodes = nodes || [];
+      cachedNodes = allMasterNodes.filter(isIPCareNode);
+      unenrolledAgentNodes = allMasterNodes.filter(n => n.node_type !== 'proxy' && !isIPCareNode(n));
+      syncEnrollButtonUI();
 
       // Detect any node whose active task just finished (including OTA or manual/auto probe/maint)
       let completedOpenReport = false;
@@ -613,10 +627,40 @@
     return false;
   }
 
+  function syncEnrollButtonUI() {
+    const btn = document.getElementById('btnEnrollMachine');
+    const cnt = document.getElementById('enrollAvailCount');
+    if (!btn) return;
+    const n = unenrolledAgentNodes.length;
+    btn.classList.toggle('hidden', n === 0);
+    if (cnt) cnt.textContent = String(n);
+  }
+
+  function renderFocusUnenrolledBanner() {
+    const el = document.getElementById('ipcareFocusBanner');
+    if (!el) return;
+    if (opFocusMode === 'single' && opFocusNodeId) {
+      const target = unenrolledAgentNodes.find(n => n.id === opFocusNodeId);
+      if (target) {
+        el.innerHTML = `
+          <span>ℹ️ 当前聚焦机器 <strong>${escapeHtml(target.alias || target.id)}</strong> (<code>${escapeHtml(target.id)}</code>) 尚未开启 IP 养护，因此未列在下方列表。</span>
+          <button type="button" class="btn sm btn-agent" id="btnEnrollFocusedNode">+ 立即纳入 IP 养护</button>
+        `;
+        el.classList.remove('hidden');
+        const btn = document.getElementById('btnEnrollFocusedNode');
+        if (btn) btn.addEventListener('click', () => openEnrollModal([target.id]));
+        return;
+      }
+    }
+    el.classList.add('hidden');
+    el.innerHTML = '';
+  }
+
   // ===== 节点列表渲染（桌面表格 + 手机卡片自适应） =====
   function renderFleet(nodes) {
+    renderFocusUnenrolledBanner();
     const tbody = document.getElementById('fleetBody');
-    const allList = nodes || [];
+    const allList = (nodes || []).filter(isIPCareNode);
     const agentCnt = allList.filter(n => n.node_type !== 'proxy').length;
     const proxyCnt = allList.filter(n => n.node_type === 'proxy').length;
     document.getElementById('cntAll').textContent = allList.length;
@@ -641,7 +685,9 @@
     if (!list.length) {
       const tip = allList.length
         ? '当前筛选条件下没有匹配节点，试试清空搜索词或切换分类。'
-        : '还没有节点，点击右上角「+ 添加节点」即可接入机器节点或代理节点。';
+        : (unenrolledAgentNodes.length > 0
+          ? `当前暂无开启 IP 养护的节点（已有 ${unenrolledAgentNodes.length} 台机器未纳入），点击右上角「纳入机器」可一键启用，或点「+ 添加节点」新建。`
+          : '还没有开启 IP 养护的节点，点击右上角「+ 添加节点」即可接入机器节点或代理节点。');
       tbody.innerHTML = `<tr><td colspan="4" class="empty-cell">${tip}</td></tr>`;
       return;
     }
@@ -770,7 +816,11 @@
         }
       }
       if (moreItems.length > 0) moreItems.push('<div class="dd-sep"></div>');
-      moreItems.push(`<button type="button" class="dd-item danger" data-node-act="delete" data-node="${escapeHtml(n.id)}">🗑️ 删除节点</button>`);
+      if (isProxy) {
+        moreItems.push(`<button type="button" class="dd-item danger" data-node-act="delete" data-node="${escapeHtml(n.id)}">🗑️ 删除代理节点</button>`);
+      } else {
+        moreItems.push(`<button type="button" class="dd-item warn" data-node-act="remove_ipcare" data-node="${escapeHtml(n.id)}" title="仅关闭该机的 IP 养护能力，不卸载 Agent，也不影响其它模块">🚫 移出 IP 养护</button>`);
+      }
 
       const moreDropdown = `<div class="dropdown">
         <button type="button" class="btn sm icon-btn ghost" data-row-menu-btn title="更多操作">⋯</button>
@@ -845,20 +895,30 @@
         showInstallCommand(nodeId, res.install_command);
       } else if (act === 'config') {
         await openConfigEditor(nodeId);
+      } else if (act === 'remove_ipcare') {
+        const nodeObj = cachedNodes.find(n => n.id === nodeId);
+        const label = nodeObj ? `${nodeObj.alias} (${nodeId})` : nodeId;
+        const tip = `确定将机器 ${label} 移出 IP 养护吗？\n仅关闭该机的 IP 养护能力并停止后台体检/纠偏/养护任务，绝不卸载子机 Agent，也不会影响代理、防火墙、组网、网盘与 SSH（历史每日战报仍永久保留）。`;
+        if (!confirm(tip)) return;
+        await apiFetch('/api/nodes/' + encodeURIComponent(nodeId) + '/ipcare', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: false })
+        });
+        showToast(`✅ 已将 ${label} 移出 IP 养护（机器与其它服务保持运行）`, 'ok', 4200);
+        await refreshAll();
       } else if (act === 'delete') {
         const nodeObj = cachedNodes.find(n => n.id === nodeId);
         const label = nodeObj ? `${nodeObj.alias} (${nodeId})` : nodeId;
-        const isAgent = !nodeObj || nodeObj.node_type !== 'proxy';
-        const tip = isAgent
-          ? `确定删除节点 ${label} 吗？\n在线子机将同步执行远程彻底卸载并清空全部文件与服务（历史每日战报仍永久保留）。`
-          : `确定删除代理节点 ${label} 吗？（历史每日战报仍永久保留）`;
-        if (!confirm(tip)) return;
-        const res = await apiFetch('/api/nodes?node_id=' + encodeURIComponent(nodeId) + '&uninstall=1', { method: 'DELETE' });
-        if (res && res.uninstall_sent) {
-          showToast(`🗑️ 已删除 ${label}，并已下发远程彻底卸载指令`, 'ok', 4500);
-        } else {
-          showToast(`🗑️ 已删除节点 ${label}`, 'ok', 3000);
+        const isProxy = !!nodeObj && nodeObj.node_type === 'proxy';
+        if (!isProxy) {
+          showToast('⚠️ 机器节点请在「机器列表」执行整机删除；IP 养护页仅支持「移出 IP 养护」', 'err', 4500);
+          return;
         }
+        const tip = `确定删除纯代理节点 ${label} 吗？（仅删除该代理监测配置，历史每日战报仍永久保留）`;
+        if (!confirm(tip)) return;
+        await apiFetch('/api/nodes?node_id=' + encodeURIComponent(nodeId) + '&uninstall=0', { method: 'DELETE' });
+        showToast(`🗑️ 已删除代理节点 ${label}`, 'ok', 3000);
         await refreshAll();
       }
     } catch (e) {
@@ -908,9 +968,87 @@
   document.querySelectorAll('#nodeTypePicker .seg-btn').forEach(btn => {
     btn.addEventListener('click', () => setAddNodeType(btn.dataset.type));
   });
-  document.querySelectorAll('#addFeatureChips .feat-chip, #cfgFeatureChips .feat-chip').forEach(btn => {
+  document.querySelectorAll('#addFeatureChips .feat-chip, #cfgFeatureChips .feat-chip, #enrollFeatureChips .feat-chip').forEach(btn => {
     btn.addEventListener('click', () => btn.classList.toggle('active'));
   });
+
+  // ===== 纳入已有机器到 IP 养护弹窗 =====
+  async function openEnrollModal(preselectIds = []) {
+    await ensureRegions();
+    const listEl = document.getElementById('enrollMachineList');
+    const tipEl = document.getElementById('enrollTip');
+    const submitBtn = document.getElementById('btnSubmitEnroll');
+    if (tipEl) tipEl.textContent = '';
+    if (!unenrolledAgentNodes.length) {
+      if (listEl) listEl.innerHTML = '<div class="muted" style="padding:12px;text-align:center;">所有已接入的机器均已开启 IP 养护。</div>';
+      if (submitBtn) submitBtn.disabled = true;
+      openModal('modalEnrollMachine');
+      return;
+    }
+    const preSet = new Set(preselectIds || []);
+    if (preSet.size === 0 && unenrolledAgentNodes.length === 1) {
+      preSet.add(unenrolledAgentNodes[0].id);
+    }
+    listEl.innerHTML = unenrolledAgentNodes.map(n => {
+      const ipText = n.public_ipv4 || n.public_ipv6 || '-';
+      const onlineCls = n.status === 'online' ? 'agent' : 'inactive';
+      const checked = preSet.has(n.id) ? 'checked' : '';
+      return `<label class="enroll-item">
+        <span class="enroll-item-left">
+          <input type="checkbox" class="enroll-node-cb" value="${escapeHtml(n.id)}" ${checked} />
+          <span class="dot-sm ${onlineCls}"></span>
+          <strong>${escapeHtml(n.alias || n.id)}</strong>
+        </span>
+        <span class="enroll-item-meta">${escapeHtml(ipText)} · ${escapeHtml(n.id)}</span>
+      </label>`;
+    }).join('');
+    document.querySelectorAll('#enrollFeatureChips .feat-chip').forEach(b => b.classList.add('active'));
+    if (submitBtn) submitBtn.disabled = false;
+    openModal('modalEnrollMachine');
+  }
+
+  const btnEnrollMachineEl = document.getElementById('btnEnrollMachine');
+  if (btnEnrollMachineEl) {
+    btnEnrollMachineEl.addEventListener('click', () => openEnrollModal([]));
+  }
+
+  const btnSubmitEnrollEl = document.getElementById('btnSubmitEnroll');
+  if (btnSubmitEnrollEl) {
+    btnSubmitEnrollEl.addEventListener('click', async () => {
+      const selected = Array.from(document.querySelectorAll('#enrollMachineList .enroll-node-cb:checked')).map(el => el.value);
+      const tipEl = document.getElementById('enrollTip');
+      if (!selected.length) {
+        if (tipEl) tipEl.textContent = '请至少选择 1 台机器';
+        return;
+      }
+      const region_id = enrollRegionPicker.getValue();
+      const features = collectFeatureChips('enrollFeatureChips');
+      btnSubmitEnrollEl.disabled = true;
+      if (tipEl) tipEl.textContent = `正在纳入 ${selected.length} 台机器...`;
+      let okCnt = 0;
+      let lastErr = '';
+      for (const nid of selected) {
+        try {
+          await apiFetch('/api/nodes/' + encodeURIComponent(nid) + '/ipcare', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: true, region_id, features })
+          });
+          okCnt++;
+        } catch (e) {
+          lastErr = e.message || String(e);
+        }
+      }
+      btnSubmitEnrollEl.disabled = false;
+      if (okCnt > 0) {
+        closeModal('modalEnrollMachine');
+        showToast(lastErr ? `✅ 已纳入 ${okCnt} 台（部分失败: ${lastErr}）` : `✅ 已将 ${okCnt} 台机器纳入 IP 养护`, 'ok', 4000);
+        await refreshAll();
+      } else if (tipEl) {
+        tipEl.textContent = '❌ 纳入失败: ' + (lastErr || '未知错误');
+      }
+    });
+  }
 
   document.getElementById('btnTestProxy').addEventListener('click', () => {
     runProxyTest(document.getElementById('newProxyUrl'), document.getElementById('btnTestProxy'), document.getElementById('proxyTestResult'));
@@ -948,10 +1086,14 @@
     const features = collectFeatureChips('addFeatureChips');
 
     try {
+      const payload = { node_type: selectedAddType, alias, tags, region_id, proxy_url, features };
+      if (selectedAddType === 'agent') {
+        payload.capabilities = { ip_care: true, shellpilot: true };
+      }
       const res = await apiFetch('/api/nodes/provision', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ node_type: selectedAddType, alias, tags, region_id, proxy_url, features })
+        body: JSON.stringify(payload)
       });
       closeModal('modalAddNode');
       showToast(`✅ 已创建节点 ${res.alias || res.node_id}`, 'ok', 3500);
@@ -1738,7 +1880,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'trigger_probe' })
       });
-      showToast('🔍 已向全部在线节点下发体检指令', 'ok', 4000);
+      showToast('🔍 已向全部已开启 IP 养护的在线节点下发体检指令', 'ok', 4000);
       await refreshAll(true);
     } catch (e) {
       showToast('❌ 全局体检下发失败: ' + e.message, 'err');
@@ -1765,11 +1907,11 @@
   });
   document.getElementById('btnExportCSV').addEventListener('click', () => {
     closeAllDropdowns();
-    window.open(`/api/export?format=csv&token=${encodeURIComponent(sessionToken)}`, '_blank');
+    window.open(`/api/export?format=csv&scope=ipcare&token=${encodeURIComponent(sessionToken)}`, '_blank');
   });
   document.getElementById('btnExportJSON').addEventListener('click', () => {
     closeAllDropdowns();
-    window.open(`/api/export?format=json&token=${encodeURIComponent(sessionToken)}`, '_blank');
+    window.open(`/api/export?format=json&scope=ipcare&token=${encodeURIComponent(sessionToken)}`, '_blank');
   });
 
   syncAutoRefreshUI();

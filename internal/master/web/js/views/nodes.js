@@ -650,7 +650,7 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
         <a class="btn sm" data-nav href="/firewall/${encodeURIComponent(nodeID)}/ports">🛡️ 防火墙</a>
         <a class="btn sm" data-nav href="/proxy/${encodeURIComponent(nodeID)}">🚀 代理</a>
         <a class="btn sm" data-nav href="/drive/${encodeURIComponent(nodeID)}">📁 网盘</a>
-        <a class="btn sm" data-nav href="/ipcare">🌍 IP 养护</a>
+        <a class="btn sm" data-nav href="/ipcare">${caps.ip_care ? '🌍 IP 养护' : '🌍 IP 养护（未开启）'}</a>
       </div>
     </div>
 
@@ -979,7 +979,7 @@ async function openProvisionModal(container, ctx) {
       <div class="form-row"><label>机器备注名称</label><input id="pAlias" class="input" placeholder="例如：日本ARM跳板"></div>
       <div class="form-row"><label>节点 ID（留空自动生成）</label><input id="pNodeID" class="input mono" placeholder="如 jp-arm-01"></div>
     </div>
-    <div class="form-row"><label>目标地区（完整全球目录，上线后可在 IP 养护配多出口）</label>
+    <div class="form-row" id="pRegionRow"><label>目标地区（<span id="pRegionHint">仅开启 IP 养护时生效，上线后可在 IP 养护配多出口</span>）</label>
       <select id="pRegion">${regionOptionsHTML}</select>
     </div>
 
@@ -1023,14 +1023,29 @@ async function openProvisionModal(container, ctx) {
       el.disabled = dis;
     });
   };
+  const syncIPCareRegionRow = () => {
+    const on = !!card.querySelector('#cIPCare').checked;
+    const row = card.querySelector('#pRegionRow');
+    const sel = card.querySelector('#pRegion');
+    const hint = card.querySelector('#pRegionHint');
+    if (sel) sel.disabled = !on;
+    if (row) row.style.opacity = on ? '1' : '0.5';
+    if (hint) hint.textContent = on
+      ? '仅开启 IP 养护时生效，上线后可在 IP 养护配多出口'
+      : '已取消勾选 IP 养护，部署后不会创建默认养护任务，也不会出现在 IP 养护列表';
+  };
+  card.querySelector('#cIPCare').onchange = syncIPCareRegionRow;
+  syncIPCareRegionRow();
+
   card.querySelector('#mSubmit').onclick = async () => {
+    const ipCareOn = card.querySelector('#cIPCare').checked;
     const res = await api('/api/nodes/provision', {
       method: 'POST',
       json: {
         node_id: card.querySelector('#pNodeID').value.trim(),
         node_type: 'agent',
         alias: card.querySelector('#pAlias').value.trim(),
-        region_id: card.querySelector('#pRegion').value,
+        region_id: ipCareOn ? card.querySelector('#pRegion').value : '',
         drive_root_dir: card.querySelector('#pDriveRoot').value.trim(),
         ssh_user: card.querySelector('#pSSHUser').value.trim(),
         ssh_port: Number(card.querySelector('#pSSHPort').value) || 0,
@@ -1040,7 +1055,7 @@ async function openProvisionModal(container, ctx) {
           mesh: card.querySelector('#cMesh').checked,
           firewall: card.querySelector('#cFW').checked,
           drive: card.querySelector('#cDrive').checked,
-          ip_care: card.querySelector('#cIPCare').checked,
+          ip_care: ipCareOn,
           proxy_deploy: !card.querySelector('#cLock').checked,
           shellpilot: card.querySelector('#cSSH').checked,
         },

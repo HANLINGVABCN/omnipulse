@@ -769,7 +769,8 @@ func (b *TelegramBot) renderTimeline(ctx context.Context, chatID int64, nodeID, 
 }
 
 func (b *TelegramBot) renderMainMenu(ctx context.Context, chatID int64) {
-	nodes, _ := b.store.ListNodes(b.cfg.TenantID, "")
+	allNodes, _ := b.store.ListNodes(b.cfg.TenantID, "")
+	nodes := filterIPCareNodes(allNodes)
 	online := 0
 	profiles := 0
 	tagSet := make(map[string]bool)
@@ -953,7 +954,8 @@ func featSummary(dp config.ProfileConfig) string {
 }
 
 func (b *TelegramBot) renderNodes(ctx context.Context, chatID int64, tag string) {
-	nodes, _ := b.store.ListNodes(b.cfg.TenantID, tag)
+	allNodes, _ := b.store.ListNodes(b.cfg.TenantID, tag)
+	nodes := filterIPCareNodes(allNodes)
 	var rows [][]map[string]string
 	for _, n := range nodes {
 		badge := nodeBadge(n.NodeType, n.Status)

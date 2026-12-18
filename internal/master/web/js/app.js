@@ -1,7 +1,7 @@
 import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, showModal, syncRoutePath, toast } from './api.js?v=79';
 import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
 import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=103';
-import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=109';
+import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=110';
 import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=102';
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
 import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=105';
@@ -762,7 +762,7 @@ export async function renderCurrentView(expectedSeq = navSeq) {
         syncEmbedSession();
         if (!ipCareMounted) {
           ipCareMounted = true;
-          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=103');
+          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=104');
         } else {
           broadcastFocusToEmbeds();
         }

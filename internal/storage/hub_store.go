@@ -196,6 +196,13 @@ func (s *Store) SetNodeCapabilities(tenantID, nodeID string, caps protocol.NodeC
 	return nil
 }
 
+// ClearNodeRuntimeProfiles removes live reported IP-Care profile rows for a node
+// (e.g., when capabilities.ip_care is disabled) without deleting historical daily_reports.
+func (s *Store) ClearNodeRuntimeProfiles(tenantID, nodeID string) error {
+	_, err := s.db.Exec(`DELETE FROM profiles WHERE tenant_id=? AND node_id=?`, tenantID, nodeID)
+	return err
+}
+
 func (s *Store) SetNodeProtectedLock(tenantID, nodeID string, locked bool) error {
 	v := 0
 	if locked {

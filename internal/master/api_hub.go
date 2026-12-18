@@ -314,10 +314,12 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Capabilities  protocol.NodeCapabilities `json:"capabilities"`
-			ProtectedLock *bool                     `json:"protected_lock,omitempty"`
-			SSHPort       int                       `json:"ssh_port"`
-			SSHUser       string                    `json:"ssh_user"`
+			Capabilities   protocol.NodeCapabilities `json:"capabilities"`
+			ProtectedLock  *bool                     `json:"protected_lock,omitempty"`
+			SSHPort        *int                      `json:"ssh_port,omitempty"`
+			SSHUser        *string                   `json:"ssh_user,omitempty"`
+			IPCareRegionID string                    `json:"ip_care_region_id,omitempty"`
+			IPCareFeatures *config.FeatureToggles    `json:"ip_care_features,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -327,13 +329,70 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		if req.ProtectedLock != nil {
 			locked = *req.ProtectedLock
 		}
-		if err := s.store.SetNodeCapabilities(s.cfg.TenantID, nodeID, req.Capabilities, locked, "", req.SSHPort, req.SSHUser); err != nil {
+		sshPort := node.SSHPort
+		if req.SSHPort != nil {
+			sshPort = *req.SSHPort
+		}
+		sshUser := node.SSHUser
+		if req.SSHUser != nil {
+			sshUser = *req.SSHUser
+		}
+		if err := s.store.SetNodeCapabilities(s.cfg.TenantID, nodeID, req.Capabilities, locked, "", sshPort, sshUser); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := s.applyIPCareCapabilityTransition(node, req.Capabilities.IPCare, req.IPCareRegionID, req.IPCareFeatures); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		_ = s.hub.PushConfigSync(nodeID)
 		go s.hub.SyncNodeToShellPilot(nodeID)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ip_care": req.Capabilities.IPCare})
+		return
+	}
+
+	if len(parts) == 2 && parts[1] == "ipcare" && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
+		node, err := s.store.GetNodeByID(s.cfg.TenantID, nodeID)
+		if err != nil {
+			http.Error(w, "node not found", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Enabled  bool                   `json:"enabled"`
+			RegionID string                 `json:"region_id,omitempty"`
+			Features *config.FeatureToggles `json:"features,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if node.NodeType == "proxy" && !req.Enabled {
+			http.Error(w, "纯代理节点属于 IP 养护专用节点，不支持移出；如需移除请直接删除该代理节点", http.StatusBadRequest)
+			return
+		}
+		caps := node.Capabilities
+		caps.IPCare = req.Enabled
+		if err := s.store.SetNodeCapabilities(s.cfg.TenantID, nodeID, caps, node.ProtectedLock, "", node.SSHPort, node.SSHUser); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := s.applyIPCareCapabilityTransition(node, req.Enabled, req.RegionID, req.Features); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		pushed := true
+		syncMsg := "pushed live via WSS"
+		if err := s.hub.PushConfigSync(nodeID); err != nil {
+			pushed = false
+			syncMsg = err.Error()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"node_id":      nodeID,
+			"ip_care":      req.Enabled,
+			"pushed_live":  pushed,
+			"sync_message": syncMsg,
+		})
 		return
 	}
 
@@ -385,6 +444,56 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.NotFound(w, r)
+}
+
+func (s *Server) applyIPCareCapabilityTransition(node *storage.NodeRecord, enabled bool, regionID string, features *config.FeatureToggles) error {
+	if node == nil || node.NodeType == "proxy" {
+		return nil
+	}
+	if !enabled {
+		// Clear live reported runtime profiles immediately; desired_config_json is kept
+		// as a saved draft and PushConfigSync will send an empty Profiles slice to stop agent loops.
+		_ = s.store.ClearNodeRuntimeProfiles(s.cfg.TenantID, node.ID)
+		return nil
+	}
+	alias, tags, _, profs, err := s.store.GetNodeConfig(s.cfg.TenantID, node.ID)
+	if err != nil {
+		return err
+	}
+	regionID = strings.TrimSpace(regionID)
+	changed := false
+	if len(profs) == 0 {
+		np := config.DefaultInitialProfile(regionID, "adaptive")
+		if features != nil {
+			np.ApplyFeatures(*features)
+		}
+		profs = []config.ProfileConfig{np}
+		changed = true
+	} else if regionID != "" || features != nil {
+		for i := range profs {
+			if regionID != "" {
+				rc := config.RegionConfig{}
+				if strings.Contains(regionID, "-") {
+					rc.ID = regionID
+				} else {
+					rc.Code = strings.ToUpper(regionID)
+				}
+				profs[i].Region = rc
+			}
+			if features != nil {
+				profs[i].ApplyFeatures(*features)
+			}
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	if err := config.ValidateProfiles(profs); err != nil {
+		return fmt.Errorf("invalid ip_care profiles: %w", err)
+	}
+	_, err = s.store.UpdateNodeConfig(s.cfg.TenantID, node.ID, alias, tags, profs)
+	return err
 }
 
 func (s *Server) checkProtectedLock(w http.ResponseWriter, nodeID string) (*storage.NodeRecord, bool) {

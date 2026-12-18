@@ -180,10 +180,32 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   padding: 8px 10px; font-size: 12.5px; cursor: pointer; white-space: nowrap;
 }
 .dd-item:hover { background: var(--surface-hover); }
+.dd-item.warn { color: var(--warn); }
+.dd-item.warn:hover { background: var(--warn-soft); }
 .dd-item.danger { color: var(--danger); }
 .dd-item.danger:hover { background: var(--danger-soft); }
 .dd-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 .show-xs-flex { display: none; }
+
+/* 纳入已有机器 & 单机未开启提示条 */
+.ipcare-focus-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 10px 16px; border-bottom: 1px solid var(--border);
+  background: var(--accent-soft); font-size: 12.5px; color: var(--text);
+}
+.enroll-list {
+  display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto;
+  padding: 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2);
+}
+.enroll-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 10px; border-radius: 7px; border: 1px solid transparent; cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+.enroll-item:hover { background: var(--surface-hover); border-color: var(--border); }
+.enroll-item-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.enroll-item-left input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.enroll-item-meta { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 /* ===== 主体容器 & KPI ===== */
 .container {

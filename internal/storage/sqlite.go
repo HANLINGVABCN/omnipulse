@@ -44,6 +44,12 @@ type NodeRecord struct {
 	Profiles        []ProfileRecord           `json:"profiles,omitempty"`
 }
 
+// IsIPCareEnabled reports whether this node participates in the IP Care (GeoPulse) module.
+// Pure proxy nodes always belong to IP Care; agent machines opt in via capabilities.ip_care.
+func (n NodeRecord) IsIPCareEnabled() bool {
+	return n.NodeType == "proxy" || n.Capabilities.IPCare
+}
+
 type ProfileRecord struct {
 	ID                 string     `json:"id"`
 	NodeID             string     `json:"node_id"`
@@ -882,6 +888,12 @@ func (s *Store) ListNodes(tenantID string, tagFilter string) ([]NodeRecord, erro
 		_ = json.Unmarshal([]byte(ipsRaw), &n.DetectedIPs)
 		_ = json.Unmarshal([]byte(cfgRaw), &n.DesiredProfiles)
 		_ = json.Unmarshal([]byte(capsRaw), &n.Capabilities)
+		trimmedCaps := strings.TrimSpace(capsRaw)
+		if n.NodeType == "proxy" || trimmedCaps == "" || trimmedCaps == "{}" || trimmedCaps == "null" {
+			// Proxy nodes always belong to IP Care; legacy agent rows created before
+			// capabilities_json existed (or via direct ProvisionNode) keep ip_care=true.
+			n.Capabilities.IPCare = true
+		}
 		if metricsRaw != "" && metricsRaw != "{}" && metricsRaw != "null" {
 			var sm protocol.SysMetrics
 			if json.Unmarshal([]byte(metricsRaw), &sm) == nil && (sm.Hostname != "" || sm.MemTotal > 0 || sm.CPUPercent > 0) {
@@ -1025,6 +1037,26 @@ func (s *Store) CountStats(tenantID string) (alertsTotal int, maintOK int, maint
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=?`, tenantID).Scan(&alertsTotal)
 	_ = s.db.QueryRow(`SELECT COALESCE(SUM(actions_ok),0), COALESCE(SUM(actions_blocked),0) FROM maintenance_events WHERE tenant_id=?`, tenantID).Scan(&maintOK, &maintBlocked)
 	return
+}
+
+// CountAlertsExcludingNodes returns the total alerts for tenantID excluding alerts from excludedNodeIDs.
+func (s *Store) CountAlertsExcludingNodes(tenantID string, excludedNodeIDs []string) int {
+	if len(excludedNodeIDs) == 0 {
+		var cnt int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM alerts WHERE tenant_id=?`, tenantID).Scan(&cnt)
+		return cnt
+	}
+	placeholders := make([]string, len(excludedNodeIDs))
+	args := make([]any, 0, len(excludedNodeIDs)+1)
+	args = append(args, tenantID)
+	for i, id := range excludedNodeIDs {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	q := fmt.Sprintf(`SELECT COUNT(*) FROM alerts WHERE tenant_id=? AND node_id NOT IN (%s)`, strings.Join(placeholders, ","))
+	var cnt int
+	_ = s.db.QueryRow(q, args...).Scan(&cnt)
+	return cnt
 }
 
 // BuildAndSaveDailyReports aggregates all maintenance_events, quality_snapshots, and alerts for reportDate (YYYY-MM-DD in loc)

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>GeoPulse — 分布式 IP 态势与防风控中枢</title>
-  <link rel="stylesheet" href="/embed/geopulse/style.css?v=19">
+  <link rel="stylesheet" href="/embed/geopulse/style.css?v=20">
   <link rel="stylesheet" href="/embed/geopulse/bridge.css?v=25">
 </head>
 <body>
@@ -65,6 +65,11 @@
         <button id="btnAddNode" class="btn primary">
           <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span class="label-full">添加节点</span><span class="label-short">添加</span>
+        </button>
+        <button id="btnEnrollMachine" class="btn hidden" title="将已接入 OmniPulse 的现有机器一键纳入 IP 养护">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+          <span class="label-full">纳入机器</span><span class="label-short">纳入</span>
+          <span class="tab-cnt" id="enrollAvailCount">0</span>
         </button>
         <button id="btnDailyReports" class="btn">
           <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
@@ -163,6 +168,7 @@
       </div>
 
       <div class="table-wrap">
+        <div id="ipcareFocusBanner" class="ipcare-focus-banner hidden"></div>
         <table class="fleet-table">
           <thead>
             <tr>
@@ -252,6 +258,48 @@
       <div class="modal-footer">
         <span id="addNodeTip" class="muted tip-text"></span>
         <button id="btnSubmitAddNode" class="btn btn-agent">创建机器节点</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 纳入已有机器弹窗 -->
+  <div id="modalEnrollMachine" class="modal hidden">
+    <div class="modal-card compact-modal">
+      <div class="modal-head">
+        <div class="modal-title-wrap">
+          <h2>纳入已有机器到 IP 养护</h2>
+          <p class="muted sub-caption">仅开启所选机器的 IP 养护能力，不改动梯子、防火墙、组网、网盘与 SSH 配置</p>
+        </div>
+        <button class="modal-close" data-close="modalEnrollMachine" aria-label="关闭">✕</button>
+      </div>
+      <div class="form-stack">
+        <div class="field-group">
+          <span class="field-label">选择尚未开启 IP 养护的机器（支持多选）</span>
+          <div id="enrollMachineList" class="enroll-list"></div>
+        </div>
+        <div class="field-group">
+          <span class="field-label">目标区域（国家 / 州 / 城市）</span>
+          <div class="region-cascade">
+            <select id="enrollRegCountry"></select>
+            <select id="enrollRegState" class="hidden"></select>
+            <select id="enrollRegCity" class="hidden"></select>
+          </div>
+          <div id="enrollRegGeoHint" class="geo-hint muted"></div>
+        </div>
+        <div class="field-group">
+          <span class="field-label">初始启用模块（纳入后可随时在列表一键开关）</span>
+          <div class="feat-chips" id="enrollFeatureChips">
+            <button type="button" class="feat-chip active" data-feat="google_remediation">🛡️ 谷歌纠偏</button>
+            <button type="button" class="feat-chip active" data-feat="ip_maintenance">🌱 IP 养护</button>
+            <button type="button" class="feat-chip active" data-feat="scheduled_probe">🔍 定时体检</button>
+            <button type="button" class="feat-chip active" data-feat="dns_check">🌐 DNS 检测</button>
+            <button type="button" class="feat-chip active" data-feat="watch_ip_change">📡 IP 监控</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <span id="enrollTip" class="muted tip-text"></span>
+        <button id="btnSubmitEnroll" class="btn btn-agent">纳入 IP 养护</button>
       </div>
     </div>
   </div>
@@ -454,6 +502,6 @@
   </div>
 
   <script src="/embed/geopulse/bridge.js?v=24"></script>
-  <script src="/embed/geopulse/app.js?v=25"></script>
+  <script src="/embed/geopulse/app.js?v=26"></script>
 </body>
 </html>
