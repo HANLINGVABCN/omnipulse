@@ -1,7 +1,7 @@
 import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, showModal, syncRoutePath, toast } from './api.js?v=80';
 import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
 import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=103';
-import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=110';
+import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=111';
 import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=102';
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
 import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=106';

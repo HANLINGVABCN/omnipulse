@@ -467,7 +467,11 @@ async function renderNodeListPage(container, ctx) {
               ? `<span>🟡 SSH <strong>${sshTunnelLabel}</strong> · 正在探测...</span>`
               : `<span>🟡 SSH ${sshAddr ? `<span class="mono">${esc(sshUser || 'auto')}@${esc(sshAddr)}:${sshPort || '?'}</span> · ` : ''}正在探测...</span>`;
           } else {
-            sshStrip = `<span style="color:var(--ui-danger)">🔴 SSH 离线 · ${esc(ssh.error_zh || ssh.error || '连接失败')}</span><button class="btn sm" data-act="resync-ssh" data-id="${esc(n.id)}" style="margin-left:auto">重同步</button>`;
+            let errTxt = String(ssh.error_zh || ssh.error || '连接失败');
+            if (ssh.state === 'host-key-required' || errTxt.includes('当前页面的服务器身份提示')) {
+              errTxt = errTxt.replace('请在当前页面的服务器身份提示中处理后连接', '请点击下方「打开 SSH」核对并确认新指纹后连接');
+            }
+            sshStrip = `<span style="color:var(--ui-danger)">🔴 SSH 离线 · ${esc(errTxt)}</span><button class="btn sm" data-act="resync-ssh" data-id="${esc(n.id)}" style="margin-left:auto">重同步</button>`;
           }
 
           return `

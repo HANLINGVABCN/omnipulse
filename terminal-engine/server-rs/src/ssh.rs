@@ -132,6 +132,91 @@ pub fn trust_host_key(host_id:&str,fingerprint:&str)->Result<(),String> {
     Ok(())
 }
 
+pub(crate) fn is_omnipulse_agent_tunnel_host(cfg: &Value) -> bool {
+    let managed_by_op = cfg["managedBy"]
+        .as_str()
+        .map(|s| s.trim().eq_ignore_ascii_case("omnipulse"))
+        .unwrap_or(false);
+    let has_node_id = cfg["managedNodeId"]
+        .as_str()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let host = cfg["host"].as_str().unwrap_or("").trim();
+    let is_loopback = host == "127.0.0.1" || host == "::1";
+    let no_jump = cfg["jumpHostId"]
+        .as_str()
+        .map(|s| s.trim().is_empty())
+        .unwrap_or(true);
+    managed_by_op && has_node_id && is_loopback && no_jump
+}
+
+pub(crate) fn verify_host_key_fingerprint(cfg: &Value, fingerprint: &str) -> Result<(), Value> {
+    let host = cfg["host"].as_str().unwrap_or("");
+    let port = cfg["port"].as_u64().unwrap_or(22);
+    let key = format!("{host}:{port}");
+    let _guard = HOST_KEYS_LOCK.lock().unwrap();
+    let mut trusted = crate::load_json_or("trusted-host-keys.json", serde_json::json!({}));
+    if trusted[&key].as_str() == Some(fingerprint) {
+        return Ok(());
+    }
+    let mut observed = crate::load_json_or("observed-host-keys.json", serde_json::json!({}));
+    if trusted.get(&key).is_none() {
+        // First use: pin the identity before authentication, no user interaction.
+        trusted[&key] = serde_json::json!(fingerprint);
+        let text = serde_json::to_string_pretty(&trusted).unwrap();
+        if let Err(error) = std::fs::write(crate::data_dir().join("trusted-host-keys.json"), text) {
+            return Err(serde_json::json!({
+                "key": key, "hostId": cfg["id"], "name": cfg["name"], "host": host, "port": port,
+                "fingerprint": fingerprint, "changed": false,
+                "storageError": format!("无法保存服务器身份：{error}")
+            }));
+        }
+        observed.as_object_mut().map(|records| records.remove(&key));
+        crate::save_json("observed-host-keys.json", &observed);
+        crate::append_audit(serde_json::json!({
+            "ts": crate::now_ms(), "action": "ssh-first-use",
+            "hostId": cfg["id"], "host": host, "port": port, "fingerprint": fingerprint
+        }));
+        return Ok(());
+    }
+    if is_omnipulse_agent_tunnel_host(cfg) {
+        // OmniPulse Agent-tunnel loopback endpoints are already cryptographically authenticated
+        // via TLS + per-node node_secret; auto-rotate rotated host keys (e.g. cloud-init / reinstall)
+        // while writing an audit trail, and keep strict MITM blocking for all public/manual hosts.
+        let previous = trusted[&key].clone();
+        trusted[&key] = serde_json::json!(fingerprint);
+        let text = serde_json::to_string_pretty(&trusted).unwrap();
+        if let Err(error) = std::fs::write(crate::data_dir().join("trusted-host-keys.json"), text) {
+            return Err(serde_json::json!({
+                "key": key, "hostId": cfg["id"], "name": cfg["name"], "host": host, "port": port,
+                "fingerprint": fingerprint, "previous": previous, "changed": true,
+                "storageError": format!("无法保存更新后的服务器身份：{error}")
+            }));
+        }
+        observed.as_object_mut().map(|records| records.remove(&key));
+        crate::save_json("observed-host-keys.json", &observed);
+        crate::append_audit(serde_json::json!({
+            "ts": crate::now_ms(),
+            "action": "ssh-host-key-auto-rotated",
+            "reason": "omnipulse-agent-tunnel",
+            "hostId": cfg["id"],
+            "managedNodeId": cfg["managedNodeId"],
+            "host": host,
+            "port": port,
+            "previous": previous,
+            "fingerprint": fingerprint
+        }));
+        return Ok(());
+    }
+    let record = serde_json::json!({
+        "key": key, "hostId": cfg["id"], "name": cfg["name"], "host": host, "port": port,
+        "fingerprint": fingerprint, "previous": trusted[&key], "changed": true
+    });
+    observed[&key] = record.clone();
+    crate::save_json("observed-host-keys.json", &observed);
+    Err(record)
+}
+
 #[async_trait::async_trait]
 impl client::Handler for ClientHandler {
     type Error = russh::Error;
@@ -140,36 +225,14 @@ impl client::Handler for ClientHandler {
         &mut self,
         server_public_key: &russh::keys::key::PublicKey,
     ) -> Result<bool, Self::Error> {
-        let fingerprint=server_public_key.fingerprint();
-        let host=self.cfg["host"].as_str().unwrap_or("");
-        let port=self.cfg["port"].as_u64().unwrap_or(22);
-        let key=format!("{host}:{port}");
-        let _guard=HOST_KEYS_LOCK.lock().unwrap();
-        let mut trusted=crate::load_json_or("trusted-host-keys.json",serde_json::json!({}));
-        if trusted[&key].as_str()==Some(fingerprint.as_str()) { return Ok(true); }
-        let mut observed=crate::load_json_or("observed-host-keys.json",serde_json::json!({}));
-        if trusted.get(&key).is_none() {
-            // First use: pin the identity before authentication, no user interaction.
-            // Subsequent changes are never accepted automatically.
-            trusted[&key]=serde_json::json!(fingerprint);
-            let text=serde_json::to_string_pretty(&trusted).unwrap();
-            if let Err(error)=std::fs::write(crate::data_dir().join("trusted-host-keys.json"),text) {
-                let record=serde_json::json!({"key":key,"hostId":self.cfg["id"],"name":self.cfg["name"],"host":host,"port":port,
-                    "fingerprint":fingerprint,"changed":false,"storageError":format!("无法保存服务器身份：{error}")});
-                *self.identity_error.lock().unwrap()=Some(record);
-                return Ok(false);
+        let fingerprint = server_public_key.fingerprint();
+        match verify_host_key_fingerprint(&self.cfg, &fingerprint) {
+            Ok(()) => Ok(true),
+            Err(record) => {
+                *self.identity_error.lock().unwrap() = Some(record);
+                Ok(false)
             }
-            observed.as_object_mut().map(|records|records.remove(&key));
-            crate::save_json("observed-host-keys.json",&observed);
-            crate::append_audit(serde_json::json!({"ts":crate::now_ms(),"action":"ssh-first-use","hostId":self.cfg["id"],"host":host,"port":port,"fingerprint":fingerprint}));
-            return Ok(true);
         }
-        let record=serde_json::json!({"key":key,"hostId":self.cfg["id"],"name":self.cfg["name"],"host":host,"port":port,
-            "fingerprint":fingerprint,"previous":trusted[&key],"changed":trusted.get(&key).is_some()});
-        *self.identity_error.lock().unwrap()=Some(record.clone());
-        observed[&key]=record;
-        crate::save_json("observed-host-keys.json",&observed);
-        Ok(false)
     }
 }
 
@@ -475,4 +538,94 @@ pub async fn open_shell(
 /// 便捷：远端 shell 引号（供其他模块构造命令）
 pub fn quote(s: &str) -> String {
     shq(s)
+}
+
+#[cfg(test)]
+mod host_key_policy_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn omnipulse_agent_tunnel_auto_rotates_while_public_and_manual_hosts_block() {
+        let _lock = crate::store::TEST_STORE_LOCK.lock().await;
+        let dir = crate::store::ensure_test_data_dir();
+        let _ = std::fs::remove_file(dir.join("trusted-host-keys.json"));
+        let _ = std::fs::remove_file(dir.join("observed-host-keys.json"));
+
+        // 1. OmniPulse managed Agent-tunnel host (127.0.0.1 loopback, no jump host)
+        let tunnel_cfg = json!({
+            "id": "h_o74kg0j5",
+            "name": "tamago香港",
+            "host": "127.0.0.1",
+            "port": 25525,
+            "managedBy": "omnipulse",
+            "managedNodeId": "node-a5fc2576",
+            "jumpHostId": ""
+        });
+        assert!(is_omnipulse_agent_tunnel_host(&tunnel_cfg));
+        // Seed old trusted + stale observed mismatch
+        crate::save_json("trusted-host-keys.json", &json!({
+            "127.0.0.1:25525": "old_fp_111",
+            "112.119.58.117:37756": "old_pub_fp",
+            "127.0.0.1:29999": "old_manual_loopback_fp"
+        }));
+        crate::save_json("observed-host-keys.json", &json!({
+            "127.0.0.1:25525": {
+                "key": "127.0.0.1:25525",
+                "hostId": "h_o74kg0j5",
+                "fingerprint": "new_fp_222",
+                "previous": "old_fp_111",
+                "changed": true
+            }
+        }));
+
+        // Agent-tunnel rotation MUST auto-trust, update trusted-host-keys.json, and clear observed-host-keys.json
+        verify_host_key_fingerprint(&tunnel_cfg, "new_fp_222")
+            .expect("omnipulse agent-tunnel host key rotation should auto-trust");
+        let trusted = crate::load_json_or("trusted-host-keys.json", json!({}));
+        assert_eq!(trusted["127.0.0.1:25525"].as_str(), Some("new_fp_222"));
+        let observed = crate::load_json_or("observed-host-keys.json", json!({}));
+        assert!(observed.get("127.0.0.1:25525").is_none());
+
+        // 2. OmniPulse managed host falling back to PUBLIC IP MUST still block on host key change!
+        let op_public_cfg = json!({
+            "id": "h_pub",
+            "name": "tamago-public",
+            "host": "112.119.58.117",
+            "port": 37756,
+            "managedBy": "omnipulse",
+            "managedNodeId": "node-a5fc2576",
+            "jumpHostId": ""
+        });
+        assert!(!is_omnipulse_agent_tunnel_host(&op_public_cfg));
+        let err = verify_host_key_fingerprint(&op_public_cfg, "attacker_fp")
+            .expect_err("public IP host must block host key changes even if managedBy=omnipulse");
+        assert_eq!(err["changed"].as_bool(), Some(true));
+        assert_eq!(err["previous"].as_str(), Some("old_pub_fp"));
+
+        // 3. Manual loopback host (without managedBy=omnipulse) MUST still block on host key change!
+        let manual_loopback = json!({
+            "id": "h_manual_lo",
+            "name": "manual-tunnel",
+            "host": "127.0.0.1",
+            "port": 29999,
+            "jumpHostId": ""
+        });
+        assert!(!is_omnipulse_agent_tunnel_host(&manual_loopback));
+        let err2 = verify_host_key_fingerprint(&manual_loopback, "different_fp")
+            .expect_err("manual host on loopback must still block host key changes");
+        assert_eq!(err2["changed"].as_bool(), Some(true));
+
+        // 4. OmniPulse loopback host with a jumpHostId MUST NOT auto-rotate
+        let jumped_cfg = json!({
+            "id": "h_jump",
+            "name": "jumped",
+            "host": "127.0.0.1",
+            "port": 25525,
+            "managedBy": "omnipulse",
+            "managedNodeId": "node-a5fc2576",
+            "jumpHostId": "h_bastion"
+        });
+        assert!(!is_omnipulse_agent_tunnel_host(&jumped_cfg));
+    }
 }

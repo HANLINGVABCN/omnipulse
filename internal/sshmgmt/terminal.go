@@ -26,6 +26,10 @@ var knownHostsMu sync.Mutex
 // tofuHostKeyCallback enforces Trust-On-First-Use SSH host key verification persisted in knownHostsPath,
 // preventing silent MITM key-substitution attacks on subsequent connections.
 func tofuHostKeyCallback(knownHostsPath string) ssh.HostKeyCallback {
+	return tofuHostKeyCallbackWithRotate(knownHostsPath, nil, nil)
+}
+
+func tofuHostKeyCallbackWithRotate(knownHostsPath string, shouldAutoRotate func() bool, logger *slog.Logger) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		if strings.TrimSpace(knownHostsPath) == "" {
 			return nil
@@ -47,9 +51,17 @@ func tofuHostKeyCallback(knownHostsPath string) ssh.HostKeyCallback {
 		}
 		if prevFP, ok := existing[entryKey]; ok {
 			if prevFP != fp {
-				return fmt.Errorf("SSH 主机指纹变更（疑似中间人攻击）: %s 期望 %s 实际 %s", hostname, prevFP, fp)
+				if shouldAutoRotate != nil && shouldAutoRotate() {
+					if logger != nil {
+						logger.Warn("auto-rotated SSH host key over authenticated Agent tunnel",
+							"host", hostname, "key_type", key.Type(), "previous", prevFP, "fingerprint", fp)
+					}
+				} else {
+					return fmt.Errorf("SSH 主机指纹变更（疑似中间人攻击）: %s 期望 %s 实际 %s", hostname, prevFP, fp)
+				}
+			} else {
+				return nil
 			}
-			return nil
 		}
 		existing[entryKey] = fp
 		_ = os.MkdirAll(filepath.Dir(knownHostsPath), 0700)
@@ -121,6 +133,26 @@ func ServeWSTerminalWithDialer(
 	checkOrigin func(*http.Request) bool,
 	logger *slog.Logger,
 ) {
+	ServeWSTerminalWithTunnelDialer(w, r, host, port, username, privateKeyPEM, password, knownHostsPath, hostKeyID, dialFn, nil, checkOrigin, logger)
+}
+
+// ServeWSTerminalWithTunnelDialer is like ServeWSTerminalWithDialer but allows callers to enable
+// automatic host-key rotation ONLY when the active transport is an authenticated Agent tunnel.
+func ServeWSTerminalWithTunnelDialer(
+	w http.ResponseWriter,
+	r *http.Request,
+	host string,
+	port int,
+	username string,
+	privateKeyPEM string,
+	password string,
+	knownHostsPath string,
+	hostKeyID string,
+	dialFn func(ctx context.Context) (net.Conn, string, error),
+	shouldAutoRotateHostKey func() bool,
+	checkOrigin func(*http.Request) bool,
+	logger *slog.Logger,
+) {
 	if checkOrigin == nil {
 		checkOrigin = func(req *http.Request) bool {
 			orig := strings.TrimSpace(req.Header.Get("Origin"))
@@ -178,7 +210,7 @@ func ServeWSTerminalWithDialer(
 	clientCfg := &ssh.ClientConfig{
 		User:            username,
 		Auth:            authMethods,
-		HostKeyCallback: tofuHostKeyCallback(knownHostsPath),
+		HostKeyCallback: tofuHostKeyCallbackWithRotate(knownHostsPath, shouldAutoRotateHostKey, logger),
 		Timeout:         12 * time.Second,
 	}
 

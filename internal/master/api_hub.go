@@ -2964,8 +2964,10 @@ func (s *Server) handleWebSSHTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	knownHostsPath := filepath.Join(filepath.Dir(s.cfg.DatabasePath), "known_hosts")
 	// Unified 3-tier SSH dialer: Agent WSS Tunnel -> EasyTier Mesh IP -> Public IP fallback.
+	usedAgentTunnel := false
 	dialFn := func(ctx context.Context) (net.Conn, string, error) {
 		c, route, dErr := s.hub.DialNodeSSHWithFallback(ctx, nodeID, port)
+		usedAgentTunnel = (route == "agent-tunnel")
 		label := route
 		switch {
 		case route == "agent-tunnel":
@@ -2981,7 +2983,7 @@ func (s *Server) handleWebSSHTerminal(w http.ResponseWriter, r *http.Request) {
 		}
 		return c, label, dErr
 	}
-	sshmgmt.ServeWSTerminalWithDialer(w, r, targetHost, port, usr, privPEM, "", knownHostsPath, "node:"+nodeID, dialFn, s.checkSameOriginWS, s.logger)
+	sshmgmt.ServeWSTerminalWithTunnelDialer(w, r, targetHost, port, usr, privPEM, "", knownHostsPath, "node:"+nodeID, dialFn, func() bool { return usedAgentTunnel }, s.checkSameOriginWS, s.logger)
 }
 
 func (s *Server) handleSSHPubKey(w http.ResponseWriter, r *http.Request) {
