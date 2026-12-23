@@ -919,3 +919,136 @@ func TestGoogleDriveIdempotentMkdirConcurrentCopyTrashAndEscaping(t *testing.T) 
 		t.Fatalf("expected Upload onto existing folder name to fail")
 	}
 }
+
+func TestValidateNodeDirPath(t *testing.T) {
+	validCases := map[string]string{
+		"/data":       "/data",
+		"/data/":      "/data",
+		"/mnt/disk2":  "/mnt/disk2",
+		"/srv/a/../b": "/srv/b",
+		"/home/user":  "/home/user",
+	}
+	for in, want := range validCases {
+		got, err := ValidateNodeDirPath(in)
+		if err != nil || got != want {
+			t.Fatalf("ValidateNodeDirPath(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+
+	invalidCases := []string{
+		"",
+		"   ",
+		"data/sub",
+		"/",
+		"/proc",
+		"/proc/1",
+		"/sys/fs",
+		"/dev",
+		"/dev/sda1",
+		"/run/lock",
+		"/boot",
+		"/boot/efi",
+		"/data\x00bad",
+	}
+	for _, in := range invalidCases {
+		if got, err := ValidateNodeDirPath(in); err == nil {
+			t.Fatalf("expected ValidateNodeDirPath(%q) to fail, got %q", in, got)
+		}
+	}
+}
+
+func TestServiceHandleRPCExtraRootDir(t *testing.T) {
+	svc := NewService(t.TempDir(), nil)
+	extraDir := t.TempDir()
+
+	// 1. Non-existent directory must fail rather than auto-creating
+	missing := filepath.Join(extraDir, "does-not-exist")
+	rMiss := svc.HandleRPC(protocol.RPCRequestPayload{
+		RequestID: "req-miss",
+		Service:   "drive",
+		Method:    "stats",
+		Params:    map[string]string{"root_dir": missing},
+	})
+	if rMiss.OK {
+		t.Fatalf("expected missing root_dir to fail")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("missing root_dir must NOT be auto-created")
+	}
+
+	// 2. Blocked system path must fail
+	rSys := svc.HandleRPC(protocol.RPCRequestPayload{
+		RequestID: "req-sys",
+		Service:   "drive",
+		Method:    "list",
+		Params:    map[string]string{"root_dir": "/proc"},
+	})
+	if rSys.OK {
+		t.Fatalf("expected /proc root_dir to be blocked")
+	}
+
+	// 3. Valid extraDir works even when primary drive (s.fs) is disabled
+	rStats := svc.HandleRPC(protocol.RPCRequestPayload{
+		RequestID: "req-stats",
+		Service:   "drive",
+		Method:    "stats",
+		Params:    map[string]string{"root_dir": extraDir},
+	})
+	if !rStats.OK {
+		t.Fatalf("stats failed: %s", rStats.Error)
+	}
+	rawStats, _ := base64.StdEncoding.DecodeString(rStats.BodyBase64)
+	var stBody struct {
+		Stats   DiskStats `json:"stats"`
+		RootDir string    `json:"root_dir"`
+	}
+	if err := json.Unmarshal(rawStats, &stBody); err != nil || stBody.Stats.DiskTotal == 0 {
+		t.Fatalf("unexpected stats payload: %s err=%v", string(rawStats), err)
+	}
+
+	// 4. Upload, list, download_chunk, copy, rename, delete inside extraDir
+	rUp := svc.HandleRPC(protocol.RPCRequestPayload{
+		RequestID:  "req-up",
+		Service:    "drive",
+		Method:     "upload_chunk",
+		Params:     map[string]string{"root_dir": extraDir, "path": "hello.txt", "offset": "0", "overwrite": "1"},
+		BodyBase64: base64.StdEncoding.EncodeToString([]byte("hello-extra-disk")),
+	})
+	if !rUp.OK {
+		t.Fatalf("upload_chunk failed: %s", rUp.Error)
+	}
+	rCp := svc.HandleRPC(protocol.RPCRequestPayload{
+		RequestID: "req-cp",
+		Service:   "drive",
+		Method:    "copy",
+		Params:    map[string]string{"root_dir": extraDir, "src": "hello.txt", "dst": "hello_copy.txt"},
+	})
+	if !rCp.OK {
+		t.Fatalf("copy failed: %s", rCp.Error)
+	}
+	rDl := svc.HandleRPC(protocol.RPCRequestPayload{
+		RequestID: "req-dl",
+		Service:   "drive",
+		Method:    "download_chunk",
+		Params:    map[string]string{"root_dir": extraDir, "path": "hello_copy.txt", "offset": "6", "length": "5"},
+	})
+	if !rDl.OK {
+		t.Fatalf("download_chunk failed: %s", rDl.Error)
+	}
+	dlBytes, _ := base64.StdEncoding.DecodeString(rDl.BodyBase64)
+	if string(dlBytes) != "extra" || rDl.Meta["total_size"] != "16" {
+		t.Fatalf("unexpected download_chunk: got %q total=%q", string(dlBytes), rDl.Meta["total_size"])
+	}
+	rDel := svc.HandleRPC(protocol.RPCRequestPayload{
+		RequestID: "req-del",
+		Service:   "drive",
+		Method:    "delete",
+		Params:    map[string]string{"root_dir": extraDir, "path": "hello_copy.txt", "hard": "1"},
+	})
+	if !rDel.OK {
+		t.Fatalf("delete failed: %s", rDel.Error)
+	}
+	if _, err := os.Stat(filepath.Join(extraDir, "hello_copy.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected hello_copy.txt to be deleted")
+	}
+}

@@ -51,6 +51,35 @@ type CloudMountConfig struct {
 	AccessKey string `json:"access_key,omitempty"`
 	SecretKey string `json:"secret_key,omitempty"`
 	PathStyle bool   `json:"path_style,omitempty"`
+
+	// Node Local Disk / Directory (kind = "node_dir")
+	NodeID string `json:"node_id,omitempty"`
+}
+
+// ValidateNodeDirPath validates and normalizes an absolute local directory path on an Agent node.
+// It rejects relative paths, the bare root "/", and sensitive pseudo/boot system trees.
+func ValidateNodeDirPath(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("节点物理目录不能为空，例如 /data")
+	}
+	if strings.ContainsRune(s, '\x00') {
+		return "", errors.New("目录路径包含非法字符")
+	}
+	if !strings.HasPrefix(s, "/") {
+		return "", errors.New("节点物理目录必须是以 / 开头的绝对路径，例如 /data")
+	}
+	clean := path.Clean(strings.ReplaceAll(s, "\\", "/"))
+	if clean == "/" || clean == "." {
+		return "", errors.New("为防止误删系统文件，不支持直接挂载根目录 /，请填写具体挂载点或数据目录（如 /data）")
+	}
+	blockedPrefixes := []string{"/proc", "/sys", "/dev", "/run", "/boot"}
+	for _, bp := range blockedPrefixes {
+		if clean == bp || strings.HasPrefix(clean, bp+"/") {
+			return "", fmt.Errorf("不允许挂载系统虚拟或引导目录 %s", bp)
+		}
+	}
+	return clean, nil
 }
 
 // Redacted returns a UI-safe copy with secret fields cleared and boolean flags indicating whether set.
@@ -72,6 +101,7 @@ func (c CloudMountConfig) Redacted() map[string]any {
 		"access_key":        c.AccessKey,
 		"has_secret_key":    c.SecretKey != "",
 		"path_style":        c.PathStyle,
+		"node_id":           c.NodeID,
 	}
 }
 

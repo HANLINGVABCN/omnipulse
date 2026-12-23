@@ -17,7 +17,7 @@ import (
 type DriveMountRecord struct {
 	ID                 string    `json:"id"`
 	MountName          string    `json:"mount_name"`
-	Kind               string    `json:"kind"` // "node" | "webdav" | "gdrive" | "onedrive" | "s3"
+	Kind               string    `json:"kind"` // "node" | "node_dir" | "webdav" | "gdrive" | "onedrive" | "s3"
 	NodeID             string    `json:"node_id,omitempty"`
 	OriginName         string    `json:"origin_name"`
 	OriginIP           string    `json:"origin_ip"`
@@ -130,9 +130,9 @@ func (s *Store) EnsureNodeDriveMount(nodeID, alias, ip string) (*DriveMountRecor
 func (s *Store) CreateExternalDriveMount(kind, mountName, originEndpoint, configJSON string) (*DriveMountRecord, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	switch kind {
-	case "webdav", "gdrive", "onedrive", "s3":
+	case "node_dir", "webdav", "gdrive", "onedrive", "s3":
 	default:
-		return nil, fmt.Errorf("不支持的外部网盘类型: %s", kind)
+		return nil, fmt.Errorf("不支持的网盘类型: %s", kind)
 	}
 	cleanName, err := SanitizeMountName(mountName)
 	if err != nil {
@@ -214,7 +214,7 @@ func (s *Store) GetDriveMountByNodeID(nodeID string) (*DriveMountRecord, error) 
 }
 
 func (s *Store) ListDriveMounts() ([]DriveMountRecord, error) {
-	rows, err := s.db.Query(`SELECT ` + driveMountSelectCols + ` FROM drive_mounts ORDER BY CASE WHEN kind='node' THEN 0 ELSE 1 END, created_at ASC`)
+	rows, err := s.db.Query(`SELECT ` + driveMountSelectCols + ` FROM drive_mounts ORDER BY CASE WHEN kind='node' THEN 0 WHEN kind='node_dir' THEN 1 ELSE 2 END, created_at ASC`)
 	if err != nil {
 		return nil, err
 	}

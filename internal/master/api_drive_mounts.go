@@ -35,6 +35,8 @@ func driveKindLabel(kind string) string {
 	switch kind {
 	case "node":
 		return "服务器磁盘"
+	case "node_dir":
+		return "节点硬盘"
 	case "webdav":
 		return "外部 WebDAV"
 	case "gdrive":
@@ -209,6 +211,31 @@ func (s *Server) buildDriveMountDTOs(r *http.Request) ([]driveMountDTO, error) {
 				dto.DiskUsed = n.SysMetrics.DiskUsed
 				dto.DiskTotal = n.SysMetrics.DiskTotal
 			}
+		} else if m.Kind == "node_dir" {
+			var cfg drive.CloudMountConfig
+			_ = json.Unmarshal([]byte(s.decryptSecret(m.ConfigJSON)), &cfg)
+			dto.Config = cfg.Redacted()
+			dto.NodeID = strings.TrimSpace(cfg.NodeID)
+			dto.RootDir = strings.TrimSpace(cfg.RootPath)
+			dto.EffectiveRootDir = dto.RootDir
+			if n, ok := nodeMap[dto.NodeID]; ok {
+				dto.NodeAlias = n.Alias
+				dto.NodeStatus = n.Status
+				dto.PublicIP = n.PublicIPv4
+				if dto.PublicIP == "" {
+					dto.PublicIP = n.PublicIPv6
+				}
+				dto.PrivilegeTier = n.PrivilegeTier
+				if m.Enabled && n.Status != "online" && s.hub.CanReachDriveViaMesh(dto.NodeID) {
+					dto.MeshFallbackReachable = true
+				}
+			} else {
+				dto.NodeStatus = "offline"
+			}
+			if !m.Enabled {
+				dto.NodeStatus = "offline"
+			}
+			dto.WebDAVOn = m.Enabled && m.WebDAVEnabled && (dto.NodeStatus == "online" || dto.MeshFallbackReachable)
 		} else {
 			var cfg drive.CloudMountConfig
 			_ = json.Unmarshal([]byte(s.decryptSecret(m.ConfigJSON)), &cfg)
@@ -237,6 +264,9 @@ func (s *Server) buildDriveMountDTOs(r *http.Request) ([]driveMountDTO, error) {
 	}
 	for i := range out {
 		if out[i].Kind == "node" || !out[i].Enabled {
+			continue
+		}
+		if out[i].Kind == "node_dir" && out[i].NodeStatus != "online" && !out[i].MeshFallbackReachable {
 			continue
 		}
 		mRec := mountByID[out[i].ID]
@@ -272,19 +302,10 @@ func (s *Server) handleDriveMountsCollection(w http.ResponseWriter, r *http.Requ
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 			return
 		}
-		if _, err := drive.NewCloudProvider(req.Kind, req.Config); err != nil {
+		ep, err := s.validateDriveMountConfig(req.Kind, &req.Config)
+		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
-		}
-		ep := req.Config.URL
-		if ep == "" {
-			ep = req.Config.Endpoint
-		}
-		if ep == "" && req.Config.Bucket != "" {
-			ep = req.Config.Bucket
-		}
-		if ep == "" {
-			ep = req.Config.ClientID
 		}
 		cfgBytes, _ := json.Marshal(req.Config)
 		rec, err := s.store.CreateExternalDriveMount(req.Kind, req.MountName, ep, s.encryptSecret(string(cfgBytes)))
@@ -371,7 +392,10 @@ func (s *Server) handleDriveMountItem(w http.ResponseWriter, r *http.Request) {
 			var prev drive.CloudMountConfig
 			_ = json.Unmarshal([]byte(s.decryptSecret(mount.ConfigJSON)), &prev)
 			merged := req.Config.MergeSecrets(prev)
-			if _, vErr := drive.NewCloudProvider(mount.Kind, merged); vErr != nil {
+			if mount.Kind == "node_dir" && strings.TrimSpace(merged.NodeID) == "" {
+				merged.NodeID = prev.NodeID
+			}
+			if _, vErr := s.validateDriveMountConfig(mount.Kind, &merged); vErr != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": vErr.Error()})
 				return
 			}
@@ -382,6 +406,7 @@ func (s *Server) handleDriveMountItem(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
+		s.invalidateCloudMountQuota(mount.ID)
 		if list, lErr := s.buildDriveMountDTOs(r); lErr == nil {
 			for _, it := range list {
 				if it.ID == mount.ID {
@@ -401,6 +426,7 @@ func (s *Server) handleDriveMountItem(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
+		s.invalidateCloudMountQuota(mount.ID)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	default:
@@ -486,9 +512,7 @@ func (s *Server) handleDriveMountTest(w http.ResponseWriter, r *http.Request, mo
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "kind": "node", "node_id": mount.NodeID})
 		return
 	}
-	var cfg drive.CloudMountConfig
-	_ = json.Unmarshal([]byte(s.decryptSecret(mount.ConfigJSON)), &cfg)
-	prov, err := drive.NewCloudProvider(mount.Kind, cfg)
+	prov, err := s.openCloudMountProvider(mount)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -521,9 +545,7 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "服务器磁盘请直接通过内置文件管理器访问"})
 		return
 	}
-	var cfg drive.CloudMountConfig
-	_ = json.Unmarshal([]byte(s.decryptSecret(mount.ConfigJSON)), &cfg)
-	prov, err := drive.NewCloudProvider(mount.Kind, cfg)
+	prov, err := s.openCloudMountProvider(mount)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -755,12 +777,10 @@ func (s *Server) tryServeDriveWebDAV(w http.ResponseWriter, r *http.Request) boo
 	}
 
 	if !mount.Enabled {
-		http.Error(w, "该外部网盘当前已停用", http.StatusServiceUnavailable)
+		http.Error(w, "该网盘挂载当前已停用", http.StatusServiceUnavailable)
 		return true
 	}
-	var cfg drive.CloudMountConfig
-	_ = json.Unmarshal([]byte(s.decryptSecret(mount.ConfigJSON)), &cfg)
-	prov, pErr := drive.NewCloudProvider(mount.Kind, cfg)
+	prov, pErr := s.openCloudMountProvider(mount)
 	if pErr != nil {
 		http.Error(w, "网盘配置错误: "+pErr.Error(), http.StatusBadGateway)
 		return true

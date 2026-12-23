@@ -230,6 +230,7 @@ const ICONS = {
   folder: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
   file: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>`,
   node: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></svg>`,
+  node_dir: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><line x1="7" y1="7.5" x2="7.01" y2="7.5"/><line x1="7" y1="16.5" x2="7.01" y2="16.5"/><line x1="11" y1="16.5" x2="17" y2="16.5"/></svg>`,
   gdrive: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 3.5h7l6 10.5-3.5 6h-12L2.5 14z"/><line x1="8.5" y1="3.5" x2="14.5" y2="14"/><line x1="2.5" y1="14" x2="21.5" y2="14"/><line x1="12" y1="9.5" x2="6" y2="20"/></svg>`,
   onedrive: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>`,
   webdav: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg>`,
@@ -238,6 +239,8 @@ const ICONS = {
 
 function kindMeta(kind) {
   switch (kind) {
+    case 'node_dir':
+      return { svg: ICONS.node_dir, cls: 'kind-node-dir', short: '附加硬盘', label: '节点硬盘' };
     case 'gdrive':
       return { svg: ICONS.gdrive, cls: 'kind-gdrive', short: 'Google Drive', label: 'Google Drive' };
     case 'onedrive':
@@ -251,6 +254,10 @@ function kindMeta(kind) {
   }
 }
 
+function isServerDriveKind(kind) {
+  return kind === 'node' || kind === 'node_dir';
+}
+
 function findMountByKey(key) {
   if (!key) return null;
   const low = key.toLowerCase();
@@ -258,7 +265,7 @@ function findMountByKey(key) {
     m.mount_name === key ||
     m.mount_name.toLowerCase() === low ||
     m.id === key ||
-    (m.node_id && m.node_id === key)
+    (m.kind === 'node' && m.node_id && m.node_id === key)
   ) || null;
 }
 
@@ -280,6 +287,12 @@ function driveStatusInfo(m) {
     if (m.node_status === 'online') return { led: 'online', label: '在线', online: true };
     if (m.mesh_fallback_reachable) return { led: 'online', label: '在线（组网兜底）', online: true };
     return { led: 'offline', label: '离线', online: false };
+  }
+  if (m.kind === 'node_dir') {
+    if (!m.enabled) return { led: 'idle', label: '已停用', online: false };
+    if (m.node_status === 'online') return { led: 'online', label: '在线', online: true };
+    if (m.mesh_fallback_reachable) return { led: 'online', label: '在线（组网兜底）', online: true };
+    return { led: 'offline', label: '节点离线', online: false };
   }
   return m.enabled
     ? { led: 'online', label: '已挂载', online: true }
@@ -341,19 +354,19 @@ function renderDriveView() {
 // ==================== 1. Outermost Root Directory (🏠 根目录 inside 📂 云盘文件管理器) ====================
 
 function isFocusedDriveMount(m) {
-  if (!m || m.kind !== 'node' || !m.node_id) return false;
+  if (!m || !isServerDriveKind(m.kind) || !m.node_id) return false;
   const st = getWorkModeState();
   return st.workMode === 'single' && !!st.focusNode && m.node_id === st.focusNode;
 }
 
 function filteredMounts() {
   let list = driveMounts;
-  if (kindFilter === 'node') list = list.filter((m) => m.kind === 'node');
-  else if (kindFilter === 'cloud') list = list.filter((m) => m.kind !== 'node');
+  if (kindFilter === 'node') list = list.filter((m) => isServerDriveKind(m.kind));
+  else if (kindFilter === 'cloud') list = list.filter((m) => !isServerDriveKind(m.kind));
   const q = searchQuery.trim().toLowerCase();
   if (q) {
     list = list.filter(m => {
-      const hay = `${m.mount_name} ${m.kind_label || ''} ${m.public_ip || ''} ${m.origin_name || ''}`.toLowerCase();
+      const hay = `${m.mount_name} ${m.kind_label || ''} ${m.node_alias || ''} ${m.root_dir || ''} ${m.public_ip || ''} ${m.origin_name || ''}`.toLowerCase();
       return hay.includes(q);
     });
   }
@@ -388,6 +401,11 @@ function renderDriveTileHTML(m) {
       ? ((m.node_status === 'online' || m.mesh_fallback_reachable) ? `已用 ${fmtBytes(m.disk_used || 0)}` : '节点离线')
       : '网盘未开启 · 点击配置';
     footRight = m.public_ip || '';
+  } else if (m.kind === 'node_dir') {
+    footLeft = m.enabled
+      ? ((m.node_status === 'online' || m.mesh_fallback_reachable) ? `${m.node_alias || m.node_id || '节点'}:${m.root_dir || ''}` : '节点离线')
+      : `${km.label} · 已停用`;
+    footRight = m.root_dir || '';
   } else {
     footLeft = m.enabled ? `${km.label} · 已挂载` : `${km.label} · 已停用`;
   }
@@ -439,7 +457,7 @@ function renderDriveListHTML(list) {
         const avail = m.disk_total > m.disk_used ? (m.disk_total - m.disk_used) : 0;
         const spaceText = m.disk_total > 0
           ? `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`
-          : (m.kind === 'node' ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-') : '云端动态容量');
+          : (m.kind === 'node' ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-') : (m.kind === 'node_dir' ? (m.root_dir || '-') : '云端动态容量'));
         return `
           <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''} ${isFocused ? 'op-drive-focused' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
             <div class="opfm-list-name">
@@ -472,7 +490,7 @@ function renderDriveRootDirectory() {
   let cloudCount = 0;
   let onlineCount = 0;
   for (const m of driveMounts) {
-    if (m.kind === 'node') nodeCount++;
+    if (isServerDriveKind(m.kind)) nodeCount++;
     else cloudCount++;
     if (driveStatusInfo(m).online) onlineCount++;
     if (m.disk_total > 0) {
@@ -684,7 +702,7 @@ function openRootBackgroundMenu(x, y) {
   const menu = document.createElement('div');
   menu.className = 'drive-ctx-menu';
   menu.innerHTML = `
-    <button type="button" class="drive-ctx-item" data-act="mount">➕ 挂载外部网盘</button>
+    <button type="button" class="drive-ctx-item" data-act="mount">➕ 挂载硬盘 / 网盘</button>
     <button type="button" class="drive-ctx-item" data-act="webdav">⚙ WebDAV 账号与服务设置</button>
     <div class="drive-ctx-sep"></div>
     <button type="button" class="drive-ctx-item" data-act="refresh">↻ 刷新根目录</button>
@@ -745,10 +763,13 @@ function openDriveContextMenu(m, x, y) {
     } else if (act === 'props') {
       openDrivePropertiesModal(m);
     } else if (act === 'unmount') {
-      if (!confirm(`确定卸载外部网盘「${m.mount_name}」（固定 ID: ${m.id}）吗？仅移除挂载，不会删除云端真实文件。`)) return;
+      const unmountMsg = m.kind === 'node_dir'
+        ? `确定卸载节点硬盘「${m.mount_name}」（${m.root_dir || ''}，固定 ID: ${m.id}）吗？仅移除网盘挂载，不会删除服务器上的真实文件。`
+        : `确定卸载外部网盘「${m.mount_name}」（固定 ID: ${m.id}）吗？仅移除挂载，不会删除云端真实文件。`;
+      if (!confirm(unmountMsg)) return;
       try {
         await api(`/api/drive/mounts/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
-        toast('外部网盘已卸载', 'ok');
+        toast(m.kind === 'node_dir' ? '节点硬盘挂载已移除' : '外部网盘已卸载', 'ok');
         if (selectedMountKey && findMountByKey(selectedMountKey)?.id === m.id) {
           selectedMountKey = '';
         }
@@ -763,6 +784,7 @@ function openDriveContextMenu(m, x, y) {
 function openDrivePropertiesModal(m) {
   const km = kindMeta(m.kind);
   const isNode = m.kind === 'node';
+  const isNodeDir = m.kind === 'node_dir';
   const created = m.created_at ? new Date(m.created_at).toLocaleString() : '-';
 
   const card = showModal(`
@@ -795,6 +817,10 @@ function openDrivePropertiesModal(m) {
         <tr><th>来源 IP</th><td class="mono">${esc(m.origin_ip || m.public_ip || '-')}</td></tr>
         <tr><th>节点 ID</th><td class="mono">${esc(m.node_id || '-')}</td></tr>
         <tr><th>机器物理目录</th><td class="mono">${esc(m.effective_root_dir || m.root_dir || '/srv/omnipulse-drive')}</td></tr>
+      ` : isNodeDir ? `
+        <tr><th>所属服务器</th><td><strong>${esc(m.node_alias || m.node_id || '-')}</strong> <span class="muted mono" style="font-size:11px">${esc(m.node_id || '')}</span></td></tr>
+        <tr><th>来源 IP</th><td class="mono">${esc(m.public_ip || '-')}</td></tr>
+        <tr><th>机器物理目录</th><td class="mono">${esc(m.effective_root_dir || m.root_dir || '-')}</td></tr>
       ` : `
         <tr><th>远端来源</th><td class="mono">${esc(m.origin_ip || '-')}</td></tr>
       `}
@@ -1086,18 +1112,20 @@ function openNodeDriveCfgModal(m) {
 
 function openExternalMountModal(existing) {
   const isEdit = !!existing;
-  const initKind = existing ? existing.kind : 'gdrive';
+  const initKind = existing ? existing.kind : 'node_dir';
   const c = (existing && existing.config) || {};
+  const serverNodes = driveMounts.filter(x => x.kind === 'node' && x.node_id);
 
   const card = showModal(`
-    <h3>${isEdit ? `编辑外部网盘 — ${esc(existing.mount_name)}` : '挂载外部网盘到根目录'}</h3>
+    <h3>${isEdit ? `编辑挂载配置 — ${esc(existing.mount_name)}` : '挂载节点硬盘 / 外部网盘到根目录'}</h3>
     <div class="muted" style="font-size:12px">
-      外部网盘会与服务器磁盘并列出现在网盘根目录中，自动纳入统一 WebDAV 根目录访问。
+      支持挂载服务器附加硬盘目录（如 <code class="mono">/data</code>）及外部云盘，并列显示在网盘根目录并自动纳入统一 WebDAV 访问。
     </div>
     <div class="form-grid" style="margin-top:4px">
       <div class="form-row">
-        <label>网盘类型</label>
+        <label>存储类型</label>
         <select id="emKind" ${isEdit ? 'disabled' : ''}>
+          <option value="node_dir" ${initKind === 'node_dir' ? 'selected' : ''}>节点本地硬盘 / 目录（附加盘）</option>
           <option value="gdrive" ${initKind === 'gdrive' ? 'selected' : ''}>Google Drive</option>
           <option value="onedrive" ${initKind === 'onedrive' ? 'selected' : ''}>Microsoft OneDrive</option>
           <option value="webdav" ${initKind === 'webdav' ? 'selected' : ''}>外部 WebDAV (Alist / Nextcloud / NAS)</option>
@@ -1106,7 +1134,7 @@ function openExternalMountModal(existing) {
       </div>
       <div class="form-row">
         <label>驱动器名称（可随时重命名）</label>
-        <input id="emName" class="input" value="${esc(existing ? existing.mount_name : '')}" placeholder="例如：GoogleDrive、OneDrive、香港NAS">
+        <input id="emName" class="input" value="${esc(existing ? existing.mount_name : '')}" placeholder="例如：Azure东京-data、GoogleDrive">
       </div>
     </div>
 
@@ -1127,10 +1155,91 @@ function openExternalMountModal(existing) {
 
   const kindSel = card.querySelector('#emKind');
   const fieldsHost = card.querySelector('#emFields');
+  const nameInput = card.querySelector('#emName');
+  let autoSuggestedName = '';
+  let diskFetchSeq = 0;
+
+  async function loadNodeDiskChips(nodeId) {
+    const chipBox = card.querySelector('#fNodeDiskChips');
+    if (!chipBox) return;
+    if (!nodeId) {
+      chipBox.innerHTML = '<span class="muted" style="font-size:11.5px">请先选择目标服务器节点</span>';
+      return;
+    }
+    const seq = ++diskFetchSeq;
+    chipBox.innerHTML = '<span class="muted" style="font-size:11.5px">正在探测该节点已挂载的硬盘分区...</span>';
+    try {
+      const res = await api(`/api/nodes/${encodeURIComponent(nodeId)}/status`);
+      if (seq !== diskFetchSeq || !chipBox.isConnected) return;
+      const disks = Array.isArray(res?.live?.disks) ? res.live.disks : [];
+      const extraDisks = disks.filter(d => d && d.mount && d.mount !== '/' && d.mount !== '/boot' && !String(d.mount).startsWith('/boot/'));
+      if (extraDisks.length === 0) {
+        chipBox.innerHTML = '<span class="muted" style="font-size:11.5px">未检测到额外数据分区（可直接手动输入服务器上的任意目录路径，如 <code class="mono">/data</code>）</span>';
+        return;
+      }
+      const nodeMeta = serverNodes.find(n => n.node_id === nodeId);
+      const nodeLabel = (nodeMeta && (nodeMeta.node_alias || nodeMeta.mount_name)) || nodeId;
+      chipBox.innerHTML = extraDisks.map(d => `
+        <button type="button" class="drive-disk-chip" data-pick-mount="${esc(d.mount)}" title="${esc(d.device || '')} (${esc(d.fs_type || '')})">
+          <span>💾 <strong class="mono">${esc(d.mount)}</strong></span>
+          <span class="muted mono">${fmtBytes(d.total || 0)}</span>
+        </button>
+      `).join('');
+      chipBox.querySelectorAll('[data-pick-mount]').forEach(btn => {
+        btn.onclick = () => {
+          const mp = btn.dataset.pickMount || '';
+          const rootEl = card.querySelector('#fRoot');
+          if (rootEl) rootEl.value = mp;
+          const leaf = mp.replace(/^\/+/, '').replace(/\//g, '-') || 'disk';
+          const suggested = `${nodeLabel}-${leaf}`;
+          if (!isEdit && nameInput && (!nameInput.value.trim() || nameInput.value.trim() === autoSuggestedName)) {
+            nameInput.value = suggested;
+            autoSuggestedName = suggested;
+          }
+          chipBox.querySelectorAll('.drive-disk-chip').forEach(b => b.classList.toggle('active', b === btn));
+        };
+      });
+    } catch {
+      if (seq !== diskFetchSeq || !chipBox.isConnected) return;
+      chipBox.innerHTML = '<span class="muted" style="font-size:11.5px">节点离线或暂无法读取分区列表，可直接在下方手动输入路径</span>';
+    }
+  }
 
   function renderFields() {
     const k = kindSel.value;
-    if (k === 'webdav') {
+    if (k === 'node_dir') {
+      const st = getWorkModeState();
+      const defaultNodeId = c.node_id || (st.workMode === 'single' && st.focusNode && serverNodes.some(n => n.node_id === st.focusNode) ? st.focusNode : (serverNodes[0]?.node_id || ''));
+      const nodeOptions = serverNodes.length
+        ? serverNodes.map(n => {
+            const label = n.node_alias || n.mount_name || n.node_id;
+            const onlineTxt = (n.node_status === 'online' || n.mesh_fallback_reachable) ? '在线' : '离线';
+            return `<option value="${esc(n.node_id)}" ${n.node_id === defaultNodeId ? 'selected' : ''}>${esc(label)} (${esc(n.public_ip || n.node_id)} · ${onlineTxt})</option>`;
+          }).join('')
+        : '<option value="">暂无可用服务器节点</option>';
+      fieldsHost.innerHTML = `
+        <div class="form-row">
+          <label>所属服务器节点</label>
+          <select id="fNodeId">${nodeOptions}</select>
+        </div>
+        <div class="form-row">
+          <label>快捷选择该节点已挂载的附加硬盘</label>
+          <div id="fNodeDiskChips" class="drive-disk-chips"></div>
+        </div>
+        <div class="form-row">
+          <label>节点物理目录（绝对路径）</label>
+          <input id="fRoot" class="input mono" value="${esc(c.root_path || '')}" placeholder="例如：/data 或 /mnt/disk2">
+        </div>
+        <div class="muted" style="font-size:11.5px">
+          提示：目录须已在目标服务器上存在（如刚挂载的 64GB 盘 <code class="mono">/data</code>）。为安全起见不允许挂载 <code class="mono">/</code> 或 <code class="mono">/proc</code>、<code class="mono">/sys</code>、<code class="mono">/dev</code>、<code class="mono">/boot</code>；卸载仅移除网盘入口，不会删除真实文件。
+        </div>
+      `;
+      const nodeSel = card.querySelector('#fNodeId');
+      if (nodeSel) {
+        loadNodeDiskChips(nodeSel.value);
+        nodeSel.onchange = () => loadNodeDiskChips(nodeSel.value);
+      }
+    } else if (k === 'webdav') {
       fieldsHost.innerHTML = `
         <div class="form-row"><label>远端 WebDAV URL</label><input id="fUrl" class="input mono" value="${esc(c.url || '')}" placeholder="https://dav.example.com/dav/"></div>
         <div class="form-grid">
@@ -1193,7 +1302,12 @@ function openExternalMountModal(existing) {
       const el = card.querySelector('#' + id);
       return el ? el.value.trim() : '';
     };
-    if (k === 'webdav') {
+    if (k === 'node_dir') {
+      cfg.node_id = val('fNodeId');
+      cfg.root_path = val('fRoot');
+      if (!cfg.node_id) return toast('请选择所属服务器节点', 'err');
+      if (!cfg.root_path || !cfg.root_path.startsWith('/')) return toast('请填写以 / 开头的绝对目录路径（如 /data）', 'err');
+    } else if (k === 'webdav') {
       cfg.url = val('fUrl');
       cfg.username = val('fUser');
       cfg.password = val('fPass');
@@ -1230,14 +1344,14 @@ function openExternalMountModal(existing) {
             config: cfg,
           },
         });
-        toast('外部网盘配置已保存', 'ok');
+        toast(k === 'node_dir' ? '节点硬盘配置已保存' : '外部网盘配置已保存', 'ok');
         mountedIframeKey = '';
       } else {
         await api('/api/drive/mounts', {
           method: 'POST',
           json: { kind: k, mount_name: mountName, config: cfg },
         });
-        toast(`已挂载外部网盘「${mountName}」到根目录`, 'ok');
+        toast(k === 'node_dir' ? `已挂载节点硬盘「${mountName}」到根目录` : `已挂载外部网盘「${mountName}」到根目录`, 'ok');
       }
       closeModal();
       await refreshDriveView(true);
@@ -1388,9 +1502,10 @@ function renderDriveOpened(m) {
     return;
   }
 
-  // External cloud drive (Google Drive / OneDrive / S3 / External WebDAV):
+  // Node extra disk (node_dir) or External cloud drive (Google Drive / OneDrive / S3 / External WebDAV):
   // Uses the exact same full webdav-filemanager UI (grid/list, context menu, drag-upload, preview/edit, rename/move/copy)!
-  if (m.enabled !== false) {
+  const nodeDirOffline = m.kind === 'node_dir' && m.enabled !== false && m.node_status !== 'online' && !m.mesh_fallback_reachable;
+  if (m.enabled !== false && !nodeDirOffline) {
     mountFullDriveIframe(
       m,
       `cloud:${m.id}:${m.mount_name}`,
@@ -1399,7 +1514,7 @@ function renderDriveOpened(m) {
     return;
   }
 
-  // Disabled external cloud drive: unified shell with quick config button
+  // Disabled mount or offline node_dir: unified shell with quick config button
   mountedIframeKey = '';
   driveContainer.innerHTML = `
     <div class="opfm-container">
@@ -1411,7 +1526,7 @@ function renderDriveOpened(m) {
           <div class="opfm-breadcrumb">
             <a class="opfm-crumb opfm-crumb-home" data-nav href="/drive" title="返回全部存储首页">🏠</a>
             <span class="opfm-crumb-sep">›</span>
-            <span class="opfm-crumb-host">${esc(m.mount_name)}</span>
+            <span class="opfm-crumb-host" id="opfmOpenedHostCrumb">${esc(m.mount_name)}</span>
             <span class="opfm-crumb-colon">:</span>
             <span class="opfm-crumb opfm-crumb-slash active">/</span>
           </div>
@@ -1423,9 +1538,13 @@ function renderDriveOpened(m) {
       <div class="opfm-browser">
         <div class="opfm-empty">
           <div class="drive-tile-icon ${km.cls} dimmed">${km.svg}</div>
-          <div style="font-size:15px;font-weight:600;color:var(--ui-text)">「${esc(m.mount_name)}」已停用</div>
-          <div style="font-size:12.5px">重新启用后即可使用完整网盘界面与 WebDAV 访问。</div>
-          <button type="button" id="btnQuickCloudCfg" class="btn primary sm" style="margin-top:4px">编辑挂载配置</button>
+          <div style="font-size:15px;font-weight:600;color:var(--ui-text)">
+            ${nodeDirOffline ? `所属节点「${esc(m.node_alias || m.node_id || m.mount_name)}」当前离线` : `「${esc(m.mount_name)}」已停用`}
+          </div>
+          <div style="font-size:12.5px">
+            ${nodeDirOffline ? `节点恢复上线后即可访问目录 <code class="mono">${esc(m.root_dir || '')}</code>。` : '重新启用后即可使用完整网盘界面与 WebDAV 访问。'}
+          </div>
+          ${!nodeDirOffline ? '<button type="button" id="btnQuickCloudCfg" class="btn primary sm" style="margin-top:4px">编辑挂载配置</button>' : ''}
         </div>
         <div class="opfm-footer">
           <span>${esc(m.mount_name)}:/</span>
@@ -1437,7 +1556,8 @@ function renderDriveOpened(m) {
   driveContainer.querySelector('#opfmSettingsBtn').onclick = () => openPerDriveWebDAVSettingsModal(m, false);
   driveContainer.querySelector('#btnOpenedRefresh').onclick = () => refreshDriveView(true);
   driveContainer.querySelector('#btnCloudCfg').onclick = () => openExternalMountModal(m);
-  driveContainer.querySelector('#btnQuickCloudCfg').onclick = () => openExternalMountModal(m);
+  const quickCloudCfgBtn = driveContainer.querySelector('#btnQuickCloudCfg');
+  if (quickCloudCfgBtn) quickCloudCfgBtn.onclick = () => openExternalMountModal(m);
   const hostCrumbCloud = driveContainer.querySelector('#opfmOpenedHostCrumb');
   if (hostCrumbCloud) {
     hostCrumbCloud.oncontextmenu = (e) => {

@@ -34,6 +34,7 @@ type Service struct {
 
 	mu             sync.Mutex
 	fs             *FS
+	extraFS        map[string]*FS
 	cfg            *protocol.DriveAgentConfig
 	requestedRoot  string
 	fallbackUsed   bool
@@ -348,14 +349,70 @@ func (s *Service) Status() *protocol.DriveRuntimeStatus {
 	}
 }
 
+// resolveRPCFS selects either the node's primary drive FS (when root_dir is empty)
+// or a validated, path-jailed local directory FS (when Params["root_dir"] is specified).
+func (s *Service) resolveRPCFS(req protocol.RPCRequestPayload) (*FS, error) {
+	reqRoot := strings.TrimSpace(req.Params["root_dir"])
+	if reqRoot == "" {
+		s.mu.Lock()
+		f := s.fs
+		s.mu.Unlock()
+		if f == nil {
+			return nil, fmt.Errorf("drive not enabled on this node")
+		}
+		return f, nil
+	}
+	cleanRoot, err := ValidateNodeDirPath(reqRoot)
+	if err != nil {
+		return nil, err
+	}
+	info, statErr := os.Stat(cleanRoot)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			return nil, fmt.Errorf("目录「%s」不存在，请先在服务器上挂载或创建该目录", cleanRoot)
+		}
+		return nil, fmt.Errorf("无法访问目录「%s」: %w", cleanRoot, statErr)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("路径「%s」不是目录", cleanRoot)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.extraFS != nil {
+		if hit := s.extraFS[cleanRoot]; hit != nil {
+			return hit, nil
+		}
+	}
+	trashDir := ""
+	if s.dataDir != "" {
+		sum := sha256.Sum256([]byte(cleanRoot))
+		trashDir = filepath.Join(s.dataDir, "drive-trash-extra", hex.EncodeToString(sum[:])[:12])
+	}
+	f, err := NewFSWithTrash(cleanRoot, trashDir)
+	if err != nil {
+		return nil, err
+	}
+	if s.extraFS == nil {
+		s.extraFS = make(map[string]*FS)
+	}
+	s.extraFS[cleanRoot] = f
+	return f, nil
+}
+
 // HandleRPC processes a Drive operation forwarded by Master over WSS.
 func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponsePayload {
 	resp := protocol.RPCResponsePayload{RequestID: req.RequestID}
-	s.mu.Lock()
-	f := s.fs
-	s.mu.Unlock()
-	if f == nil {
-		resp.Error = "drive not enabled on this node"
+	if req.Method == "http_proxy" {
+		return s.handleHTTPProxy(req)
+	}
+	if req.Method == "webdav_proxy" {
+		return s.handleWebDAVProxy(req)
+	}
+
+	f, err := s.resolveRPCFS(req)
+	if err != nil {
+		resp.Error = err.Error()
 		return resp
 	}
 
@@ -372,10 +429,12 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 	}
 
 	switch req.Method {
-	case "http_proxy":
-		return s.handleHTTPProxy(req)
-	case "webdav_proxy":
-		return s.handleWebDAVProxy(req)
+	case "stats":
+		stats, err := f.Stats()
+		if err != nil {
+			return fail(err)
+		}
+		return okJSON(map[string]any{"stats": stats, "root_dir": f.RootDir()})
 	case "list":
 		entries, err := f.List(req.Params["path"])
 		if err != nil {

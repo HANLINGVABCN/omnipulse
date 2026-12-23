@@ -1141,10 +1141,40 @@ a.crumb-link:hover { color: var(--ui-accent); text-decoration: underline; }
   border-color: rgba(16, 185, 129, 0.28);
   color: #10b981;
 }
+.drive-tile-icon.kind-node-dir {
+  background: rgba(14, 165, 233, 0.13);
+  border-color: rgba(14, 165, 233, 0.30);
+  color: #0ea5e9;
+}
 .drive-tile-icon.kind-s3 {
   background: rgba(245, 158, 11, 0.12);
   border-color: rgba(245, 158, 11, 0.28);
   color: #f59e0b;
+}
+.drive-disk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 28px;
+  align-items: center;
+}
+.drive-disk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-2);
+  color: var(--ui-text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.drive-disk-chip:hover,
+.drive-disk-chip.active {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent-soft);
 }
 .drive-tile-icon.dimmed {
   opacity: 0.52;

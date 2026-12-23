@@ -66,11 +66,15 @@ func (s *Server) getCloudMountQuotaCached(ctx context.Context, mount *storage.Dr
 	if mount == nil || mount.Kind == "node" || !mount.Enabled {
 		return drive.CloudQuota{}, false
 	}
+	ttl := cloudQuotaCacheTTL
+	if mount.Kind == "node_dir" {
+		ttl = 15 * time.Second
+	}
 	if !forceRefresh {
 		s.cloudQuotaMu.RLock()
 		ent, ok := s.cloudQuotaCache[mount.ID]
 		s.cloudQuotaMu.RUnlock()
-		if ok && time.Since(ent.UpdatedAt) < cloudQuotaCacheTTL {
+		if ok && time.Since(ent.UpdatedAt) < ttl {
 			return ent.Quota, true
 		}
 	}

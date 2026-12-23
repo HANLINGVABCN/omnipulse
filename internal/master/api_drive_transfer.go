@@ -805,7 +805,7 @@ func (s *Server) expandTransferPlan(
 	}
 	sameNode := srcMount.Kind == "node" && dstMount.Kind == "node" && srcMount.NodeID == dstMount.NodeID
 	sameCloudMove := mode == "move" && srcMount.Kind != "node" && dstMount.Kind != "node" &&
-		srcMount.ID == dstMount.ID && (dstMount.Kind == "gdrive" || dstMount.Kind == "onedrive")
+		srcMount.ID == dstMount.ID && (dstMount.Kind == "gdrive" || dstMount.Kind == "onedrive" || dstMount.Kind == "node_dir")
 	if !isDir || sameNode || sameCloudMove {
 		sz := knownSize
 		if sz < 0 {

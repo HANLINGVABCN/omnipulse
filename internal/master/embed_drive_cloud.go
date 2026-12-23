@@ -210,9 +210,28 @@ func (s *Server) openCloudMountProvider(mount *storage.DriveMountRecord) (drive.
 
 	var cfg drive.CloudMountConfig
 	_ = json.Unmarshal([]byte(rawCfg), &cfg)
-	prov, err := drive.NewCloudProvider(mount.Kind, cfg)
-	if err != nil {
-		return nil, err
+	var (
+		prov drive.CloudProvider
+		err  error
+	)
+	if mount.Kind == "node_dir" {
+		cleanDir, vErr := drive.ValidateNodeDirPath(cfg.RootPath)
+		if vErr != nil {
+			return nil, vErr
+		}
+		if strings.TrimSpace(cfg.NodeID) == "" {
+			return nil, fmt.Errorf("未配置目标服务器节点")
+		}
+		prov = &nodeDirCloudProvider{
+			srv:     s,
+			nodeID:  strings.TrimSpace(cfg.NodeID),
+			rootDir: cleanDir,
+		}
+	} else {
+		prov, err = drive.NewCloudProvider(mount.Kind, cfg)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	s.cloudProvMu.Lock()
@@ -546,6 +565,14 @@ func (s *Server) handleCloudFMFileInfo(w http.ResponseWriter, r *http.Request, m
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "路径非法"})
 		return
 	}
+	baseRealPath := "/" + driveKindLabel(mount.Kind)
+	if mount.Kind == "node_dir" {
+		var cfg drive.CloudMountConfig
+		_ = json.Unmarshal([]byte(s.decryptSecret(mount.ConfigJSON)), &cfg)
+		if rp := strings.TrimSpace(cfg.RootPath); rp != "" {
+			baseRealPath = rp
+		}
+	}
 	if rel == "" {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"name":        mount.MountName,
@@ -555,7 +582,7 @@ func (s *Server) handleCloudFMFileInfo(w http.ResponseWriter, r *http.Request, m
 			"sizeStr":     "0.0 B",
 			"modified":    float64(mount.UpdatedAt.Unix()),
 			"modifiedStr": mount.UpdatedAt.Local().Format("2006-01-02 15:04:05"),
-			"realPath":    "/" + driveKindLabel(mount.Kind),
+			"realPath":    baseRealPath,
 		})
 		return
 	}
@@ -570,7 +597,7 @@ func (s *Server) handleCloudFMFileInfo(w http.ResponseWriter, r *http.Request, m
 	}
 	info := cloudEntryToFMItem(entry)
 	info["sizeStr"] = formatCloudSize(entry.Size)
-	info["realPath"] = "/" + driveKindLabel(mount.Kind) + "/" + rel
+	info["realPath"] = strings.TrimRight(baseRealPath, "/") + "/" + rel
 	writeJSON(w, http.StatusOK, info)
 }
 
