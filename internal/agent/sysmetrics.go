@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -135,12 +136,18 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 		m.LowMemory = true
 	}
 
-	var st syscall.Statfs_t
-	if err := syscall.Statfs("/", &st); err == nil {
-		m.DiskTotal = st.Blocks * uint64(st.Bsize)
-		avail := st.Bavail * uint64(st.Bsize)
-		if m.DiskTotal >= avail {
-			m.DiskUsed = m.DiskTotal - avail
+	diskTotal, diskUsed := aggregateLocalDiskUsage(c.CollectDiskPartitions())
+	if diskTotal > 0 {
+		m.DiskTotal = diskTotal
+		m.DiskUsed = diskUsed
+	} else {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs("/", &st); err == nil {
+			m.DiskTotal = st.Blocks * uint64(st.Bsize)
+			avail := st.Bavail * uint64(st.Bsize)
+			if m.DiskTotal >= avail {
+				m.DiskUsed = m.DiskTotal - avail
+			}
 		}
 	}
 
@@ -650,73 +657,193 @@ func readProcNetDev() (rxBytes, txBytes uint64) {
 	return rxBytes, txBytes
 }
 
-func (c *MetricsCollector) CollectDiskPartitions() []protocol.DiskPartitionMetric {
-	f, err := os.Open("/proc/mounts")
-	if err != nil {
-		return nil
+type procMountEntry struct {
+	Device string
+	Mount  string
+	FSType string
+}
+
+type diskStatfsResult struct {
+	Total uint64
+	Avail uint64
+	Fsid  [2]int32
+}
+
+func unescapeProcMountPath(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
 	}
-	defer func() { _ = f.Close() }()
+	replacer := strings.NewReplacer(
+		`\040`, " ",
+		`\011`, "\t",
+		`\012`, "\n",
+		`\134`, `\`,
+	)
+	return replacer.Replace(s)
+}
 
-	skipFS := map[string]bool{
-		"proc": true, "sysfs": true, "devtmpfs": true, "devpts": true, "tmpfs": true,
-		"cgroup": true, "cgroup2": true, "pstore": true, "securityfs": true, "debugfs": true,
-		"tracefs": true, "configfs": true, "fusectl": true, "mqueue": true, "hugetlbfs": true,
-		"autofs": true, "rpc_pipefs": true, "overlay": true, "squashfs": true, "nsfs": true,
-		"ramfs": true, "efivarfs": true, "binfmt_misc": true, "fuse.lxcfs": true, "bpf": true,
-	}
-
-	seenDev := make(map[string]bool)
-	seenMount := make(map[string]bool)
-	out := make([]protocol.DiskPartitionMetric, 0, 6)
-
-	sc := bufio.NewScanner(f)
+func parseProcMounts(r io.Reader) []procMountEntry {
+	var roots []procMountEntry
+	var others []procMountEntry
+	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
 		if len(fields) < 3 {
 			continue
 		}
-		dev, mount, fstype := fields[0], fields[1], fields[2]
-		if skipFS[fstype] || seenMount[mount] {
+		entry := procMountEntry{
+			Device: unescapeProcMountPath(fields[0]),
+			Mount:  unescapeProcMountPath(fields[1]),
+			FSType: fields[2],
+		}
+		if entry.Mount == "/" {
+			roots = append(roots, entry)
+		} else {
+			others = append(others, entry)
+		}
+	}
+	return append(roots, others...)
+}
+
+func hasMountPathPrefix(mount, prefix string) bool {
+	return mount == prefix || strings.HasPrefix(mount, prefix+"/")
+}
+
+func isSkippedDiskFSType(fstype string) bool {
+	if strings.HasPrefix(fstype, "fuse.") {
+		return true
+	}
+	switch fstype {
+	case "proc", "sysfs", "devtmpfs", "devpts", "tmpfs",
+		"cgroup", "cgroup2", "pstore", "securityfs", "debugfs",
+		"tracefs", "configfs", "fusectl", "mqueue", "hugetlbfs",
+		"autofs", "rpc_pipefs", "overlay", "overlayfs", "squashfs",
+		"nsfs", "ramfs", "efivarfs", "binfmt_misc", "bpf",
+		"iso9660", "udf",
+		"nfs", "nfs4", "cifs", "smb3", "smbfs", "ncpfs", "davfs",
+		"9p", "glusterfs", "ceph", "lustre", "sshfs", "afs",
+		"panfs", "pvfs2", "gpfs", "gfs", "gfs2", "ocfs2", "vxfs":
+		return true
+	}
+	return false
+}
+
+func isIgnoredSystemMount(mount string) bool {
+	if hasMountPathPrefix(mount, "/proc") ||
+		hasMountPathPrefix(mount, "/sys") ||
+		hasMountPathPrefix(mount, "/dev") ||
+		hasMountPathPrefix(mount, "/run") ||
+		hasMountPathPrefix(mount, "/snap") {
+		return true
+	}
+	return strings.Contains(mount, "/docker/") ||
+		strings.Contains(mount, "/containerd/") ||
+		strings.Contains(mount, "/kubelet/") ||
+		strings.Contains(mount, "/lxcfs")
+}
+
+func isVirtualBlockDevice(dev string) bool {
+	if !strings.HasPrefix(dev, "/dev/") {
+		return false
+	}
+	base := filepath.Base(dev)
+	return strings.HasPrefix(base, "loop") ||
+		strings.HasPrefix(base, "sr") ||
+		strings.HasPrefix(base, "cdrom") ||
+		strings.HasPrefix(base, "ram") ||
+		strings.HasPrefix(base, "zram") ||
+		strings.HasPrefix(base, "fd")
+}
+
+func isBootPartitionMount(mount string) bool {
+	return hasMountPathPrefix(mount, "/boot")
+}
+
+func aggregateLocalDiskUsage(parts []protocol.DiskPartitionMetric) (total, used uint64) {
+	for _, p := range parts {
+		if isBootPartitionMount(p.Mount) {
 			continue
 		}
-		if strings.HasPrefix(mount, "/proc") || strings.HasPrefix(mount, "/sys") || strings.HasPrefix(mount, "/dev") || strings.HasPrefix(mount, "/run") || strings.HasPrefix(mount, "/snap") || strings.Contains(mount, "/docker/") || strings.Contains(mount, "/containerd/") {
+		total += p.Total
+		used += p.Used
+	}
+	return total, used
+}
+
+func collectDiskPartitionsFrom(
+	r io.Reader,
+	statfsFn func(string) (diskStatfsResult, error),
+	evalSymlinksFn func(string) (string, error),
+) []protocol.DiskPartitionMetric {
+	entries := parseProcMounts(r)
+	seenDev := make(map[string]bool)
+	seenMount := make(map[string]bool)
+	seenFsid := make(map[[2]int32]bool)
+	out := make([]protocol.DiskPartitionMetric, 0, 6)
+
+	for _, e := range entries {
+		isRoot := e.Mount == "/"
+		if seenMount[e.Mount] {
 			continue
 		}
-		if !strings.HasPrefix(dev, "/") && mount != "/" {
+		if !isRoot {
+			if isSkippedDiskFSType(e.FSType) || isIgnoredSystemMount(e.Mount) {
+				continue
+			}
+			if !strings.HasPrefix(e.Device, "/dev/") || isVirtualBlockDevice(e.Device) {
+				continue
+			}
+		}
+
+		canonDev := e.Device
+		if strings.HasPrefix(e.Device, "/dev/") && evalSymlinksFn != nil {
+			if resolved, err := evalSymlinksFn(e.Device); err == nil && resolved != "" {
+				canonDev = resolved
+			}
+		}
+		if !isRoot && (seenDev[canonDev] || seenDev[e.Device] || isVirtualBlockDevice(canonDev)) {
 			continue
 		}
-		if seenDev[dev] && mount != "/" {
+
+		st, err := statfsFn(e.Mount)
+		if err != nil || st.Total == 0 {
 			continue
 		}
-		var st syscall.Statfs_t
-		if err := syscall.Statfs(mount, &st); err != nil || st.Blocks == 0 {
+		if !isRoot && st.Total < 16*1024*1024 { // ignore tiny pseudo partitions < 16MB
 			continue
 		}
-		total := st.Blocks * uint64(st.Bsize)
-		avail := st.Bavail * uint64(st.Bsize)
-		if total < 16*1024*1024 { // ignore tiny pseudo partitions < 16MB
+		zeroFsid := [2]int32{0, 0}
+		if !isRoot && st.Fsid != zeroFsid && seenFsid[st.Fsid] {
 			continue
 		}
+
 		var used uint64
-		if total >= avail {
-			used = total - avail
+		if st.Total >= st.Avail {
+			used = st.Total - st.Avail
 		}
 		pct := 0.0
-		if total > 0 {
-			pct = float64(used) * 100.0 / float64(total)
+		if st.Total > 0 {
+			pct = float64(used) * 100.0 / float64(st.Total)
 		}
-		seenDev[dev] = true
-		seenMount[mount] = true
+
+		seenDev[canonDev] = true
+		seenDev[e.Device] = true
+		seenMount[e.Mount] = true
+		if st.Fsid != zeroFsid {
+			seenFsid[st.Fsid] = true
+		}
+
 		out = append(out, protocol.DiskPartitionMetric{
-			Mount:       mount,
-			Device:      dev,
-			FSType:      fstype,
-			Total:       total,
+			Mount:       e.Mount,
+			Device:      e.Device,
+			FSType:      e.FSType,
+			Total:       st.Total,
 			Used:        used,
-			Avail:       avail,
+			Avail:       st.Avail,
 			UsedPercent: pct,
 		})
 	}
+
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Mount == "/" {
 			return true
@@ -727,6 +854,27 @@ func (c *MetricsCollector) CollectDiskPartitions() []protocol.DiskPartitionMetri
 		return out[i].Total > out[j].Total
 	})
 	return out
+}
+
+func (c *MetricsCollector) CollectDiskPartitions() []protocol.DiskPartitionMetric {
+	f, err := os.Open("/proc/mounts")
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+
+	statfsFn := func(mount string) (diskStatfsResult, error) {
+		var st syscall.Statfs_t
+		if err := syscall.Statfs(mount, &st); err != nil {
+			return diskStatfsResult{}, err
+		}
+		return diskStatfsResult{
+			Total: st.Blocks * uint64(st.Bsize),
+			Avail: st.Bavail * uint64(st.Bsize),
+			Fsid:  st.Fsid.X__val,
+		}, nil
+	}
+	return collectDiskPartitionsFrom(f, statfsFn, filepath.EvalSymlinks)
 }
 
 func (c *MetricsCollector) CollectNetInterfaces() []protocol.NetInterfaceMetric {

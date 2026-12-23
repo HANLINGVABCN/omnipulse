@@ -1,5 +1,5 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=80';
-import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=101';
+import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=102';
 import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js?v=1';
 
 let selectedNodeDetailID = '';

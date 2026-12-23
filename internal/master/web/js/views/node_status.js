@@ -339,7 +339,7 @@ function buildStatusBodyHTML(nodeID, data) {
       <!-- 存储与磁盘 I/O -->
       <div class="card probe-stat-card">
         <div class="probe-stat-top">
-          ${renderGaugeSVG(diskPct, '根磁盘')}
+          ${renderGaugeSVG(diskPct, '总磁盘')}
           <div class="probe-stat-info">
             <div class="probe-stat-title">磁盘与 I/O 吞吐</div>
             <div class="probe-kv-line"><span class="muted">已用 / 总量</span><strong class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)}</strong></div>
