@@ -102,6 +102,45 @@ export default function WorkspaceTerminal({ session, active, onConfigure, keyboa
 
     let disposed = false;
     let frame;
+    const containerEl = element.current;
+    let lastNativePasteAt = 0;
+    const onNativePaste = () => {
+      lastNativePasteAt = performance.now();
+    };
+    containerEl?.addEventListener('paste', onNativePaste, true);
+
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.isComposing) return true;
+      const key = ev.key?.toLowerCase();
+      const mod = ev.ctrlKey || ev.metaKey;
+      if (mod && !ev.altKey && key === 'v') {
+        if (ev.type === 'keydown' && !ev.repeat) {
+          const before = lastNativePasteAt;
+          setTimeout(() => {
+            if (!disposed && lastNativePasteAt === before) {
+              navigator.clipboard?.readText?.().then((text) => {
+                if (text && !disposed) term.paste(text);
+              }).catch(() => {});
+            }
+          }, 60);
+        }
+        return false;
+      }
+      if (mod && !ev.altKey && key === 'c') {
+        const sel = term.getSelection();
+        if (ev.shiftKey || (ev.metaKey && !ev.ctrlKey) || sel) {
+          if (ev.type === 'keydown') {
+            ev.preventDefault();
+            if (sel) {
+              navigator.clipboard?.writeText(sel).catch(() => {});
+              if (!ev.shiftKey && !ev.metaKey) term.clearSelection();
+            }
+          }
+          return false;
+        }
+      }
+      return true;
+    });
     const fitNow = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -156,6 +195,7 @@ export default function WorkspaceTerminal({ session, active, onConfigure, keyboa
 
     return () => {
       disposed = true;
+      containerEl?.removeEventListener('paste', onNativePaste, true);
       cancelAnimationFrame(frame);
       resize.disconnect();
       window.removeEventListener('shellpilot-zoom', fitNow);
@@ -192,8 +232,11 @@ export default function WorkspaceTerminal({ session, active, onConfigure, keyboa
   const action = async (name) => {
     if (name === '粘贴') {
       try {
-        const text = await navigator.clipboard.readText();
-        if (text) sendInput(text);
+        const text = await navigator.clipboard?.readText?.();
+        if (text) {
+          if (termRef.current) termRef.current.paste(text);
+          else sendInput(text);
+        }
         termRef.current?.focus();
       } catch {}
     } else if (name === '清屏') {

@@ -535,6 +535,28 @@ pub async fn open_shell(
     Ok(channel)
 }
 
+/// 打开带 PTY 的远端命令通道（用于零回显接入 tmux / screen 持久化会话）
+pub async fn open_pty_command(
+    handle: &mut Handle<ClientHandler>,
+    cols: u32,
+    rows: u32,
+    cmd: &str,
+) -> Result<Channel<russh::client::Msg>, SshError> {
+    let channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|e| SshError::new(format!("{e}"), ErrKind::Other))?;
+    channel
+        .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
+        .await
+        .map_err(|e| SshError::new(format!("{e}"), ErrKind::Other))?;
+    channel
+        .exec(true, cmd)
+        .await
+        .map_err(|e| SshError::new(format!("{e}"), ErrKind::Other))?;
+    Ok(channel)
+}
+
 /// 便捷：远端 shell 引号（供其他模块构造命令）
 pub fn quote(s: &str) -> String {
     shq(s)

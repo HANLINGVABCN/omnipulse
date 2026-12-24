@@ -58,6 +58,7 @@ export async function renderTerminalPane(container) {
     const fr = document.createElement('iframe');
     fr.className = 'embed-frame';
     fr.setAttribute('data-embed-frame', 'shellpilot');
+    fr.allow = 'clipboard-read; clipboard-write';
     fr.src = '/embed/shellpilot/';
     fr.onload = () => {
       broadcastThemeToEmbeds(fr.contentWindow);

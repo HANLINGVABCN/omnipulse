@@ -482,8 +482,9 @@ function Workbench({ auth, onLogout }) {
       }, 8000);
     }
     if (m.state === 'connected') {
+      clearTimeout(retryTimers.current[m.sessionId]);
       autoRetrying.current[m.sessionId] = false;
-      if (Date.now() - bootAt.current > 3000) showToast('✓ 已连接 ' + t.title);
+      if (Date.now() - bootAt.current > 3000) showToast((m.reattached ? '✓ 已恢复会话 ' : '✓ 已连接 ') + t.title);
     } else if (m.state === 'error' && !autoRetrying.current[m.sessionId]) {
       if (Date.now() - bootAt.current > 3000) showToast('✗ ' + (m.message || '连接失败'));
     }
@@ -576,6 +577,7 @@ function Workbench({ auth, onLogout }) {
   const closeTerm = (sid) => {
     const list = termRef.current;
     const idx = list.findIndex((s) => s.id === sid);
+    const closing = idx >= 0 ? list[idx] : null;
     const next = list.filter((s) => s.id !== sid);
     setTermSessions(next);
     setStatusBySession((prev) => {
@@ -585,7 +587,7 @@ function Workbench({ auth, onLogout }) {
     });
     if (activeTerm === sid) setActiveTerm(next[Math.min(idx, next.length - 1)]?.id || null);
     clearTimeout(retryTimers.current[sid]);
-    ws.send({ type: 'detach', sessionId: sid });
+    ws.send({ type: 'detach', sessionId: sid, hostId: closing?.hostId || '' });
   };
 
   const closeMon = (sid) => {
@@ -885,6 +887,7 @@ function Workbench({ auth, onLogout }) {
                       host={hosts.find((x) => x.id === s.hostId)}
                       active={activeTerm === s.id && mobileWorkActive}
                       mobile={android} keyboardOpen={keyboardOpen}
+                      onToast={showToast}
                       pendingCwd={pendingCwds[s.id]}
                       onClearPendingCwd={() => setPendingCwds((prev) => {
                         if (!prev[s.id]) return prev;

@@ -12,7 +12,7 @@ import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=104';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=113';
 import { setDriveShelfVisible } from './drive-shelf.js?v=112';
 import { renderSettingsView, setSettingsSection } from './views/settings.js?v=108';
-import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=80';
+import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=81';
 
 const VIEW_TITLES = {
   nodes: '节点',

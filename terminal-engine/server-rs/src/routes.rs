@@ -545,11 +545,62 @@ async fn hosts_delete(
     }
     crate::mcp::reconcile_host_scopes(&st, &snapshot, &replacements, &[]).await;
 
-    crate::sessions::destroy_sessions_of_host(&st, &id, "主机已删除").await;
+    crate::sessions::destroy_sessions_of_host_with_cleanup(&st, &id, "主机已删除", true).await;
     pool::close_exec_conn(&st, &id).await;
     crate::chats::delete_host_chats(&id);
     st.probes.sync(&st, &snapshot).await;
     Json(json!({ "ok": true })).into_response()
+}
+
+async fn hosts_install_tmux(State(st): State<App>, Path(id): Path<String>) -> Response {
+    let exists = st
+        .hosts
+        .read()
+        .await
+        .iter()
+        .any(|h| h.get("id").and_then(Value::as_str) == Some(id.as_str()));
+    if !exists {
+        return err(StatusCode::NOT_FOUND, "主机不存在");
+    }
+    let script = r#"
+if command -v tmux >/dev/null 2>&1; then
+  printf 'ALREADY:%s\n' "$(tmux -V 2>/dev/null)"
+  exit 0
+fi
+SUDO=""
+if [ "$(id -u)" != "0" ]; then
+  if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+    SUDO="sudo -n"
+  else
+    echo "需要 root 或免密 sudo 权限才能自动安装 tmux" >&2
+    exit 1
+  fi
+fi
+if command -v apk >/dev/null 2>&1; then
+  $SUDO apk add --no-cache tmux
+elif command -v apt-get >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive $SUDO apt-get update -qq && DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq tmux
+elif command -v dnf >/dev/null 2>&1; then
+  $SUDO dnf install -y -q tmux
+elif command -v yum >/dev/null 2>&1; then
+  $SUDO yum install -y -q tmux
+elif command -v pacman >/dev/null 2>&1; then
+  $SUDO pacman -Sy --noconfirm tmux
+elif command -v zypper >/dev/null 2>&1; then
+  $SUDO zypper --non-interactive install tmux
+else
+  echo "未识别的 Linux 包管理器，请手动安装 tmux" >&2
+  exit 1
+fi
+tmux -V
+"#;
+    match pool::safe_ssh_exec(&st, &id, script, 120_000).await {
+        Ok(out) => {
+            let ver = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("tmux").trim();
+            Json(json!({ "ok": true, "version": ver })).into_response()
+        }
+        Err(e) => err400(e.message),
+    }
 }
 
 // ---------- 设置 ----------
@@ -1713,6 +1764,7 @@ pub fn router(st: App) -> Router {
         .route("/api/memories/{id}",axum::routing::put(memories_update).delete(memories_delete))
         .route("/api/hosts", get(hosts_list).post(hosts_create))
         .route("/api/hosts/{id}", axum::routing::put(hosts_update).delete(hosts_delete))
+        .route("/api/hosts/{id}/install-tmux", post(hosts_install_tmux))
         .route("/api/settings", get(settings_get).put(settings_put))
         .route("/api/ai/test", post(ai_test))
         .route("/api/ai/chat-test", post(ai_chat_test))

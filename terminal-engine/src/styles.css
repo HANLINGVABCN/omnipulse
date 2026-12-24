@@ -2526,6 +2526,40 @@ body.sorting * { cursor: grabbing !important; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.term-persist-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.term-persist-badge.ok {
+  background: rgba(61, 214, 140, 0.13);
+  border-color: rgba(61, 214, 140, 0.3);
+  color: var(--green);
+}
+.term-persist-badge.warn {
+  background: rgba(251, 191, 36, 0.12);
+  border-color: rgba(251, 191, 36, 0.32);
+  color: var(--amber);
+}
+.term-persist-badge.clickable {
+  cursor: pointer;
+}
+.term-persist-badge.clickable:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.term-persist-badge.clickable:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
 .term-bar-right {
   display: flex;
   align-items: center;

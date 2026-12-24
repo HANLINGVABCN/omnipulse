@@ -161,7 +161,9 @@ async fn handle_ws(
             let host_id = m.get("hostId").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if !sid.is_empty() && !host_id.is_empty() {
                 let cwd = m.get("cwd").and_then(|v| v.as_str()).map(String::from);
-                crate::sessions::ensure_session(st, &sid, &host_id, out_tx, cwd.as_deref()).await;
+                let cols = m.get("cols").and_then(|v| v.as_u64()).unwrap_or(120) as u32;
+                let rows = m.get("rows").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
+                crate::sessions::ensure_session(st, &sid, &host_id, out_tx, cwd.as_deref(), cols, rows).await;
                 subscribe_session(st, subs, &sid, out_tx).await;
             }
             Ok(())
@@ -265,8 +267,12 @@ async fn handle_ws(
         }
         "detach" => {
             let sid = m.get("sessionId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let host_id = m.get("hostId").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if !sid.is_empty() {
-                crate::sessions::destroy_session(st, &sid, "已关闭终端").await;
+                let existed = crate::sessions::destroy_session_with_cleanup(st, &sid, "已关闭终端", true).await;
+                if !existed && !host_id.is_empty() {
+                    crate::sessions::cleanup_remote_session_on_host(st.clone(), host_id, sid.clone());
+                }
                 unsubscribe_session(subs, &sid).await;
             }
             Ok(())

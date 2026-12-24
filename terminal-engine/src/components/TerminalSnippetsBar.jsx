@@ -22,6 +22,10 @@ function loadCustom() {
 export default function TerminalSnippetsBar({
   title,
   fontSize,
+  persistMode = '',
+  canInstallTmux = false,
+  installingTmux = false,
+  onEnablePersist,
   onAdjustFont,
   onRunCommand,
   onOpenSearch,
@@ -70,6 +74,25 @@ export default function TerminalSnippetsBar({
     <div className="term-action-bar">
       <div className="term-bar-left">
         <span className="term-bar-title" title={title}>{title}</span>
+        {(persistMode === 'tmux' || persistMode === 'screen') && (
+          <span
+            className="term-persist-badge ok"
+            title={`远端已启用 ${persistMode} 会话隔离保护：断网、刷新网页或服务重启后任务仍持续运行；点标签 × 关闭时自动清理远端会话`}
+          >
+            🛡️ 断线保护 ({persistMode})
+          </span>
+        )}
+        {persistMode === 'direct' && canInstallTmux && onEnablePersist && (
+          <button
+            type="button"
+            className="term-persist-badge warn clickable"
+            disabled={installingTmux}
+            onClick={onEnablePersist}
+            title="当前服务器未安装 tmux/screen，点此自动安装 tmux 以在断网或中枢重启时保持任务不中断"
+          >
+            {installingTmux ? '正在安装 tmux…' : '直连 · 开启断线保护'}
+          </button>
+        )}
       </div>
       <div className="term-bar-right" ref={popRef}>
         <div className="term-snip-wrap">

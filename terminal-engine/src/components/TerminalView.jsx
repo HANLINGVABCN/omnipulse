@@ -12,13 +12,16 @@ import { terminalKey, modifiedTerminalInput } from '../terminalKeys.js';
 // 每个终端会话一个实例；session = { id, hostId, title }
 const connectedPrinted = new Set();
 
-export default function TerminalView({ session, host=null, active, pendingCwd, onClearPendingCwd, mobile=false, keyboardOpen=false }) {
+export default function TerminalView({ session, host=null, active, pendingCwd, onClearPendingCwd, mobile=false, keyboardOpen=false, onToast=null }) {
   const ref = useRef(null);
   const termRef = useRef(null);
   const fitRef = useRef(null);
   const fitFrame = useRef(null);
   const historyRef=useRef(null);
   const scheduleFitRef=useRef(null);
+  const [persistMode, setPersistMode] = useState('');
+  const [remoteOs, setRemoteOs] = useState('');
+  const [installingTmux, setInstallingTmux] = useState(false);
   const [modifiers, setModifiers] = useState({ ctrl:false, alt:false });
   const modifierRef=useRef(modifiers);
   const [fontSize,setFontSize]=useState(() => {
@@ -124,28 +127,67 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
       }
     });
 
-    // 快捷键：Ctrl+F 打开搜索，Ctrl+Shift+C 复制
+    // 快捷键：Ctrl+V / Cmd+V / Ctrl+Shift+V 粘贴，Ctrl+C 选区复制 / 无选区发 ^C，Ctrl+Shift+C 复制，Ctrl+F 搜索
+    const containerEl = ref.current;
+    let lastNativePasteAt = 0;
+    const onNativePaste = () => {
+      lastNativePasteAt = performance.now();
+    };
+    containerEl?.addEventListener('paste', onNativePaste, true);
+
     term.attachCustomKeyEventHandler((ev) => {
+      if (ev.isComposing) return true;
       if (ev.key === 'Escape' && document.body.classList.contains('dragging')) return false;
-      if (ev.type === 'keydown') {
-        if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'f') {
-          ev.preventDefault();
-          setSearchOpen(true);
-          setTimeout(() => searchInputRef.current?.focus(), 20);
+      const key = ev.key?.toLowerCase();
+      const mod = ev.ctrlKey || ev.metaKey;
+      // Ctrl+V / Cmd+V / Ctrl+Shift+V：交给浏览器原生 paste（兼容 HTTP/HTTPS/iframe 且无权限弹窗），未触发原生 paste 再回退 Clipboard API
+      if (mod && !ev.altKey && key === 'v') {
+        if (ev.type === 'keydown' && !ev.repeat) {
+          const before = lastNativePasteAt;
+          setTimeout(() => {
+            if (live && lastNativePasteAt === before) {
+              pasteClipboard(true);
+            }
+          }, 60);
+        }
+        return false;
+      }
+      // Ctrl+C 有选区时复制并清除选区，无选区时正常发 ^C (SIGINT)；Ctrl+Shift+C / Cmd+C 复制
+      if (mod && !ev.altKey && key === 'c') {
+        const sel = term.getSelection();
+        if (ev.shiftKey || (ev.metaKey && !ev.ctrlKey) || sel) {
+          if (ev.type === 'keydown') {
+            ev.preventDefault();
+            if (sel) {
+              navigator.clipboard?.writeText(sel).catch(() => {});
+              if (!ev.shiftKey && !ev.metaKey) term.clearSelection();
+            }
+          }
           return false;
         }
-        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && ev.key.toLowerCase() === 'c') {
-          const sel = term.getSelection();
-          if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
-          return false;
-        }
+      }
+      if (ev.type === 'keydown' && mod && !ev.shiftKey && !ev.altKey && key === 'f') {
+        ev.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 20);
+        return false;
       }
       return history.key(ev);
     });
 
+    try {
+      if (containerEl && containerEl.clientWidth > 0 && containerEl.clientHeight > 0) fit.fit();
+    } catch {}
     const initCwd = pendingCwd;
     if (initCwd && onClearPendingCwd) onClearPendingCwd();
-    const attach = (cwdToUse) => ws.send({ type: 'attach', sessionId: sid, hostId, ...(cwdToUse ? { cwd: cwdToUse } : {}) });
+    const attach = (cwdToUse) => ws.send({
+      type: 'attach',
+      sessionId: sid,
+      hostId,
+      cols: term.cols || 120,
+      rows: term.rows || 30,
+      ...(cwdToUse ? { cwd: cwdToUse } : {})
+    });
     attach(initCwd);
 
     let lastErr = '';
@@ -159,6 +201,8 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
       ws.on('_close',()=>history.reset()),
       ws.on('status', (m) => {
         if (m.sessionId !== sid) return;
+        if (m.persistMode) setPersistMode(m.persistMode);
+        if (m.os) setRemoteOs(String(m.os));
         if (m.state === 'connected') {
           history.setToken(m.shellIntegration);
           lastErr = '';
@@ -166,10 +210,14 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
             needReset = false;
             term.reset();
           }
+          const isPersisted = m.persistMode === 'tmux' || m.persistMode === 'screen';
           if (!connectedPrinted.has(sid)) {
             connectedPrinted.add(sid);
-            term.write('\x1b[32m✓ 已连接\x1b[0m' + (m.os ? '  ' + String(m.os).replace(/\n/g, ' · ') : '') + '\r\n\r\n');
+            if (!isPersisted && !m.reattached) {
+              term.write('\x1b[32m✓ 已连接\x1b[0m' + (m.os ? '  ' + String(m.os).replace(/\n/g, ' · ') : '') + '\r\n\r\n');
+            }
           }
+          scheduleFitRef.current?.();
         } else if (m.state === 'error') {
           history.reset();
           needReset = true;
@@ -225,6 +273,7 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
     document.fonts?.ready.then(() => { if (live) scheduleFit(); });
 
     return () => {
+      containerEl?.removeEventListener('paste', onNativePaste, true);
       historyLive=false;history.dispose();historyRef.current=null;
       offs.forEach((f) => f());
       ro.disconnect();
@@ -330,12 +379,44 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
     }
   };
 
-  const pasteClipboard = async () => {
+  const pasteClipboard = async (silent = false) => {
     try {
-      const text = await navigator.clipboard.readText();
-      if (text) sendInput(text);
-    } catch {}
+      const text = await navigator.clipboard?.readText?.();
+      if (text) {
+        if (termRef.current) termRef.current.paste(text);
+        else sendInput(text);
+      }
+    } catch {
+      if (!silent) onToast?.('浏览器未授予剪贴板读取权限，请直接按 Ctrl+V 粘贴');
+    }
   };
+
+  const enableTmuxPersist = async () => {
+    if (!session?.hostId || installingTmux) return;
+    if (!confirm('将在这台服务器自动安装 tmux 以开启断线保护（安装完成后自动重连当前终端），是否继续？')) return;
+    setInstallingTmux(true);
+    try {
+      const res = await api('/hosts/' + encodeURIComponent(session.hostId) + '/install-tmux', 'POST', {}, { timeoutMs: 125000 });
+      onToast?.('✓ 已安装 ' + (res?.version || 'tmux') + '，正在切入断线保护会话…');
+      ws.send({ type: 'detach', sessionId: session.id, hostId: session.hostId });
+      setTimeout(() => {
+        ws.send({
+          type: 'attach',
+          sessionId: session.id,
+          hostId: session.hostId,
+          cols: termRef.current?.cols || 120,
+          rows: termRef.current?.rows || 30,
+        });
+        termRef.current?.focus();
+      }, 280);
+    } catch (err) {
+      onToast?.('✗ 安装 tmux 失败：' + (err?.message || '请检查权限或网络'));
+    } finally {
+      setInstallingTmux(false);
+    }
+  };
+
+  const isWindowsRemote = /windows|microsoft/i.test(remoteOs);
 
   if (!session) return null;
 
@@ -356,11 +437,24 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
         <TerminalSnippetsBar
           title={host ? `${host.name} (${host.username}@${host.host}:${host.port || 22})` : (session.title || 'SSH 终端')}
           fontSize={fontSize}
+          persistMode={persistMode}
+          canInstallTmux={persistMode === 'direct' && !isWindowsRemote}
+          installingTmux={installingTmux}
+          onEnablePersist={enableTmuxPersist}
           onAdjustFont={adjustFont}
           onRunCommand={(cmd) => { sendInput(cmd); termRef.current?.focus(); }}
           onOpenSearch={() => { setSearchOpen(true); setTimeout(() => searchInputRef.current?.focus(), 20); }}
           onClear={() => { termRef.current?.clear(); termRef.current?.focus(); }}
-          onReconnect={() => { ws.send({ type: 'attach', sessionId: session.id, hostId: session.hostId }); termRef.current?.focus(); }}
+          onReconnect={() => {
+            ws.send({
+              type: 'attach',
+              sessionId: session.id,
+              hostId: session.hostId,
+              cols: termRef.current?.cols || 120,
+              rows: termRef.current?.rows || 30,
+            });
+            termRef.current?.focus();
+          }}
         />
       )}
 
@@ -408,7 +502,7 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
           if(action === '搜索') {setSearchOpen(true);setTimeout(() => searchInputRef.current?.focus(),20);}
           else if(action === '粘贴') {pasteClipboard();termRef.current?.focus();}
           else if(action === '清屏') termRef.current?.clear();
-          else if(action === '重连') ws.send({type:'attach',sessionId:session.id,hostId:session.hostId});
+          else if(action === '重连') ws.send({type:'attach',sessionId:session.id,hostId:session.hostId,cols:termRef.current?.cols||120,rows:termRef.current?.rows||30});
         }} />}
 
       {/* 终端右键菜单 */}
@@ -463,7 +557,7 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
             className="fm-menu-item"
             onClick={() => {
               setMenu(null);
-              ws.send({ type: 'attach', sessionId: session.id, hostId: session.hostId });
+              ws.send({ type: 'attach', sessionId: session.id, hostId: session.hostId, cols: termRef.current?.cols || 120, rows: termRef.current?.rows || 30 });
               termRef.current?.focus();
             }}
           >重新连接</button>
