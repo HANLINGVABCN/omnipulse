@@ -756,8 +756,8 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
               <button type="button" id="btnNdOpenNatConfig" class="btn sm">⚙️ 配置 NAT 映射</button>
             </div>
           </div>
-          <div class="form-row"><label>SSH 用户名（留空自动识别）</label><input id="ndSSHUser" class="input mono" value="${esc(n.ssh_user || '')}"></div>
-          <div class="form-row"><label>SSH 端口（留空自动探测）</label><input id="ndSSHPort" class="input mono" type="number" value="${n.ssh_port || ''}"></div>
+          <div class="form-row"><label>SSH 用户名（留空自动识别）</label><input id="ndSSHUser" class="input mono" value="${esc(n.ssh_user || '')}" placeholder="留空自动识别"></div>
+          <div class="form-row"><label>SSH 端口（留空自动探测）</label><input id="ndSSHPort" class="input mono" type="number" value="${n.ssh_port || ''}" placeholder="留空自动探测"></div>
           <div class="form-row"><label>网盘根目录</label><input id="ndDriveRoot" class="input mono" value="${esc(di.root_dir || '/srv/omnipulse-drive')}"></div>
         </div>
         <div class="btn-row" style="margin-top:12px">
@@ -884,16 +884,23 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
   if (btnSaveMeta) {
     btnSaveMeta.onclick = async () => {
       try {
-        await api(`/api/nodes/${encodeURIComponent(nodeID)}/meta`, {
+        const inputPort = Number(document.getElementById('ndSSHPort').value) || 0;
+        const res = await api(`/api/nodes/${encodeURIComponent(nodeID)}/meta`, {
           method: 'PUT',
           json: {
             alias: document.getElementById('ndAlias').value.trim(),
             ssh_user: document.getElementById('ndSSHUser').value.trim(),
-            ssh_port: Number(document.getElementById('ndSSHPort').value) || 0,
+            ssh_port: inputPort,
             drive_root_dir: document.getElementById('ndDriveRoot').value.trim(),
           },
         });
-        toast('节点信息已保存并热推送', 'ok');
+        if (inputPort === 0 && res && res.ssh_port > 0) {
+          toast(`节点信息已保存，SSH 端口已自动识别为 :${res.ssh_port}`, 'ok');
+        } else if (inputPort === 0) {
+          toast('节点信息已保存，将在下次心跳自动探测 SSH 端口', 'ok');
+        } else {
+          toast('节点信息已保存并热推送', 'ok');
+        }
         renderNodesView(container, ctx);
       } catch (err) {
         toast(err.message, 'err');

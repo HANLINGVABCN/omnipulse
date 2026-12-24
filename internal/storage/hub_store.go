@@ -236,9 +236,30 @@ func (s *Store) UpdateNodeMeta(tenantID, nodeID, alias string, sshPort int, sshU
 	return nil
 }
 
-// ApplyDetectedSSH adopts Agent-reported SSH port/user only when Master fields are still unset (0 / "").
-func (s *Store) ApplyDetectedSSH(tenantID, nodeID string, detectedPort int, detectedUser string) (bool, error) {
+// ApplyDetectedSSH adopts Agent-reported SSH port/user when Master fields are unset (0 / "").
+// When allowPortDrift is true and the Agent reports its active SSH listeners, it also updates
+// ssh_port automatically if the previously saved port is no longer listening on the host.
+func (s *Store) ApplyDetectedSSH(tenantID, nodeID string, detectedPort int, detectedUser string, detectedListeners []protocol.SSHListener, allowPortDrift bool) (bool, error) {
 	detectedUser = strings.TrimSpace(detectedUser)
+	if detectedPort < 0 || detectedPort > 65535 {
+		detectedPort = 0
+	}
+	if detectedPort == 0 && len(detectedListeners) > 0 {
+		for _, l := range detectedListeners {
+			if l.Port > 0 && l.Port <= 65535 && l.IPFamily != "ipv6" {
+				detectedPort = l.Port
+				break
+			}
+		}
+		if detectedPort == 0 {
+			for _, l := range detectedListeners {
+				if l.Port > 0 && l.Port <= 65535 {
+					detectedPort = l.Port
+					break
+				}
+			}
+		}
+	}
 	if detectedPort <= 0 && detectedUser == "" {
 		return false, nil
 	}
@@ -254,6 +275,18 @@ func (s *Store) ApplyDetectedSSH(tenantID, nodeID string, detectedPort int, dete
 	if curPort <= 0 && detectedPort > 0 && detectedPort <= 65535 {
 		newPort = detectedPort
 		changed = true
+	} else if allowPortDrift && curPort > 0 && detectedPort > 0 && detectedPort <= 65535 && detectedPort != curPort && len(detectedListeners) > 0 {
+		curStillListening := false
+		for _, l := range detectedListeners {
+			if l.Port == curPort {
+				curStillListening = true
+				break
+			}
+		}
+		if !curStillListening {
+			newPort = detectedPort
+			changed = true
+		}
 	}
 	if strings.TrimSpace(curUser) == "" && detectedUser != "" {
 		newUser = detectedUser

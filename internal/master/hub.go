@@ -150,6 +150,8 @@ type nodeRuntimeSnapshot struct {
 	Arch            string
 	TunnelSupported bool
 	SSHListeners    []protocol.SSHListener
+	DetectedSSHPort int
+	DetectedSSHUser string
 }
 
 func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier.Dispatcher, logger *slog.Logger) *Hub {

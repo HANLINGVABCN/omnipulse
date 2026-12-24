@@ -64,13 +64,26 @@ func DetectLocalSSHListeners() []protocol.SSHListener {
 	return []protocol.SSHListener{{Port: 22}}
 }
 
-func pickPrimarySSHPort(listeners []protocol.SSHListener) int {
+// PickPrimarySSHPort chooses the preferred SSH port from a list of listeners.
+// It prefers dual-stack or IPv4 listeners (so loopback / IPv4 tunnels work seamlessly),
+// and when multiple IPv4/dual-stack listeners coexist (e.g., during a port migration with
+// both 22 and a custom port), prefers the explicit custom port (!= 22).
+func PickPrimarySSHPort(listeners []protocol.SSHListener) int {
 	if len(listeners) == 0 {
 		return 22
 	}
-	// Prefer a dual-stack or IPv4 listener so local loopback / IPv4 SSH tunnels work seamlessly.
+	for _, l := range listeners {
+		if l.Port > 0 && l.Port != 22 && l.IPFamily != "ipv6" {
+			return l.Port
+		}
+	}
 	for _, l := range listeners {
 		if l.Port > 0 && l.IPFamily != "ipv6" {
+			return l.Port
+		}
+	}
+	for _, l := range listeners {
+		if l.Port > 0 && l.Port != 22 {
 			return l.Port
 		}
 	}
@@ -80,6 +93,10 @@ func pickPrimarySSHPort(listeners []protocol.SSHListener) int {
 		}
 	}
 	return 22
+}
+
+func pickPrimarySSHPort(listeners []protocol.SSHListener) int {
+	return PickPrimarySSHPort(listeners)
 }
 
 func detectSSHUser() string {

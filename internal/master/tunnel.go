@@ -456,6 +456,19 @@ func (h *Hub) EnsureSSHTunnelBridge(nodeID string, sshPort int) (int, error) {
 	return localPort, nil
 }
 
+// UpdateSSHTunnelBridgePort atomically updates the remote target SSH port on an existing
+// localhost tunnel bridge (if any) without tearing down active sessions.
+func (h *Hub) UpdateSSHTunnelBridgePort(nodeID string, sshPort int) {
+	if sshPort <= 0 || sshPort > 65535 {
+		return
+	}
+	h.tunnelMu.Lock()
+	if br, ok := h.sshBridges[nodeID]; ok && br != nil {
+		br.targetPort.Store(int32(sshPort))
+	}
+	h.tunnelMu.Unlock()
+}
+
 func (h *Hub) serveSSHTunnelBridge(br *sshTunnelBridge) {
 	for {
 		localConn, err := br.ln.Accept()

@@ -63,4 +63,14 @@ func TestParseSshdDumpListenersDualPortV4AndV6(t *testing.T) {
 	if len(gotDual) != 1 || gotDual[0].Port != 2222 || gotDual[0].IPFamily != "" {
 		t.Fatalf("expected merged dual-stack listener {2222 \"\"}, got %+v", gotDual)
 	}
+
+	// Dual-stack custom port alongside default port 22 prefers the custom port
+	migDump := "port 39184\nport 22\nlistenaddress [::]:39184\nlistenaddress 0.0.0.0:39184\nlistenaddress [::]:22\nlistenaddress 0.0.0.0:22\n"
+	gotMig := parseSshdDumpListeners(migDump)
+	if len(gotMig) != 2 {
+		t.Fatalf("expected 2 listeners for migration dump, got %+v", gotMig)
+	}
+	if primary := PickPrimarySSHPort(gotMig); primary != 39184 {
+		t.Fatalf("expected primary SSH port 39184 when 39184 and 22 coexist on dual-stack, got %d", primary)
+	}
 }

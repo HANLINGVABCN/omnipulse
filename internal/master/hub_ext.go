@@ -266,14 +266,22 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 		nextSnap.Docker = &cp
 	}
 	sshListenersChanged := false
+	var cleanedSSHListeners []protocol.SSHListener
 	if len(hb.DetectedSSHListeners) > 0 {
 		cleaned := sanitizeSSHListeners(hb.DetectedSSHListeners)
 		if len(cleaned) > 0 {
+			cleanedSSHListeners = cleaned
 			if !sshListenersEqual(prevSnap.sshListeners(), cleaned) {
 				sshListenersChanged = true
 			}
 			nextSnap.SSHListeners = cleaned
 		}
+	}
+	if hb.DetectedSSHPort > 0 && hb.DetectedSSHPort <= 65535 {
+		nextSnap.DetectedSSHPort = hb.DetectedSSHPort
+	}
+	if u := strings.TrimSpace(hb.DetectedSSHUser); u != "" {
+		nextSnap.DetectedSSHUser = u
 	}
 	h.nodeRuntime[hb.NodeID] = nextSnap
 	h.mu.Unlock()
@@ -324,10 +332,35 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 		}
 	}
 
+	tunnelSupportedNow := hb.SysMetrics != nil && hb.SysMetrics.TunnelSupported
+	meshRunningNow := hb.Mesh != nil && hb.Mesh.Running && strings.TrimSpace(hb.Mesh.MeshIP) != ""
+	isNAT := hb.SysMetrics != nil && hb.SysMetrics.IsNAT
+	isNonRoot := hb.SysMetrics != nil && !hb.SysMetrics.IsRoot
+
+	effectiveDetectedPort := hb.DetectedSSHPort
+	if len(cleanedSSHListeners) > 0 {
+		effectiveDetectedPort = sshmgmt.PickPrimarySSHPort(cleanedSSHListeners)
+	}
+	// Auto-follow SSH port drift when the Agent reports its live sshd listeners and the node's
+	// SSH connection path targets local sshd directly (non-NAT, Agent WSS Tunnel, or Mesh).
+	// On non-root nodes, avoid drifting back to the default fallback port 22 in case sshd_config is unreadable.
+	allowSSHPortDrift := len(cleanedSSHListeners) > 0 &&
+		(!isNAT || tunnelSupportedNow || meshRunningNow) &&
+		!(isNonRoot && effectiveDetectedPort == 22)
+
 	sshAdopted := false
-	if hb.DetectedSSHPort > 0 || strings.TrimSpace(hb.DetectedSSHUser) != "" {
-		if changed, err := h.store.ApplyDetectedSSH(h.cfg.TenantID, hb.NodeID, hb.DetectedSSHPort, hb.DetectedSSHUser); err == nil && changed {
+	if effectiveDetectedPort > 0 || strings.TrimSpace(hb.DetectedSSHUser) != "" || len(cleanedSSHListeners) > 0 {
+		if changed, err := h.store.ApplyDetectedSSH(h.cfg.TenantID, hb.NodeID, effectiveDetectedPort, hb.DetectedSSHUser, cleanedSSHListeners, allowSSHPortDrift); err == nil && changed {
 			sshAdopted = true
+			if updatedNode, nErr := h.store.GetNodeByID(h.cfg.TenantID, hb.NodeID); nErr == nil && updatedNode != nil {
+				if updatedNode.SSHPort > 0 {
+					h.UpdateSSHTunnelBridgePort(hb.NodeID, updatedNode.SSHPort)
+				}
+				if h.logger != nil {
+					h.logger.Info("adopted detected ssh config", "node_id", hb.NodeID, "ssh_port", updatedNode.SSHPort, "ssh_user", updatedNode.SSHUser)
+				}
+			}
+			h.clearMeshFailure(hb.NodeID)
 			go h.PushConfigSync(hb.NodeID)
 			go func(id string) {
 				if fp, err := h.store.GetFirewallPolicy(id); err == nil && fp.TakeoverEnabled {
@@ -352,7 +385,6 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 		h.syncMeshMetricsFromMasterPeers()
 	}
 
-	tunnelSupportedNow := hb.SysMetrics != nil && hb.SysMetrics.TunnelSupported
 	tunnelTransitioned := !prevTunnelSupported && tunnelSupportedNow
 	if !tunnelTransitioned && tunnelSupportedNow {
 		spCfg := h.loadShellPilotConfig()
@@ -809,6 +841,31 @@ func (s *nodeRuntimeSnapshot) sshListeners() []protocol.SSHListener {
 		return nil
 	}
 	return s.SSHListeners
+}
+
+// DetectedSSHForNode returns the latest Agent-detected primary SSH port and user
+// from live runtime telemetry (or 0 / "" if the node has not reported yet).
+func (h *Hub) DetectedSSHForNode(nodeID string) (int, string) {
+	h.mu.RLock()
+	snap := h.nodeRuntime[nodeID]
+	var listeners []protocol.SSHListener
+	var port int
+	var user string
+	if snap != nil {
+		if len(snap.SSHListeners) > 0 {
+			listeners = append([]protocol.SSHListener(nil), snap.SSHListeners...)
+		}
+		port = snap.DetectedSSHPort
+		user = snap.DetectedSSHUser
+	}
+	h.mu.RUnlock()
+	if len(listeners) > 0 {
+		port = sshmgmt.PickPrimarySSHPort(listeners)
+	}
+	if port < 0 || port > 65535 {
+		port = 0
+	}
+	return port, strings.TrimSpace(user)
 }
 
 func sanitizeSSHListeners(in []protocol.SSHListener) []protocol.SSHListener {

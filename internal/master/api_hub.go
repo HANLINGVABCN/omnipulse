@@ -403,10 +403,10 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Alias        string `json:"alias"`
-			SSHUser      string `json:"ssh_user"`
-			SSHPort      int    `json:"ssh_port"`
-			DriveRootDir string `json:"drive_root_dir"`
+			Alias        string  `json:"alias"`
+			SSHUser      *string `json:"ssh_user"`
+			SSHPort      *int    `json:"ssh_port"`
+			DriveRootDir string  `json:"drive_root_dir"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -416,13 +416,26 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		if alias == "" {
 			alias = node.Alias
 		}
-		sshUser := strings.TrimSpace(req.SSHUser)
-		if sshUser == "" {
-			sshUser = node.SSHUser
+		detPort, detUser := s.hub.DetectedSSHForNode(nodeID)
+		sshUser := node.SSHUser
+		if req.SSHUser != nil {
+			u := strings.TrimSpace(*req.SSHUser)
+			if u == "" {
+				// Explicitly cleared: adopt live detected user immediately if online, or leave "" to auto-detect on next heartbeat.
+				sshUser = detUser
+			} else {
+				sshUser = u
+			}
 		}
-		sshPort := req.SSHPort
-		if sshPort <= 0 {
-			sshPort = node.SSHPort
+		sshPort := node.SSHPort
+		if req.SSHPort != nil {
+			p := *req.SSHPort
+			if p <= 0 || p > 65535 {
+				// Explicitly cleared (0): adopt live detected primary port immediately if online, or save 0 to auto-detect on next heartbeat.
+				sshPort = detPort
+			} else {
+				sshPort = p
+			}
 		}
 		if err := s.store.UpdateNodeMeta(s.cfg.TenantID, nodeID, alias, sshPort, sshUser); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -437,10 +450,21 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 			rec.RootDir = dRoot
 			_ = s.store.UpsertDriveInstance(rec)
 		}
+		if sshPort != node.SSHPort {
+			if sshPort > 0 {
+				s.hub.UpdateSSHTunnelBridgePort(nodeID, sshPort)
+			}
+			s.hub.clearMeshFailure(nodeID)
+			go func(id string) {
+				if fp, fErr := s.store.GetFirewallPolicy(id); fErr == nil && fp.TakeoverEnabled {
+					_ = s.hub.PushFirewallNode(id, false)
+				}
+			}(nodeID)
+		}
 		_ = s.hub.PushConfigSync(nodeID)
 		_ = s.hub.PushDriveNode(nodeID)
 		go s.hub.SyncNodeToShellPilot(nodeID)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ssh_port": sshPort, "ssh_user": sshUser})
 		return
 	}
 	http.NotFound(w, r)
