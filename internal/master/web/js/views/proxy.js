@@ -1,6 +1,6 @@
-import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=80';
+import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=81';
 import { renderQRSvg } from '../qrcode.js?v=79';
-import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=93';
+import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=94';
 import {
   formatNatBadgeSummary,
   formatNatEntryBadge,
@@ -10,7 +10,7 @@ import {
   openNatConfigModal,
   pickSmartNatPort,
   resolveEffectiveHostLocal,
-} from './nat_config.js?v=1';
+} from './nat_config.js?v=2';
 
 let selectedNodeID = '';
 let proxyCustomMode = false;

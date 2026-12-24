@@ -578,6 +578,12 @@ func (s *Server) currentSessionEpoch() int64 {
 	return s.cfg.Web.SessionEpoch
 }
 
+const (
+	sessionTTL           = security.DefaultSessionTTL
+	sessionRenewInterval = security.SessionRenewInterval
+	sessionRenewHeader   = "X-OmniPulse-Session-Token"
+)
+
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, tok string) {
 	secure := r.TLS != nil || s.cfg.TLS.Enabled || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(w, &http.Cookie{
@@ -587,7 +593,7 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, tok st
 		HttpOnly: true,
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
-		MaxAge:   7 * 24 * 3600,
+		MaxAge:   int(sessionTTL.Seconds()),
 	})
 }
 
@@ -794,6 +800,9 @@ func (s *Server) routes() {
 		serveIndex := func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 			w.Header().Set("Pragma", "no-cache")
+			if auth := s.authenticateAdmin(r); auth.authenticated {
+				s.maybeRenewSession(w, r, auth)
+			}
 			rendered := s.renderIndexHTML(indexHTML, r.URL.Path)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			writeMaybeGzip(w, r, rendered)
@@ -863,43 +872,130 @@ func (s *Server) requireWebEnabled(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) extractAuthToken(r *http.Request) string {
-	auth := r.Header.Get("Authorization")
-	if strings.HasPrefix(auth, "Bearer ") {
-		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-	}
-	if c, err := r.Cookie("op_session"); err == nil && strings.TrimSpace(c.Value) != "" {
-		return strings.TrimSpace(c.Value)
-	}
-	return strings.TrimSpace(r.URL.Query().Get("token"))
+type authCandidate struct {
+	token  string
+	source string // "bearer" | "cookie" | "query"
 }
 
-func (s *Server) authenticatedAdminUser(r *http.Request) (string, bool) {
-	token := s.extractAuthToken(r)
-	if token == "" {
-		return "", false
-	}
-	if user, ok := security.VerifySessionTokenEpoch(s.sessionSecret, token, s.currentSessionEpoch()); ok {
-		if s.guard != nil {
-			s.guard.ProtectAdminIP(s.guard.ExtractClient(r).IP)
+type adminAuthResult struct {
+	user                string
+	authenticated       bool
+	isSessionToken      bool
+	expiresAt           time.Time
+	source              string
+	staleBearerFallback bool
+	hasCookie           bool
+}
+
+func (s *Server) extractAuthCandidates(r *http.Request) ([]authCandidate, bool) {
+	var cands []authCandidate
+	seen := make(map[string]struct{}, 3)
+	add := func(tok, src string) {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			return
 		}
-		return user, true
+		if _, dup := seen[tok]; dup {
+			return
+		}
+		seen[tok] = struct{}{}
+		cands = append(cands, authCandidate{token: tok, source: src})
+	}
+	auth := r.Header.Get("Authorization")
+	if strings.HasPrefix(auth, "Bearer ") {
+		add(strings.TrimPrefix(auth, "Bearer "), "bearer")
+	}
+	hasCookie := false
+	if c, err := r.Cookie("op_session"); err == nil && strings.TrimSpace(c.Value) != "" {
+		hasCookie = true
+		add(c.Value, "cookie")
+	}
+	add(r.URL.Query().Get("token"), "query")
+	return cands, hasCookie
+}
+
+func (s *Server) extractAuthToken(r *http.Request) string {
+	cands, _ := s.extractAuthCandidates(r)
+	if len(cands) == 0 {
+		return ""
+	}
+	return cands[0].token
+}
+
+func (s *Server) authenticateAdmin(r *http.Request) adminAuthResult {
+	cands, hasCookie := s.extractAuthCandidates(r)
+	if len(cands) == 0 {
+		return adminAuthResult{hasCookie: hasCookie}
+	}
+	epoch := s.currentSessionEpoch()
+	hasBearer := false
+	for _, c := range cands {
+		if c.source == "bearer" {
+			hasBearer = true
+		}
+		if user, exp, ok := security.VerifySessionTokenEpochWithExpiry(s.sessionSecret, c.token, epoch); ok {
+			if s.guard != nil {
+				s.guard.ProtectAdminIP(s.guard.ExtractClient(r).IP)
+			}
+			return adminAuthResult{
+				user:                user,
+				authenticated:       true,
+				isSessionToken:      true,
+				expiresAt:           exp,
+				source:              c.source,
+				staleBearerFallback: hasBearer && c.source != "bearer",
+				hasCookie:           hasCookie,
+			}
+		}
 	}
 	s.rtMu.RLock()
 	hasPass := s.cfg.Web.PasswordHash != ""
 	staticTok := s.cfg.Auth.WebToken
 	wantUser := s.cfg.Web.Username
 	s.rtMu.RUnlock()
-	if !hasPass && staticTok != "" && subtle.ConstantTimeCompare([]byte(token), []byte(staticTok)) == 1 {
-		if s.guard != nil {
-			s.guard.ProtectAdminIP(s.guard.ExtractClient(r).IP)
+	if !hasPass && staticTok != "" {
+		for _, c := range cands {
+			if subtle.ConstantTimeCompare([]byte(c.token), []byte(staticTok)) == 1 {
+				if s.guard != nil {
+					s.guard.ProtectAdminIP(s.guard.ExtractClient(r).IP)
+				}
+				if strings.TrimSpace(wantUser) == "" {
+					wantUser = "admin"
+				}
+				return adminAuthResult{
+					user:          wantUser,
+					authenticated: true,
+					source:        c.source,
+					hasCookie:     hasCookie,
+				}
+			}
 		}
-		if strings.TrimSpace(wantUser) == "" {
-			wantUser = "admin"
-		}
-		return wantUser, true
 	}
-	return "", false
+	return adminAuthResult{hasCookie: hasCookie}
+}
+
+func (s *Server) maybeRenewSession(w http.ResponseWriter, r *http.Request, auth adminAuthResult) string {
+	if !auth.authenticated || !auth.isSessionToken {
+		return ""
+	}
+	remaining := time.Until(auth.expiresAt)
+	needRenew := auth.staleBearerFallback || !auth.hasCookie || remaining <= sessionTTL-sessionRenewInterval
+	if !needRenew {
+		return ""
+	}
+	epoch := s.currentSessionEpoch()
+	newTok := security.IssueSessionTokenEpoch(s.sessionSecret, auth.user, sessionTTL, epoch)
+	s.setSessionCookie(w, r, newTok)
+	w.Header().Set(sessionRenewHeader, newTok)
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	return newTok
+}
+
+func (s *Server) authenticatedAdminUser(r *http.Request) (string, bool) {
+	res := s.authenticateAdmin(r)
+	return res.user, res.authenticated
 }
 
 func (s *Server) isRequestAuthenticated(r *http.Request) bool {
@@ -909,7 +1005,9 @@ func (s *Server) isRequestAuthenticated(r *http.Request) bool {
 
 func (s *Server) requireAPIAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.isRequestAuthenticated(r) {
+		auth := s.authenticateAdmin(r)
+		if auth.authenticated {
+			s.maybeRenewSession(w, r, auth)
 			next(w, r)
 			return
 		}
@@ -1017,7 +1115,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	tok := security.IssueSessionTokenEpoch(s.sessionSecret, wantUser, 7*24*time.Hour, epoch)
+	tok := security.IssueSessionTokenEpoch(s.sessionSecret, wantUser, sessionTTL, epoch)
 	s.setSessionCookie(w, r, tok)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":        tok,
@@ -1033,23 +1131,29 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
-	authed := s.isRequestAuthenticated(r)
-	if !authed {
+	w.Header().Set("Cache-Control", "no-store")
+	auth := s.authenticateAdmin(r)
+	if !auth.authenticated {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"authenticated": false,
 			"totp_enabled":  false,
 		})
 		return
 	}
+	renewed := s.maybeRenewSession(w, r, auth)
 	s.rtMu.RLock()
 	totpOn := s.cfg.Web.TOTPEnabled
 	user := s.cfg.Web.Username
 	s.rtMu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"authenticated": true,
 		"username":      user,
 		"totp_enabled":  totpOn,
-	})
+	}
+	if renewed != "" {
+		resp["token"] = renewed
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -1082,7 +1186,18 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		resp := map[string]any{"ok": true}
+		if upd.WebPassword != "" {
+			s.rtMu.RLock()
+			user := s.cfg.Web.Username
+			epoch := s.cfg.Web.SessionEpoch
+			s.rtMu.RUnlock()
+			tok := security.IssueSessionTokenEpoch(s.sessionSecret, user, sessionTTL, epoch)
+			s.setSessionCookie(w, r, tok)
+			w.Header().Set(sessionRenewHeader, tok)
+			resp["token"] = tok
+		}
+		writeJSON(w, http.StatusOK, resp)
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

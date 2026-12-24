@@ -162,6 +162,14 @@ func TestPasswordSessionAndAutoSelfSignedCert(t *testing.T) {
 	if !ok || user != "admin" {
 		t.Fatalf("VerifySessionToken failed: user=%q ok=%v", user, ok)
 	}
+	defaultTok := IssueSessionToken(sec, "admin", 0)
+	u2, exp2, ok2 := VerifySessionTokenEpochWithExpiry(sec, defaultTok, 0)
+	if !ok2 || u2 != "admin" {
+		t.Fatalf("VerifySessionTokenEpochWithExpiry failed: user=%q ok=%v", u2, ok2)
+	}
+	if rem := time.Until(exp2); rem < 29*24*time.Hour || rem > 30*24*time.Hour+time.Minute {
+		t.Fatalf("expected default session TTL ~30d, got remaining %v", rem)
+	}
 	if _, ok := VerifySessionToken(sec, tok+"tampered"); ok {
 		t.Fatalf("expected tampered session token rejected")
 	}

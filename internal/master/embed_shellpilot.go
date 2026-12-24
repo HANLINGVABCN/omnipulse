@@ -247,6 +247,7 @@ f.addEventListener('submit',async e=>{
       btn.disabled=false;
       return;
     }
+    if(d&&d.token){try{localStorage.setItem('omnipulse_token',d.token);localStorage.setItem('geopulse_session',d.token);}catch{}}
     window.location.reload();
   }catch(ex){err.textContent='网络异常，请重试';btn.disabled=false;}
 });

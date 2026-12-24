@@ -234,7 +234,7 @@ func (s *Server) handle2FADisable(w http.ResponseWriter, r *http.Request) {
 	s.persistConfigLocked()
 	s.rtMu.Unlock()
 
-	tok := security.IssueSessionTokenEpoch(s.sessionSecret, user, 7*24*time.Hour, newEpoch)
+	tok := security.IssueSessionTokenEpoch(s.sessionSecret, user, sessionTTL, newEpoch)
 	s.setSessionCookie(w, r, tok)
 	if s.guard != nil {
 		c := s.guard.ExtractClient(r)

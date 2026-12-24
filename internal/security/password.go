@@ -48,6 +48,15 @@ func VerifyPassword(hash, plain string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
 }
 
+const (
+	// DefaultSessionTTL is the default admin web session lifetime (30 days).
+	DefaultSessionTTL = 30 * 24 * time.Hour
+	// SessionRenewInterval throttles sliding-window session renewal so active visits
+	// automatically extend expiration to now + DefaultSessionTTL without churning on
+	// concurrent requests within the same page load.
+	SessionRenewInterval = 10 * time.Minute
+)
+
 // IssueSessionToken creates a signed session token with epoch 0.
 func IssueSessionToken(secret, username string, ttl time.Duration) string {
 	return IssueSessionTokenEpoch(secret, username, ttl, 0)
@@ -56,7 +65,7 @@ func IssueSessionToken(secret, username string, ttl time.Duration) string {
 // IssueSessionTokenEpoch creates an HMAC-SHA256 signed session token bound to a revocation epoch.
 func IssueSessionTokenEpoch(secret, username string, ttl time.Duration, epoch int64) string {
 	if ttl <= 0 {
-		ttl = 7 * 24 * time.Hour
+		ttl = DefaultSessionTTL
 	}
 	exp := time.Now().UTC().Add(ttl).Unix()
 	payload := fmt.Sprintf("%s|%d", username, exp)
@@ -75,40 +84,47 @@ func VerifySessionToken(secret, token string) (string, bool) {
 
 // VerifySessionTokenEpoch validates a signed session token and verifies its revocation epoch matches requiredEpoch.
 func VerifySessionTokenEpoch(secret, token string, requiredEpoch int64) (string, bool) {
+	user, _, ok := VerifySessionTokenEpochWithExpiry(secret, token, requiredEpoch)
+	return user, ok
+}
+
+// VerifySessionTokenEpochWithExpiry validates a signed session token, verifies its revocation epoch,
+// and returns the username along with the token's UTC expiration time.
+func VerifySessionTokenEpochWithExpiry(secret, token string, requiredEpoch int64) (string, time.Time, bool) {
 	if secret == "" || token == "" {
-		return "", false
+		return "", time.Time{}, false
 	}
 	enc, sig, ok := strings.Cut(strings.TrimSpace(token), ".")
 	if !ok || enc == "" || sig == "" {
-		return "", false
+		return "", time.Time{}, false
 	}
 	expected := ComputePayloadHMAC(secret, []byte(enc))
 	if !hmac.Equal([]byte(expected), []byte(strings.ToLower(sig))) {
-		return "", false
+		return "", time.Time{}, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(enc)
 	if err != nil {
-		return "", false
+		return "", time.Time{}, false
 	}
 	parts := strings.Split(string(raw), "|")
 	if len(parts) < 2 || parts[0] == "" {
-		return "", false
+		return "", time.Time{}, false
 	}
 	exp, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil || time.Now().UTC().Unix() > exp {
-		return "", false
+		return "", time.Time{}, false
 	}
 	var tokEpoch int64
 	if len(parts) >= 3 {
 		tokEpoch, err = strconv.ParseInt(parts[2], 10, 64)
 		if err != nil {
-			return "", false
+			return "", time.Time{}, false
 		}
 	}
 	if requiredEpoch > 0 && tokEpoch != requiredEpoch {
-		return "", false
+		return "", time.Time{}, false
 	}
-	return parts[0], true
+	return parts[0], time.Unix(exp, 0).UTC(), true
 }
 
 // EnsureSelfSignedCert loads an existing PEM certificate or generates a fresh ECDSA P-256 self-signed

@@ -1,4 +1,4 @@
-import { api, copyText, esc, fmtBytes, navigateTo, toast } from './api.js?v=80';
+import { api, copyText, esc, fmtBytes, navigateTo, toast } from './api.js?v=81';
 
 const STORAGE_KEY = 'omnipulse_drive_shelf_v1';
 const SHELF_META_KEY = 'omnipulse_drive_shelf_meta_v1';

@@ -1,18 +1,18 @@
-import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, showModal, syncRoutePath, toast } from './api.js?v=80';
-import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=79';
-import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=103';
-import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=112';
-import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=102';
-import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=85';
-import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=106';
-import { setSecurityTab } from './views/security.js?v=104';
-import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=94';
-import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=102';
-import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=103';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=112';
-import { setDriveShelfVisible } from './drive-shelf.js?v=111';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=107';
-import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=79';
+import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, showModal, syncRoutePath, toast } from './api.js?v=81';
+import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=80';
+import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=104';
+import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=113';
+import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=103';
+import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=86';
+import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=107';
+import { setSecurityTab } from './views/security.js?v=105';
+import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=95';
+import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=103';
+import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=104';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=113';
+import { setDriveShelfVisible } from './drive-shelf.js?v=112';
+import { renderSettingsView, setSettingsSection } from './views/settings.js?v=108';
+import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=80';
 
 const VIEW_TITLES = {
   nodes: '节点',
@@ -144,7 +144,11 @@ async function ensureAuthAlive(maxAgeMs = 15000) {
   if (maxAgeMs > 0 && Date.now() - lastAuthCheckAt < maxAgeMs) return true;
   try {
     const st = await api('/api/auth/status', { skipAuth: true, skipNavAbort: true, timeoutMs: 5000 });
-    if (st && st.authenticated) { lastAuthCheckAt = Date.now(); return true; }
+    if (st && st.authenticated) {
+      if (st.token) { setToken(st.token); syncEmbedSession(); }
+      lastAuthCheckAt = Date.now();
+      return true;
+    }
     if (st && st.authenticated === false) {
       markUnauthenticated();
       return false;
@@ -1277,6 +1281,7 @@ async function main() {
     try {
       const st = await api('/api/auth/status', { skipAuth: true, skipNavAbort: true, timeoutMs: 4500 });
       if (st && st.authenticated) {
+        if (st.token) { setToken(st.token); syncEmbedSession(); }
         await bootAfterAuth();
         return;
       }

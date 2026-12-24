@@ -42,6 +42,20 @@ export function setToken(t) {
   else localStorage.removeItem("omnipulse_token");
 }
 
+function syncRenewedTokenFromResponse(res) {
+  if (!res || !res.headers) return;
+  const renewed = (res.headers.get("X-OmniPulse-Session-Token") || "").trim();
+  if (!renewed) return;
+  if (getToken() !== renewed) {
+    setToken(renewed);
+  }
+  try {
+    if (localStorage.getItem("geopulse_session") !== renewed) {
+      localStorage.setItem("geopulse_session", renewed);
+    }
+  } catch {}
+}
+
 function make401Error() {
   const err = new Error("登录已失效，请重新登录");
   err.status = 401;
@@ -133,6 +147,9 @@ export async function api(path, opts = {}) {
   if (res.status === 401 && !opts.skipAuth) {
     markUnauthenticated();
     throw make401Error();
+  }
+  if (res.status !== 401) {
+    syncRenewedTokenFromResponse(res);
   }
   const text = await res.text();
   let data = null;

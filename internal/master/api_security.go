@@ -419,7 +419,7 @@ func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request)
 	s.rtMu.Unlock()
 
 	// Issue a fresh token for the current admin so their active browser stays logged in while all other sessions die immediately
-	tok := security.IssueSessionTokenEpoch(s.sessionSecret, user, 7*24*time.Hour, newEpoch)
+	tok := security.IssueSessionTokenEpoch(s.sessionSecret, user, sessionTTL, newEpoch)
 	s.setSessionCookie(w, r, tok)
 
 	actor := s.guard.ExtractClient(r)

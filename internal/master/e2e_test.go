@@ -868,3 +868,102 @@ func TestSecurityShieldAndHardeningE2E(t *testing.T) {
 		t.Fatalf("expected silent 0-byte 403 behind proxy, got status=%d body=%q", blkResp.StatusCode, string(blkBody))
 	}
 }
+
+func TestSession30DaySlidingRenewalAndFallbackE2E(t *testing.T) {
+	srv, ts, freshTok := newTestMaster(t)
+
+	// 1. Fresh token issued at login has ~30-day expiry
+	user, exp, ok := security.VerifySessionTokenEpochWithExpiry(srv.sessionSecret, freshTok, srv.currentSessionEpoch())
+	if !ok || user != "admin" {
+		t.Fatalf("fresh login token invalid: user=%q ok=%v", user, ok)
+	}
+	if rem := time.Until(exp); rem < 29*24*time.Hour+23*time.Hour || rem > 30*24*time.Hour+time.Minute {
+		t.Fatalf("expected 30d login token TTL, got %v", rem)
+	}
+
+	// 2. Request carrying fresh Bearer + matching Cookie should NOT churn Set-Cookie / renewal header within throttle window
+	reqFresh, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/auth/status", nil)
+	reqFresh.Header.Set("Authorization", "Bearer "+freshTok)
+	reqFresh.AddCookie(&http.Cookie{Name: "op_session", Value: freshTok})
+	respFresh, err := http.DefaultClient.Do(reqFresh)
+	if err != nil {
+		t.Fatalf("fresh auth status failed: %v", err)
+	}
+	_ = respFresh.Body.Close()
+	if respFresh.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for fresh status, got %d", respFresh.StatusCode)
+	}
+	if h := respFresh.Header.Get(sessionRenewHeader); h != "" {
+		t.Fatalf("expected no renewal within throttle window, got header %q", h)
+	}
+
+	// 3. Aging session (>10m elapsed) MUST auto-renew to ~30d on /api/auth/status and protected APIs
+	agingTok := security.IssueSessionTokenEpoch(srv.sessionSecret, "admin", 29*24*time.Hour, srv.currentSessionEpoch())
+	reqAge, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/overview", nil)
+	reqAge.AddCookie(&http.Cookie{Name: "op_session", Value: agingTok})
+	respAge, err := http.DefaultClient.Do(reqAge)
+	if err != nil {
+		t.Fatalf("aging overview failed: %v", err)
+	}
+	_ = respAge.Body.Close()
+	if respAge.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for aging session, got %d", respAge.StatusCode)
+	}
+	renewedTok := respAge.Header.Get(sessionRenewHeader)
+	if renewedTok == "" || renewedTok == agingTok {
+		t.Fatalf("expected renewed token header for aging session, got %q", renewedTok)
+	}
+	_, renewedExp, ok := security.VerifySessionTokenEpochWithExpiry(srv.sessionSecret, renewedTok, srv.currentSessionEpoch())
+	if !ok || time.Until(renewedExp) < 29*24*time.Hour+23*time.Hour {
+		t.Fatalf("renewed token should extend back to ~30d, ok=%v rem=%v", ok, time.Until(renewedExp))
+	}
+	var gotCookie *http.Cookie
+	for _, c := range respAge.Cookies() {
+		if c.Name == "op_session" {
+			gotCookie = c
+		}
+	}
+	if gotCookie == nil || gotCookie.Value != renewedTok || gotCookie.MaxAge != int(sessionTTL.Seconds()) {
+		t.Fatalf("expected refreshed 30d op_session cookie, got %+v", gotCookie)
+	}
+
+	// 4. Stale/expired Bearer token MUST fall back to valid op_session cookie and emit renewal header to heal localStorage
+	reqFb, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/auth/status", nil)
+	reqFb.Header.Set("Authorization", "Bearer expired.invalid")
+	reqFb.AddCookie(&http.Cookie{Name: "op_session", Value: freshTok})
+	respFb, err := http.DefaultClient.Do(reqFb)
+	if err != nil {
+		t.Fatalf("fallback auth status failed: %v", err)
+	}
+	var fbBody map[string]any
+	_ = json.NewDecoder(respFb.Body).Decode(&fbBody)
+	_ = respFb.Body.Close()
+	if respFb.StatusCode != http.StatusOK || fbBody["authenticated"] != true {
+		t.Fatalf("expected stale Bearer to fall back to valid cookie, status=%d body=%+v", respFb.StatusCode, fbBody)
+	}
+	if healed := respFb.Header.Get(sessionRenewHeader); healed == "" {
+		t.Fatalf("expected renewal header to heal stale Bearer localStorage token")
+	}
+
+	// 5. Password change via PUT /api/settings rotates epoch and issues a fresh 30d token + cookie
+	c, raw := apiDo(t, ts, freshTok, http.MethodPut, "/api/settings", map[string]any{
+		"web_username": "admin",
+		"web_password": "new-password-123",
+	})
+	if c != http.StatusOK {
+		t.Fatalf("PUT /api/settings password change failed (%d): %s", c, raw)
+	}
+	var setResp struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(raw, &setResp)
+	if setResp.Token == "" {
+		t.Fatalf("expected fresh token after password change, got: %s", raw)
+	}
+	if oldCode, _ := apiDo(t, ts, freshTok, http.MethodGet, "/api/overview", nil); oldCode != http.StatusUnauthorized {
+		t.Fatalf("expected old token rejected after password change, got %d", oldCode)
+	}
+	if newCode, _ := apiDo(t, ts, setResp.Token, http.MethodGet, "/api/overview", nil); newCode != http.StatusOK {
+		t.Fatalf("expected rotated token accepted after password change, got %d", newCode)
+	}
+}

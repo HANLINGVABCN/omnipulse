@@ -1,6 +1,6 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=80';
-import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=102';
-import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js?v=1';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=81';
+import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=103';
+import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js?v=2';
 
 let selectedNodeDetailID = '';
 let nodeDetailTab = 'status'; // 'status' | 'overview' | 'config'

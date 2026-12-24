@@ -101,6 +101,22 @@
     loginOverlay.classList.add('hidden');
   }
 
+  function syncRenewedSession(tok) {
+    const clean = String(tok || '').trim();
+    if (!clean) return;
+    sessionToken = clean;
+    try {
+      localStorage.setItem('geopulse_session', clean);
+      localStorage.setItem('omnipulse_token', clean);
+    } catch {}
+  }
+
+  function syncRenewedTokenFromResponse(res) {
+    if (!res || !res.headers) return;
+    const renewed = (res.headers.get('X-OmniPulse-Session-Token') || '').trim();
+    if (renewed) syncRenewedSession(renewed);
+  }
+
   async function apiFetch(path, opts = {}) {
     const headers = Object.assign({}, opts.headers || {}, {
       'X-Requested-With': 'OmniPulse-UI'
@@ -119,6 +135,7 @@
       }
       throw new Error('401 Unauthorized');
     }
+    syncRenewedTokenFromResponse(res);
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       let msg = txt.trim();
@@ -229,9 +246,16 @@
       autoRefreshTimer = setInterval(async () => {
         if (document.hidden || !(sessionToken || cookieAuthed) || !loginOverlay.classList.contains('hidden')) return;
         try {
-          const r = await fetch('/api/auth/status', { credentials: 'same-origin' });
-          const st = r.ok ? await r.json() : null;
-          if (!st || !st.authenticated) {
+          const authHeaders = { 'X-Requested-With': 'OmniPulse-UI' };
+          if (sessionToken) authHeaders['Authorization'] = 'Bearer ' + sessionToken;
+          const r = await fetch('/api/auth/status', { credentials: 'same-origin', headers: authHeaders });
+          if (!r.ok) return; // Transient 502/503 during Master restart: never falsely log out parent shell
+          syncRenewedTokenFromResponse(r);
+          const st = await r.json().catch(() => null);
+          if (!st || typeof st.authenticated !== 'boolean') return;
+          if (st.authenticated) {
+            if (st.token) syncRenewedSession(st.token);
+          } else {
             sessionToken = ''; cookieAuthed = false;
             clearInterval(autoRefreshTimer); autoRefreshTimer = null;
             if (window.parent && window.parent !== window) {
@@ -1919,9 +1943,15 @@
     refreshAll();
   } else {
     fetch('/api/auth/status', { credentials: 'same-origin' })
-      .then(r => r.json())
+      .then(async r => {
+        if (!r.ok) return null;
+        syncRenewedTokenFromResponse(r);
+        return r.json().catch(() => null);
+      })
       .then(st => {
-        if (st && st.authenticated) {
+        if (!st) return;
+        if (st.authenticated) {
+          if (st.token) syncRenewedSession(st.token);
           cookieAuthed = true;
           hideLogin();
           refreshAll();
@@ -1929,6 +1959,6 @@
           showLogin();
         }
       })
-      .catch(() => showLogin());
+      .catch(() => {});
   }
 })();

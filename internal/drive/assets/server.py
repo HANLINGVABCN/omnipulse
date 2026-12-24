@@ -49,7 +49,8 @@ from email.utils import formatdate
 ROOT_DIR = ''
 AUTH_CRED = None  # 'user:pass' or None
 SESSION_COOKIE = 'fm_session'
-SESSION_MAX_AGE = 7 * 24 * 60 * 60
+SESSION_MAX_AGE = 30 * 24 * 60 * 60
+SESSION_RENEW_INTERVAL = 10 * 60
 MAX_SESSIONS = 1000
 SESSIONS = {}
 SESSIONS_LOCK = threading.Lock()
@@ -1422,19 +1423,27 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                 for token, _ in sorted_tokens[:excess]:
                     SESSIONS.pop(token, None)
 
+    def _format_session_cookie(self, token):
+        secure = '; Secure' if self._request_proto() == 'https' else ''
+        return f'{SESSION_COOKIE}={token}; Path=/; Max-Age={SESSION_MAX_AGE}; HttpOnly{secure}; SameSite=Lax'
+
     def _session_valid(self):
         if not AUTH_CRED:
             return True
         token = self._session_token()
         if not token:
             return False
+        now = time.time()
         with SESSIONS_LOCK:
             expires_at = SESSIONS.get(token)
             if not expires_at:
                 return False
-            if expires_at <= time.time():
+            if expires_at <= now:
                 SESSIONS.pop(token, None)
                 return False
+            if expires_at - now <= SESSION_MAX_AGE - SESSION_RENEW_INTERVAL:
+                SESSIONS[token] = now + SESSION_MAX_AGE
+                self._renewed_session_cookie = self._format_session_cookie(token)
             return True
 
     def _request_proto(self):
@@ -1461,15 +1470,29 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         token = secrets.token_urlsafe(32)
         with SESSIONS_LOCK:
             SESSIONS[token] = time.time() + SESSION_MAX_AGE
-        secure = '; Secure' if self._request_proto() == 'https' else ''
-        return f'{SESSION_COOKIE}={token}; Path=/; Max-Age={SESSION_MAX_AGE}; HttpOnly{secure}; SameSite=Lax'
+        self._renewed_session_cookie = None
+        return self._format_session_cookie(token)
 
     def _expired_session_cookie(self):
         token = self._session_token()
         if token:
             with SESSIONS_LOCK:
                 SESSIONS.pop(token, None)
+        self._renewed_session_cookie = None
         return f'{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'
+
+    def send_header(self, keyword, value):
+        if keyword.lower() == 'set-cookie':
+            self._explicit_set_cookie = True
+        super().send_header(keyword, value)
+
+    def end_headers(self):
+        renewed = getattr(self, '_renewed_session_cookie', None)
+        if renewed and not getattr(self, '_explicit_set_cookie', False):
+            self._renewed_session_cookie = None
+            super().send_header('Set-Cookie', renewed)
+        self._explicit_set_cookie = False
+        super().end_headers()
 
     def check_web_auth(self):
         if not AUTH_CRED or self._session_valid() or self._basic_auth_valid():
