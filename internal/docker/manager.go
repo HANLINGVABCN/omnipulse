@@ -1157,11 +1157,11 @@ func (m *Manager) discoverDockerStacks(ctx context.Context) map[string]*discover
 	return res
 }
 
-// resolveStackTarget resolves a stack to (dir, composeFile, isExternal).
+// resolveStackTarget resolves a stack to (projectName, dir, composeFile, isExternal).
 // Managed stacks live under m.stacksDir/<name>/docker-compose.yml.
 // External stacks MUST match a real Compose project discovered from Docker on this host,
 // preventing arbitrary filesystem read/write.
-func (m *Manager) resolveStackTarget(ctx context.Context, name, requestedFile string, allowCreateManaged bool) (dir, composeFile string, isExternal bool, err error) {
+func (m *Manager) resolveStackTarget(ctx context.Context, name, requestedFile string, allowCreateManaged bool) (projectName, dir, composeFile string, isExternal bool, err error) {
 	name = strings.TrimSpace(name)
 	requestedFile = strings.TrimSpace(requestedFile)
 
@@ -1171,7 +1171,7 @@ func (m *Manager) resolveStackTarget(ctx context.Context, name, requestedFile st
 		cleanDisc := filepath.Clean(ds.ComposeFile)
 		if !m.isInsideManagedStacks(cleanDisc) {
 			if requestedFile == "" || filepath.Clean(requestedFile) == cleanDisc {
-				return filepath.Dir(cleanDisc), cleanDisc, true, nil
+				return ds.Name, filepath.Dir(cleanDisc), cleanDisc, true, nil
 			}
 		}
 	}
@@ -1180,25 +1180,25 @@ func (m *Manager) resolveStackTarget(ctx context.Context, name, requestedFile st
 		if !m.isInsideManagedStacks(cleanReq) {
 			for _, ds := range discovered {
 				if ds.ComposeFile != "" && filepath.Clean(ds.ComposeFile) == cleanReq && (name == "" || ds.Name == name) {
-					return filepath.Dir(cleanReq), cleanReq, true, nil
+					return ds.Name, filepath.Dir(cleanReq), cleanReq, true, nil
 				}
 			}
-			return "", "", false, fmt.Errorf("未找到与 Docker 编排匹配的外部配置文件: %s", requestedFile)
+			return "", "", "", false, fmt.Errorf("未找到与 Docker 编排匹配的外部配置文件: %s", requestedFile)
 		}
 	}
 
 	// 2. Fall back to OmniPulse managed stacks directory.
 	managedDir, err := m.resolveStackDir(name)
 	if err != nil {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	ymlPath := filepath.Join(managedDir, "docker-compose.yml")
 	if !allowCreateManaged {
 		if _, sErr := os.Stat(ymlPath); sErr != nil {
-			return "", "", false, fmt.Errorf("未找到项目 %q 的 docker-compose.yml", name)
+			return "", "", "", false, fmt.Errorf("未找到项目 %q 的 docker-compose.yml", name)
 		}
 	}
-	return managedDir, ymlPath, false, nil
+	return name, managedDir, ymlPath, false, nil
 }
 
 func (m *Manager) rpcListStacks(ctx context.Context) (map[string]any, error) {
@@ -1284,10 +1284,11 @@ func (m *Manager) rpcListStacks(ctx context.Context) (map[string]any, error) {
 }
 
 func (m *Manager) rpcGetStack(ctx context.Context, name, composeFile string) (*StackItem, error) {
-	dir, ymlPath, isExternal, err := m.resolveStackTarget(ctx, name, composeFile, false)
+	projName, dir, ymlPath, isExternal, err := m.resolveStackTarget(ctx, name, composeFile, false)
 	if err != nil {
 		return nil, err
 	}
+	name = projName
 	st, err := os.Stat(ymlPath)
 	if err != nil {
 		return nil, fmt.Errorf("无法读取编排文件 %s: %w", ymlPath, err)
@@ -1326,10 +1327,11 @@ func (m *Manager) rpcGetStack(ctx context.Context, name, composeFile string) (*S
 }
 
 func (m *Manager) rpcSaveStack(ctx context.Context, name, composeFile, composeYAML, envText string, dryRun bool) (map[string]any, error) {
-	dir, ymlPath, isExternal, err := m.resolveStackTarget(ctx, name, composeFile, true)
+	projName, dir, ymlPath, isExternal, err := m.resolveStackTarget(ctx, name, composeFile, true)
 	if err != nil {
 		return nil, err
 	}
+	name = projName
 	composeYAML = strings.ReplaceAll(composeYAML, "\r\n", "\n")
 	if strings.TrimSpace(composeYAML) == "" {
 		return nil, errors.New("docker-compose.yml 内容不能为空")
@@ -1411,9 +1413,13 @@ func (m *Manager) rpcSaveStack(ctx context.Context, name, composeFile, composeYA
 }
 
 func (m *Manager) rpcStackAction(ctx context.Context, name, composeFile, action string, tail int) (map[string]any, error) {
-	dir, ymlPath, isExternal, err := m.resolveStackTarget(ctx, name, composeFile, false)
+	projName, dir, ymlPath, isExternal, err := m.resolveStackTarget(ctx, name, composeFile, false)
 	if err != nil {
 		return nil, err
+	}
+	name = projName
+	if !stackNameRe.MatchString(name) {
+		return nil, fmt.Errorf("项目名 %q 不合法", name)
 	}
 	if _, err := os.Stat(ymlPath); err != nil {
 		return nil, fmt.Errorf("未找到项目 %q 的编排文件: %s", name, ymlPath)
@@ -1496,8 +1502,13 @@ func (m *Manager) rpcStackAction(ctx context.Context, name, composeFile, action 
 		}
 		return map[string]any{"ok": true, "logs": out}, nil
 	case "delete":
+		baseAbs, bErr := filepath.Abs(m.stacksDir)
+		dirAbs, dErr := filepath.Abs(dir)
+		if isExternal || bErr != nil || dErr != nil || dirAbs == baseAbs || !m.isInsideManagedStacks(dirAbs) {
+			return nil, errors.New("安全保护：禁止删除非托管目录")
+		}
 		_, _ = runCompose(90*time.Second, "down")
-		if err := os.RemoveAll(dir); err != nil {
+		if err := os.RemoveAll(dirAbs); err != nil {
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil

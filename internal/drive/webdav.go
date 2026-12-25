@@ -602,8 +602,18 @@ func (s *Service) handleWebDAVProxy(req protocol.RPCRequestPayload) protocol.RPC
 	if method == "" {
 		method = http.MethodGet
 	}
-	bodyBytes, _ := base64.StdEncoding.DecodeString(preq.BodyB64)
-	httpReq := httptest.NewRequest(method, "http://agent.local/", bytes.NewReader(bodyBytes))
+	var bodyBytes []byte
+	if preq.BodyB64 != "" {
+		var dErr error
+		bodyBytes, dErr = base64.StdEncoding.DecodeString(preq.BodyB64)
+		if dErr != nil {
+			return fail(fmt.Errorf("decode webdav proxy body: %w", dErr))
+		}
+	}
+	httpReq, err := http.NewRequest(method, "http://agent.local/", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return fail(fmt.Errorf("invalid webdav request: %w", err))
+	}
 	httpReq.URL = &url.URL{Path: reqPath, RawQuery: preq.RawQuery}
 	httpReq.RequestURI = httpReq.URL.RequestURI()
 	for k, vals := range preq.Headers {

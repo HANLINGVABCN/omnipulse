@@ -1457,10 +1457,19 @@ func (s *Server) tryHandleStealthKnock(w http.ResponseWriter, r *http.Request) b
 		return false
 	}
 
-	// Mark code as one-time used before performing side effects
+	// Mark code as one-time used before performing side effects (re-checking under lock to prevent concurrent replay)
 	s.knockMu.Lock()
 	if s.knockUsedCodes == nil {
 		s.knockUsedCodes = make(map[string]time.Time)
+	}
+	if exp, used := s.knockUsedCodes[code]; used && now.Before(exp) {
+		s.recordKnockGlobalFailLocked(now)
+		if isBanned {
+			s.recordBannedIPKnockFailLocked(client.IP, now)
+		}
+		s.knockMu.Unlock()
+		s.guard.RecordFailure(client, "2fa", r.Method, "/api/<stealth-knock>", "2FA 隐身敲门验证码并发重复使用")
+		return false
 	}
 	s.knockUsedCodes[code] = now.Add(knockReplayWindow)
 	if isBanned {

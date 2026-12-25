@@ -41,7 +41,7 @@ jobs:
       - name: Frontend strict JS / ESM syntax check
         run: |
           set -e
-          for f in internal/master/web/js/*.js internal/master/web/js/views/*.js; do
+          while IFS= read -r f; do
             case "$f" in
               *preboot.js|*embed-drive-bridge.js|*embed-shellpilot-bridge.js)
                 node --check "$f"
@@ -50,13 +50,59 @@ jobs:
                 node --input-type=module --check < "$f"
                 ;;
             esac
-          done
+          done < <(find internal/master/web/js -type f -name '*.js' | sort)
 
       - name: Verify Linux amd64 & arm64 static builds
         run: |
           make build-all
           ls -lh dist/
           cat dist/checksums.sha256
+
+  drive-server-python:
+    name: Drive Server Python Syntax & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install --upgrade pip pytest
+
+      - name: Syntax check & unit tests
+        run: |
+          python -m py_compile internal/drive/assets/server.py tests/test_drive_server.py
+          pytest -q tests/test_drive_server.py
+
+  web-ui-e2e:
+    name: OmniPulse Web UI Playwright E2E
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright & Chromium
+        run: |
+          python -m pip install --upgrade pip pytest playwright
+          playwright install --with-deps chromium
+
+      - name: Run Web UI E2E regression tests
+        run: pytest -q tests/e2e/test_omnipulse_ui.py
 
   terminal-engine:
     name: Terminal Engine (Vite UI + Rust Tests)

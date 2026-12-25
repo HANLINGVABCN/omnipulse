@@ -224,7 +224,7 @@ func RenderCaddyfile(cfg protocol.SiteAgentConfig, dataDir, accessLogPath string
 	if httpsPort != 443 {
 		sb.WriteString(fmt.Sprintf("\thttps_port %d\n", httpsPort))
 	}
-	if email := strings.TrimSpace(cfg.ACMEEmail); email != "" && !strings.ContainsAny(email, "\r\n{} ") {
+	if email := strings.TrimSpace(cfg.ACMEEmail); email != "" && !strings.ContainsAny(email, "\r\n\t{} ") {
 		sb.WriteString(fmt.Sprintf("\temail %s\n", email))
 	}
 	globalExtra := strings.TrimSpace(strings.ReplaceAll(cfg.GlobalDirectives, "\r\n", "\n"))

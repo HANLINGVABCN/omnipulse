@@ -2,6 +2,7 @@ package master
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -553,7 +554,11 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 
 	switch action {
 	case "list":
-		rel := r.URL.Query().Get("path")
+		rel, ok := cleanCloudFMPath(r.URL.Query().Get("path"))
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "路径非法"})
+			return
+		}
 		entries, lErr := prov.List(r.Context(), rel)
 		if lErr != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": lErr.Error()})
@@ -563,7 +568,11 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 		writeJSON(w, http.StatusOK, map[string]any{"path": rel, "entries": entries, "quota": q})
 
 	case "download":
-		rel := r.URL.Query().Get("path")
+		rel, ok := cleanCloudFMPath(r.URL.Query().Get("path"))
+		if !ok || rel == "" {
+			http.Error(w, "无效的文件路径", http.StatusBadRequest)
+			return
+		}
 		rc, ct, sz, dErr := prov.Download(r.Context(), rel)
 		if dErr != nil {
 			http.Error(w, dErr.Error(), http.StatusBadGateway)
@@ -578,6 +587,7 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 			safeFN = "download.bin"
 		}
 		w.Header().Set("Content-Type", ct)
+		applySafeDriveDownloadCSP(w, ct)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeFN))
 		if sz >= 0 {
 			w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
@@ -586,7 +596,7 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 		_, _ = io.Copy(w, rc)
 
 	case "upload":
-		rel := r.URL.Query().Get("path")
+		rawRel := r.URL.Query().Get("path")
 		var reader io.Reader = r.Body
 		var sz int64 = r.ContentLength
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
@@ -601,15 +611,20 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 			}
 			defer func() { _ = f.Close() }()
 			dir := strings.Trim(r.FormValue("dir"), "/")
-			if rel == "" {
+			if rawRel == "" {
 				if dir != "" {
-					rel = dir + "/" + hdr.Filename
+					rawRel = dir + "/" + hdr.Filename
 				} else {
-					rel = hdr.Filename
+					rawRel = hdr.Filename
 				}
 			}
 			reader = f
 			sz = hdr.Size
+		}
+		rel, ok := cleanCloudFMPath(rawRel)
+		if !ok || rel == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "路径非法"})
+			return
 		}
 		if err := prov.Upload(r.Context(), rel, reader, sz); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
@@ -625,7 +640,12 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 			return
 		}
-		if err := prov.Mkdir(r.Context(), req.Path); err != nil {
+		rel, ok := cleanCloudFMPath(req.Path)
+		if !ok || rel == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "路径非法"})
+			return
+		}
+		if err := prov.Mkdir(r.Context(), rel); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
@@ -640,7 +660,13 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 			return
 		}
-		if err := prov.Rename(r.Context(), req.From, req.To); err != nil {
+		fromRel, ok1 := cleanCloudFMPath(req.From)
+		toRel, ok2 := cleanCloudFMPath(req.To)
+		if !ok1 || !ok2 || fromRel == "" || toRel == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "源路径或目标路径非法"})
+			return
+		}
+		if err := prov.Rename(r.Context(), fromRel, toRel); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
@@ -654,7 +680,12 @@ func (s *Server) handleExternalDriveFS(w http.ResponseWriter, r *http.Request, m
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 			return
 		}
-		if err := prov.Delete(r.Context(), req.Path); err != nil {
+		rel, ok := cleanCloudFMPath(req.Path)
+		if !ok || rel == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "路径非法"})
+			return
+		}
+		if err := prov.Delete(r.Context(), rel); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 			return
 		}
@@ -681,8 +712,10 @@ func (s *Server) isDriveWebDAVAuthenticated(r *http.Request, mount *storage.Driv
 		if wantUser == "" || mount.WebDAVPasswordHash == "" {
 			return false
 		}
-		return subtle.ConstantTimeCompare([]byte(user), []byte(wantUser)) == 1 &&
-			security.VerifyPassword(mount.WebDAVPasswordHash, pass)
+		uh1, uh2 := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(wantUser))
+		userOK := subtle.ConstantTimeCompare(uh1[:], uh2[:]) == 1
+		passOK := security.VerifyPassword(mount.WebDAVPasswordHash, pass)
+		return userOK && passOK
 	}
 
 	// Default "system" mode: reuse Master Web credentials (or static web_token fallback)
@@ -696,7 +729,10 @@ func (s *Server) isDriveWebDAVAuthenticated(r *http.Request, mount *storage.Driv
 		if webUser == "" {
 			webUser = "admin"
 		}
-		if subtle.ConstantTimeCompare([]byte(user), []byte(webUser)) == 1 && security.VerifyPassword(webHash, pass) {
+		uh1, uh2 := sha256.Sum256([]byte(user)), sha256.Sum256([]byte(webUser))
+		userOK := subtle.ConstantTimeCompare(uh1[:], uh2[:]) == 1
+		passOK := security.VerifyPassword(webHash, pass)
+		if userOK && passOK {
 			return true
 		}
 	}
@@ -855,7 +891,8 @@ func (s *Server) serveNodeWebDAVOverRPC(w http.ResponseWriter, r *http.Request, 
 	}
 	for k, vals := range presp.Headers {
 		kl := strings.ToLower(k)
-		if kl == "content-length" || kl == "transfer-encoding" || kl == "connection" {
+		if kl == "content-length" || kl == "transfer-encoding" || kl == "connection" ||
+			kl == "content-security-policy" || kl == "x-frame-options" || kl == "set-cookie" {
 			continue
 		}
 		for _, v := range vals {

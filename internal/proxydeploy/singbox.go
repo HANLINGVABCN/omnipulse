@@ -277,10 +277,14 @@ func WriteCertFiles(specs []InboundSpec, certDir string) error {
 	}
 	for _, s := range specs {
 		if s.CertPEM != "" && s.KeyPEM != "" {
-			if err := os.WriteFile(filepath.Join(certDir, s.Tag+".crt"), []byte(s.CertPEM), 0600); err != nil {
+			tag := strings.TrimSpace(s.Tag)
+			if tag == "" || strings.ContainsAny(tag, "/\\\x00") || strings.Contains(tag, "..") {
+				return fmt.Errorf("invalid inbound tag for cert file: %q", s.Tag)
+			}
+			if err := os.WriteFile(filepath.Join(certDir, tag+".crt"), []byte(s.CertPEM), 0600); err != nil {
 				return fmt.Errorf("write cert: %w", err)
 			}
-			if err := os.WriteFile(filepath.Join(certDir, s.Tag+".key"), []byte(s.KeyPEM), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(certDir, tag+".key"), []byte(s.KeyPEM), 0600); err != nil {
 				return fmt.Errorf("write key: %w", err)
 			}
 		}

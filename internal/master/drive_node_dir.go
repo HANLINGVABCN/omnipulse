@@ -67,16 +67,19 @@ func (p *nodeDirCloudProvider) sendDriveRPC(ctx context.Context, method string, 
 	return resp, nil
 }
 
-func (p *nodeDirCloudProvider) cleanRel(rel string) string {
+func (p *nodeDirCloudProvider) cleanRel(rel string) (string, error) {
 	clean, ok := cleanCloudFMPath(rel)
 	if !ok {
-		return ""
+		return "", fmt.Errorf("无效的路径")
 	}
-	return clean
+	return clean, nil
 }
 
 func (p *nodeDirCloudProvider) List(ctx context.Context, relPath string) ([]drive.CloudEntry, error) {
-	rel := p.cleanRel(relPath)
+	rel, err := p.cleanRel(relPath)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := p.sendDriveRPC(ctx, "list", map[string]string{"path": rel}, nil)
 	if err != nil {
 		return nil, err
@@ -113,8 +116,8 @@ func (p *nodeDirCloudProvider) Download(ctx context.Context, relPath string) (io
 }
 
 func (p *nodeDirCloudProvider) DownloadRange(ctx context.Context, relPath string, rangeHeader string) (*drive.CloudDownloadResult, error) {
-	rel := p.cleanRel(relPath)
-	if rel == "" {
+	rel, err := p.cleanRel(relPath)
+	if err != nil || rel == "" {
 		return nil, fmt.Errorf("无效的文件路径")
 	}
 	const chunkSize int64 = 1 << 20
@@ -267,8 +270,8 @@ func (p *nodeDirCloudProvider) hardDeleteStage(stageRel string) {
 }
 
 func (p *nodeDirCloudProvider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
-	rel := p.cleanRel(relPath)
-	if rel == "" {
+	rel, err := p.cleanRel(relPath)
+	if err != nil || rel == "" {
 		return fmt.Errorf("无效的目标文件路径")
 	}
 	const chunkSize = 512 * 1024
@@ -330,27 +333,30 @@ func (p *nodeDirCloudProvider) Upload(ctx context.Context, relPath string, body 
 }
 
 func (p *nodeDirCloudProvider) Mkdir(ctx context.Context, relPath string) error {
-	rel := p.cleanRel(relPath)
+	rel, err := p.cleanRel(relPath)
+	if err != nil {
+		return err
+	}
 	if rel == "" {
 		return nil
 	}
-	_, err := p.sendDriveRPC(ctx, "mkdir", map[string]string{"path": rel}, nil)
+	_, err = p.sendDriveRPC(ctx, "mkdir", map[string]string{"path": rel}, nil)
 	return err
 }
 
 func (p *nodeDirCloudProvider) Delete(ctx context.Context, relPath string) error {
-	rel := p.cleanRel(relPath)
-	if rel == "" {
+	rel, err := p.cleanRel(relPath)
+	if err != nil || rel == "" {
 		return fmt.Errorf("不能删除根目录")
 	}
-	_, err := p.sendDriveRPC(ctx, "delete", map[string]string{"path": rel, "hard": "1"}, nil)
+	_, err = p.sendDriveRPC(ctx, "delete", map[string]string{"path": rel, "hard": "1"}, nil)
 	return err
 }
 
 func (p *nodeDirCloudProvider) Rename(ctx context.Context, oldRel, newRel string) error {
-	src := p.cleanRel(oldRel)
-	dst := p.cleanRel(newRel)
-	if src == "" || dst == "" {
+	src, err1 := p.cleanRel(oldRel)
+	dst, err2 := p.cleanRel(newRel)
+	if err1 != nil || err2 != nil || src == "" || dst == "" {
 		return fmt.Errorf("源路径或目标路径无效")
 	}
 	_, err := p.sendDriveRPC(ctx, "rename", map[string]string{"src": src, "dst": dst}, nil)
@@ -358,9 +364,9 @@ func (p *nodeDirCloudProvider) Rename(ctx context.Context, oldRel, newRel string
 }
 
 func (p *nodeDirCloudProvider) CopyFile(ctx context.Context, srcRel, dstRel string) error {
-	src := p.cleanRel(srcRel)
-	dst := p.cleanRel(dstRel)
-	if src == "" || dst == "" {
+	src, err1 := p.cleanRel(srcRel)
+	dst, err2 := p.cleanRel(dstRel)
+	if err1 != nil || err2 != nil || src == "" || dst == "" {
 		return fmt.Errorf("源路径或目标路径无效")
 	}
 	_, err := p.sendDriveRPC(ctx, "copy", map[string]string{"src": src, "dst": dst}, nil)

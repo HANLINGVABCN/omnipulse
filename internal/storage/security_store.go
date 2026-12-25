@@ -319,7 +319,9 @@ func (s *Store) PurgeOrphanFirewallGuardBans() (int, error) {
 		 WHERE source = 'firewall' AND kind = 'ip'
 		   AND value NOT IN (SELECT cidr FROM firewall_blacklist)
 		   AND (value || '/32') NOT IN (SELECT cidr FROM firewall_blacklist)
-		   AND (CASE WHEN value LIKE '%/32' THEN substr(value, 1, length(value)-3) ELSE value END) NOT IN (SELECT cidr FROM firewall_blacklist)`,
+		   AND (value || '/128') NOT IN (SELECT cidr FROM firewall_blacklist)
+		   AND (CASE WHEN value LIKE '%/32' THEN substr(value, 1, length(value)-3) ELSE value END) NOT IN (SELECT cidr FROM firewall_blacklist)
+		   AND (CASE WHEN value LIKE '%/128' THEN substr(value, 1, length(value)-4) ELSE value END) NOT IN (SELECT cidr FROM firewall_blacklist)`,
 	)
 	if err != nil {
 		return 0, err

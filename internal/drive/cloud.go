@@ -911,7 +911,9 @@ func (g *googleDriveProvider) Upload(ctx context.Context, relPath string, body i
 				}
 				return nil
 			}
-			boundary := "omnipulse_gd_boundary"
+			var randBuf [12]byte
+			_, _ = rand.Read(randBuf[:])
+			boundary := "omnipulse_gd_" + hex.EncodeToString(randBuf[:])
 			metaBytes, _ := json.Marshal(map[string]any{"name": name, "parents": []string{parentID}})
 			var mb bytes.Buffer
 			fmt.Fprintf(&mb, "--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n%s\r\n--%s\r\nContent-Type: application/octet-stream\r\n\r\n", boundary, metaBytes, boundary)
@@ -1625,14 +1627,17 @@ func (s *s3Provider) signAndDo(ctx context.Context, method, objKey string, query
 	if err != nil {
 		return nil, err
 	}
-	canonPath := "/" + url.PathEscape(s.cfg.Bucket)
+	rawPath := "/" + s.cfg.Bucket
+	escapedPath := "/" + url.PathEscape(s.cfg.Bucket)
 	if objKey != "" {
-		canonPath += "/" + encodePathSegments(objKey)
+		rawPath += "/" + objKey
+		escapedPath += "/" + encodePathSegments(objKey)
 	}
 	if !s.cfg.PathStyle && !strings.Contains(u.Host, s.cfg.Bucket+".") {
 		// Path-style is universal for R2/MinIO/custom endpoints; keep path-style default when host has no bucket prefix
 	}
-	u.Path = canonPath
+	u.Path = rawPath
+	u.RawPath = escapedPath
 	if len(query) > 0 {
 		u.RawQuery = query.Encode()
 	}
@@ -1751,9 +1756,13 @@ func (s *s3Provider) DownloadRange(ctx context.Context, relPath string, rangeHea
 }
 
 func (s *s3Provider) Upload(ctx context.Context, relPath string, body io.Reader, size int64) error {
-	raw, err := io.ReadAll(io.LimitReader(body, 40<<20))
+	const maxS3SinglePut = 40 << 20
+	raw, err := io.ReadAll(io.LimitReader(body, maxS3SinglePut+1))
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxS3SinglePut {
+		return fmt.Errorf("S3 upload exceeds 40 MiB single-PUT limit")
 	}
 	resp, err := s.signAndDo(ctx, http.MethodPut, s.objectKey(relPath), nil, raw, nil)
 	if err != nil {
@@ -1879,6 +1888,21 @@ func (m *cloudDAVLockManager) createOrRefresh(reqToken, pathKey, depth, owner st
 		Timeout:   timeoutSec,
 		ExpiresAt: now.Add(time.Duration(timeoutSec) * time.Second),
 	}
+	const maxCloudDAVLocks = 4096
+	if len(m.locks) >= maxCloudDAVLocks {
+		// Evict oldest expiring lock to keep memory strictly bounded.
+		var oldestTok string
+		var oldestExp time.Time
+		for k, v := range m.locks {
+			if oldestTok == "" || v.ExpiresAt.Before(oldestExp) {
+				oldestTok = k
+				oldestExp = v.ExpiresAt
+			}
+		}
+		if oldestTok != "" {
+			delete(m.locks, oldestTok)
+		}
+	}
 	m.locks[tok] = lk
 	return lk
 }
@@ -1933,7 +1957,11 @@ func extractDAVDestinationRel(destRaw, prefix string) (string, bool) {
 	if dec, uErr := url.PathUnescape(destPath); uErr == nil {
 		destPath = dec
 	}
-	return cleanRelPath(strings.TrimPrefix(destPath, prefix)), true
+	normPrefix := strings.TrimRight(prefix, "/")
+	if normPrefix != "" && destPath != normPrefix && !strings.HasPrefix(destPath, normPrefix+"/") {
+		return "", false
+	}
+	return cleanRelPath(strings.TrimPrefix(destPath, normPrefix)), true
 }
 
 func copyCloudPath(ctx context.Context, p CloudProvider, srcRel, dstRel string, depth string, maxDepth int) error {

@@ -111,8 +111,12 @@ func (f *FS) AutoInit() error {
 	return nil
 }
 
-// Resolve safely resolves a relative path inside rootDir, rejecting traversal or symlink escapes.
+// Resolve safely resolves a relative path inside rootDir, rejecting traversal or symlink escapes
+// (including dangling symlinks whose non-existent target lies outside rootDir).
 func (f *FS) Resolve(relPath string) (string, string, error) {
+	if strings.ContainsRune(relPath, '\x00') {
+		return "", "", errors.New("path contains null byte")
+	}
 	clean := filepath.Clean("/" + strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
 	rel := strings.TrimPrefix(clean, "/")
 	if rel == "." {
@@ -123,12 +127,43 @@ func (f *FS) Resolve(relPath string) (string, string, error) {
 	if err != nil {
 		absRoot = f.rootDir
 	}
-	// Check existing ancestors if target doesn't exist yet
+	withinRoot := func(p string) bool {
+		return p == absRoot || strings.HasPrefix(p, absRoot+string(filepath.Separator))
+	}
+	// Check existing ancestors and any dangling symlinks along the path.
 	checkPath := joined
 	for {
 		if resolved, err := filepath.EvalSymlinks(checkPath); err == nil {
-			if resolved != absRoot && !strings.HasPrefix(resolved, absRoot+string(filepath.Separator)) {
+			if !withinRoot(resolved) {
 				return "", "", errors.New("path escapes root directory")
+			}
+			break
+		}
+		if fi, lErr := os.Lstat(checkPath); lErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			linkTarget, rErr := os.Readlink(checkPath)
+			if rErr != nil {
+				return "", "", errors.New("dangling symlink blocked")
+			}
+			if !filepath.IsAbs(linkTarget) {
+				linkTarget = filepath.Join(filepath.Dir(checkPath), linkTarget)
+			}
+			linkTarget = filepath.Clean(linkTarget)
+			if !withinRoot(linkTarget) {
+				return "", "", errors.New("dangling symlink escapes root directory")
+			}
+			anc := linkTarget
+			for {
+				if res, e := filepath.EvalSymlinks(anc); e == nil {
+					if !withinRoot(res) {
+						return "", "", errors.New("dangling symlink escapes root directory")
+					}
+					break
+				}
+				p := filepath.Dir(anc)
+				if p == anc {
+					break
+				}
+				anc = p
 			}
 			break
 		}
@@ -307,6 +342,9 @@ func (f *FS) CleanupExpiredSpeedFiles(now time.Time) {
 }
 
 func (f *FS) UploadChunk(relPath string, offset int64, data []byte, overwrite bool) (string, error) {
+	if offset < 0 {
+		return "", errors.New("offset must be non-negative")
+	}
 	abs, rel, err := f.Resolve(relPath)
 	if err != nil {
 		return "", err
@@ -340,6 +378,9 @@ func (f *FS) UploadChunk(relPath string, offset int64, data []byte, overwrite bo
 }
 
 func (f *FS) DownloadChunk(relPath string, offset, length int64) ([]byte, int64, error) {
+	if offset < 0 {
+		return nil, 0, errors.New("offset must be non-negative")
+	}
 	abs, _, err := f.Resolve(relPath)
 	if err != nil {
 		return nil, 0, err
@@ -399,6 +440,9 @@ func (f *FS) Copy(srcRel, dstRel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if isPathWithin(dstAbs, srcAbs) {
+		return "", errors.New("cannot copy directory into itself")
+	}
 	if _, err := os.Stat(dstAbs); err == nil {
 		dstAbs, outRel = f.uniquePath(dstAbs, outRel)
 	}
@@ -413,9 +457,15 @@ func (f *FS) Move(srcRel, dstRel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if srcAbs == f.rootDir {
+		return "", errors.New("cannot move root directory")
+	}
 	dstAbs, outRel, err := f.Resolve(dstRel)
 	if err != nil {
 		return "", err
+	}
+	if isPathWithin(dstAbs, srcAbs) {
+		return "", errors.New("cannot move directory into itself")
 	}
 	if _, err := os.Stat(dstAbs); err == nil {
 		dstAbs, outRel = f.uniquePath(dstAbs, outRel)
@@ -506,7 +556,7 @@ func (f *FS) ListTrash() ([]TrashMeta, error) {
 }
 
 func (f *FS) RestoreTrash(id string) (string, error) {
-	if strings.ContainsAny(id, "/\\") || id == "" {
+	if strings.ContainsAny(id, "/\\") || id == "" || id == "." || strings.Contains(id, "..") {
 		return "", errors.New("invalid trash id")
 	}
 	tDir := f.trashDir
@@ -538,7 +588,7 @@ func (f *FS) RestoreTrash(id string) (string, error) {
 }
 
 func (f *FS) PurgeTrash(id string) error {
-	if strings.ContainsAny(id, "/\\") || id == "" {
+	if strings.ContainsAny(id, "/\\") || id == "" || id == "." || strings.Contains(id, "..") {
 		return errors.New("invalid trash id")
 	}
 	tDir := f.trashDir
@@ -635,6 +685,9 @@ func (f *FS) CompressZip(relPaths []string, outRelPath string) (string, error) {
 			if wErr != nil {
 				return wErr
 			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return errors.New("symlink archive blocked")
+			}
 			relName, err := filepath.Rel(baseDir, path)
 			if err != nil {
 				return err
@@ -699,9 +752,16 @@ func (f *FS) ExtractZip(zipRelPath, destRelDir string) error {
 		if zf.Mode()&os.ModeSymlink != 0 {
 			return errors.New("zip symlink entry blocked")
 		}
-		target := filepath.Join(destAbs, filepath.Clean(zf.Name))
+		cleanZipName := filepath.Clean(strings.ReplaceAll(zf.Name, "\\", "/"))
+		if strings.HasPrefix(cleanZipName, "/") || cleanZipName == ".." || strings.HasPrefix(cleanZipName, "../") {
+			return errors.New("zip slip path blocked")
+		}
+		target := filepath.Join(destAbs, cleanZipName)
 		if target != destAbs && !strings.HasPrefix(target, destAbs+string(filepath.Separator)) {
 			return errors.New("zip slip path blocked")
+		}
+		if ti, lErr := os.Lstat(target); lErr == nil && ti.Mode()&os.ModeSymlink != 0 {
+			return errors.New("zip symlink target blocked")
 		}
 		if zf.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0755); err != nil {
@@ -770,9 +830,12 @@ func (f *FS) uniquePath(absPath, relPath string) (string, string) {
 }
 
 func copyAny(src, dst string) error {
-	info, err := os.Stat(src)
+	info, err := os.Lstat(src)
 	if err != nil {
 		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("symlink copy blocked")
 	}
 	if info.IsDir() {
 		if err := os.MkdirAll(dst, 0755); err != nil {

@@ -103,14 +103,20 @@ func LookupRegionEntry(idOrCode string) *RegionEntry {
 	if key == "" {
 		return nil
 	}
-	if key == "UK" {
-		key = "GB"
-	}
 	if e, ok := catalogByID[key]; ok {
 		return e
 	}
 	if e, ok := catalogByCC[key]; ok {
 		return e
+	}
+	if key == "GB" {
+		if e, ok := catalogByCC["UK"]; ok {
+			return e
+		}
+	} else if key == "UK" {
+		if e, ok := catalogByCC["GB"]; ok {
+			return e
+		}
 	}
 	// Prefix match for state codes like "US-CA" -> first CA city
 	for i := range catalogCached.Entries {

@@ -465,7 +465,7 @@ func ValidateCustomJail(j CustomLogJail) error {
 		return fmt.Errorf("自定义规则名称 %q 不合法（仅允许字母/数字/下划线/短横线，最长48字符）", j.Name)
 	}
 	src := strings.TrimSpace(j.Source)
-	if src == "" || strings.ContainsAny(src, "\r\n\x00") {
+	if src == "" || strings.ContainsAny(j.Source, "\r\n\x00") {
 		return fmt.Errorf("规则 [%s] 的日志来源 source 不能为空或包含非法字符", name)
 	}
 	switch {

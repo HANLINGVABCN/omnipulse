@@ -681,10 +681,13 @@ func (h *Hub) enrichConfigSync(nodeID string, p *protocol.ConfigSyncPayload) {
 }
 
 func (h *Hub) ensureMeshSecret() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	if strings.TrimSpace(h.cfg.Mesh.NetworkSecret) != "" {
 		return h.cfg.Mesh.NetworkSecret
 	}
 	if sec, ok, err := h.store.GetKV("mesh_network_secret"); err == nil && ok && sec != "" {
+		h.cfg.Mesh.NetworkSecret = sec
 		return sec
 	}
 	sec, _ := security.GenerateSecretHex(16)
@@ -693,12 +696,34 @@ func (h *Hub) ensureMeshSecret() string {
 	return sec
 }
 
+func (h *Hub) meshConfigSnapshot() (subnet, networkName string) {
+	h.mu.RLock()
+	subnet = h.cfg.Mesh.Subnet
+	networkName = h.cfg.Mesh.NetworkName
+	h.mu.RUnlock()
+	return subnet, networkName
+}
+
+func (h *Hub) updateMeshConfigFields(subnet, networkName, networkSecret string) {
+	h.mu.Lock()
+	if subnet != "" {
+		h.cfg.Mesh.Subnet = subnet
+	}
+	if networkName != "" {
+		h.cfg.Mesh.NetworkName = networkName
+	}
+	if networkSecret != "" {
+		h.cfg.Mesh.NetworkSecret = networkSecret
+	}
+	h.mu.Unlock()
+}
+
 func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
 	mn, err := h.store.GetMeshNode(nodeID)
 	if err != nil {
 		return nil
 	}
-	subnet := h.cfg.Mesh.Subnet
+	subnet, netName := h.meshConfigSnapshot()
 	if v, ok, _ := h.store.GetKV("mesh_subnet"); ok && v != "" {
 		subnet = v
 	}
@@ -730,7 +755,6 @@ func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
 			relays = append(relays, ep.RelayURI)
 		}
 	}
-	netName := h.cfg.Mesh.NetworkName
 	if v, ok, _ := h.store.GetKV("mesh_network_name"); ok && v != "" {
 		netName = v
 	}
@@ -1413,7 +1437,7 @@ func (h *Hub) SetShellPilotEmbedded(sockPath, secret string) {
 func (h *Hub) loadShellPilotConfig() config.ShellPilotSyncConfig {
 	spCfg := h.cfg.ShellPilotSync
 	if rawCfg, ok, _ := h.store.GetKV("shellpilot_sync_config"); ok && rawCfg != "" {
-		_ = json.Unmarshal([]byte(rawCfg), &spCfg)
+		_ = json.Unmarshal([]byte(h.decryptSecret(rawCfg)), &spCfg)
 	}
 	h.spEmbedMu.RLock()
 	sock, sec := h.spEmbedSock, h.spEmbedSecret

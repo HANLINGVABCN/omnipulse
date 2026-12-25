@@ -53,11 +53,33 @@ func writeAssetIfChanged(dst string, data []byte, mode os.FileMode) error {
 		_ = os.Chmod(dst, mode)
 		return nil
 	}
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(dst), ".asset-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, dst)
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func (s *Service) ensureFileManagerLocked(ctx context.Context, rootDir string) error {
@@ -161,6 +183,7 @@ func (s *Service) ensureFileManagerLocked(ctx context.Context, rootDir string) e
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+	s.stopFileManagerLocked()
 	return fmt.Errorf("webdav-filemanager did not become ready on %s", addr)
 }
 

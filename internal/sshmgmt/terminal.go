@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -64,12 +65,27 @@ func tofuHostKeyCallbackWithRotate(knownHostsPath string, shouldAutoRotate func(
 			}
 		}
 		existing[entryKey] = fp
-		_ = os.MkdirAll(filepath.Dir(knownHostsPath), 0700)
+		dir := filepath.Dir(knownHostsPath)
+		_ = os.MkdirAll(dir, 0700)
 		var sb strings.Builder
 		for k, v := range existing {
 			sb.WriteString(k + " " + v + "\n")
 		}
-		_ = os.WriteFile(knownHostsPath, []byte(sb.String()), 0600)
+		if tf, tErr := os.CreateTemp(dir, ".known_hosts-*.tmp"); tErr == nil {
+			tmpPath := tf.Name()
+			_ = tf.Chmod(0600)
+			_, wErr := tf.WriteString(sb.String())
+			cErr := tf.Close()
+			if wErr == nil && cErr == nil {
+				if rErr := os.Rename(tmpPath, knownHostsPath); rErr != nil {
+					_ = os.Remove(tmpPath)
+				}
+			} else {
+				_ = os.Remove(tmpPath)
+			}
+		} else {
+			_ = os.WriteFile(knownHostsPath, []byte(sb.String()), 0600)
+		}
 		return nil
 	}
 }
@@ -77,6 +93,22 @@ func tofuHostKeyCallbackWithRotate(knownHostsPath string, shouldAutoRotate func(
 func sha256Sum(b []byte) []byte {
 	s := sha256.Sum256(b)
 	return s[:]
+}
+
+func defaultCheckOrigin(req *http.Request) bool {
+	orig := strings.TrimSpace(req.Header.Get("Origin"))
+	if orig == "" {
+		return true
+	}
+	u, err := url.Parse(orig)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.User != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(u.Host), strings.TrimSpace(req.Host))
 }
 
 type wsControlFrame struct {
@@ -154,20 +186,7 @@ func ServeWSTerminalWithTunnelDialer(
 	logger *slog.Logger,
 ) {
 	if checkOrigin == nil {
-		checkOrigin = func(req *http.Request) bool {
-			orig := strings.TrimSpace(req.Header.Get("Origin"))
-			if orig == "" {
-				return true
-			}
-			if !strings.Contains(orig, "://") {
-				return false
-			}
-			rest := orig[strings.Index(orig, "://")+3:]
-			if idx := strings.IndexByte(rest, '/'); idx >= 0 {
-				rest = rest[:idx]
-			}
-			return strings.EqualFold(strings.TrimSpace(rest), strings.TrimSpace(req.Host))
-		}
+		checkOrigin = defaultCheckOrigin
 	}
 	upgrader := websocket.Upgrader{
 		CheckOrigin: checkOrigin,

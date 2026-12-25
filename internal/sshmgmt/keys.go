@@ -136,12 +136,35 @@ func InjectAuthorizedKey(username string, pubKeys []string) error {
 		content += "\n"
 	}
 	content += strings.Join(additions, "\n") + "\n"
-	if err := os.WriteFile(authPath, []byte(content), 0600); err != nil {
+	tf, err := os.CreateTemp(sshDir, ".authorized_keys-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tf.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tf.Chmod(0600); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if _, err := tf.WriteString(content); err != nil {
+		_ = tf.Close()
+		return err
+	}
+	if err := tf.Close(); err != nil {
 		return err
 	}
 	if uid >= 0 && gid >= 0 && os.Geteuid() == 0 {
 		_ = os.Chown(sshDir, uid, gid)
-		_ = os.Chown(authPath, uid, gid)
+		_ = os.Chown(tmpPath, uid, gid)
 	}
+	if err := os.Rename(tmpPath, authPath); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }

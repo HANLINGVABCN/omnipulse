@@ -211,6 +211,16 @@ func (c *AgentController) Preflight(ctx context.Context, spec protocol.FirewallA
 // Apply applies a full firewall specification. When spec.RequireConfirm is true,
 // it arms a watchdog timer that automatically calls driver.Destroy() if Commit(revision)
 // is not received within ConfirmTimeoutSec (default 60s).
+func cloneFirewallSpec(spec protocol.FirewallAgentConfig) *protocol.FirewallAgentConfig {
+	cp := spec
+	cp.MeshNodeIPs = append([]string(nil), spec.MeshNodeIPs...)
+	cp.UserWhitelist = append([]string(nil), spec.UserWhitelist...)
+	cp.PublicPorts = append([]protocol.FirewallPortRule(nil), spec.PublicPorts...)
+	cp.StrictExemptPorts = append([]protocol.FirewallPortRule(nil), spec.StrictExemptPorts...)
+	cp.Blacklist = append([]protocol.BlacklistEntry(nil), spec.Blacklist...)
+	return &cp
+}
+
 func (c *AgentController) Apply(ctx context.Context, spec protocol.FirewallAgentConfig) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -244,8 +254,7 @@ func (c *AgentController) Apply(ctx context.Context, spec protocol.FirewallAgent
 			tableIntact = tc.HasMeshGuardTable(ctx)
 		}
 		if tableIntact {
-			cp := spec
-			c.currentSpec = &cp
+			c.currentSpec = cloneFirewallSpec(spec)
 			c.takeoverEnabled = true
 			c.strictWhitelist = spec.StrictWhitelist
 			c.appliedRevision = spec.Revision
@@ -265,8 +274,7 @@ func (c *AgentController) Apply(ctx context.Context, spec protocol.FirewallAgent
 		return err
 	}
 
-	cp := spec
-	c.currentSpec = &cp
+	c.currentSpec = cloneFirewallSpec(spec)
 	c.takeoverEnabled = true
 	c.strictWhitelist = spec.StrictWhitelist
 	c.appliedRevision = spec.Revision
@@ -471,7 +479,7 @@ func (c *AgentController) Disable(ctx context.Context) error {
 	c.currentSpec = nil
 	c.blockedPkts = 0
 	c.blockedPktsAt = time.Time{}
-	c.stopHashTimerLocked()
+	c.saveAppliedHashLocked("", 0, 0)
 	if err != nil {
 		c.lastErr = err.Error()
 	} else {

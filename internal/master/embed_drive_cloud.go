@@ -641,6 +641,7 @@ func (s *Server) handleCloudFMDownload(w http.ResponseWriter, r *http.Request, p
 		safeFN = "download.bin"
 	}
 	w.Header().Set("Content-Type", ct)
+	applySafeDriveDownloadCSP(w, ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disp, safeFN, url.PathEscape(safeFN)))
 	if res.Size >= 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(res.Size, 10))

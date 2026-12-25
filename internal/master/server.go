@@ -201,7 +201,7 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 		if _, err := security.ValidatePublicIP(checkIP); err != nil { return }
 		isManual := reason == "manual" || reason == "master_manual_ban"
 		if isManual {
-			if s.guard != nil && s.guard.IsWhitelisted(checkIP) { return }
+			if s.guard != nil && (s.guard.IsWhitelisted(checkIP) || s.guard.OverlapsWhitelist(ip)) { return }
 		} else if s.hub.correlator != nil && s.hub.correlator.IsProtected(ip, s.allProtectedCIDRs()) {
 			return
 		}
@@ -292,6 +292,7 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 	})
 	s.initialSyncSecurityAndFirewall()
 	hub.SetProtectedCIDRsFunc(s.allProtectedCIDRs)
+	hub.SetSecretDecryptor(s.decryptSecret)
 	if spEngine.HasBinary() {
 		hub.SetShellPilotEmbedded(spEngine.SocketPath(), spEngine.Secret())
 	}
@@ -635,9 +636,11 @@ func (s *Server) decryptSecret(stored string) string {
 }
 
 func (s *Server) consumeTOTPCode(code string) bool {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return false
+	}
 	now := time.Now().UTC()
-	step := now.Unix() / 30
-	key := fmt.Sprintf("%d:%s", step, code)
 	s.usedTOTPMu.Lock()
 	defer s.usedTOTPMu.Unlock()
 	for k, exp := range s.usedTOTP {
@@ -645,10 +648,10 @@ func (s *Server) consumeTOTPCode(code string) bool {
 			delete(s.usedTOTP, k)
 		}
 	}
-	if _, used := s.usedTOTP[key]; used {
+	if _, used := s.usedTOTP[code]; used {
 		return false
 	}
-	s.usedTOTP[key] = now.Add(95 * time.Second)
+	s.usedTOTP[code] = now.Add(95 * time.Second)
 	return true
 }
 
@@ -1078,13 +1081,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		ok2fa := security.VerifyTOTP(totpSec, code, time.Now().UTC()) && s.consumeTOTPCode(code)
 		if !ok2fa {
-			for idx, rh := range recHashes {
+			for _, rh := range recHashes {
 				if security.VerifyPassword(rh, code) {
-					ok2fa = true
 					s.rtMu.Lock()
-					if idx < len(s.cfg.Web.RecoveryHashes) {
-						s.cfg.Web.RecoveryHashes = append(s.cfg.Web.RecoveryHashes[:idx], s.cfg.Web.RecoveryHashes[idx+1:]...)
-						s.persistConfigLocked()
+					for curIdx, curHash := range s.cfg.Web.RecoveryHashes {
+						if curHash == rh {
+							s.cfg.Web.RecoveryHashes = append(s.cfg.Web.RecoveryHashes[:curIdx], s.cfg.Web.RecoveryHashes[curIdx+1:]...)
+							s.persistConfigLocked()
+							ok2fa = true
+							break
+						}
 					}
 					s.rtMu.Unlock()
 					break
@@ -1576,7 +1582,7 @@ func (s *Server) handleProxyTest(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		var parsed map[string]any
-		decErr := json.NewDecoder(resp.Body).Decode(&parsed)
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&parsed)
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || decErr != nil {
 			lastErr = fmt.Sprintf("HTTP %d", resp.StatusCode)

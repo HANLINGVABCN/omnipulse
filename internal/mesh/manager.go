@@ -44,7 +44,7 @@ func BuildEasyTierArgs(nodeID string, cfg protocol.MeshAgentConfig) []string {
 		mask = 16
 	}
 	port := cfg.ListenPort
-	if port <= 0 {
+	if port <= 0 || port > 65535 {
 		port = 11010
 	}
 	args := []string{

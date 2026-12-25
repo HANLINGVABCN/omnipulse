@@ -406,13 +406,17 @@ func (s *Store) LookupFirewallBlacklistArchive(cidr string) (*FirewallBlacklistA
 	var srcRaw string
 	var wasPerm, curActive int
 	var exp, rem sql.NullTime
+	hostCIDR := cidr + "/32"
+	if strings.Contains(cidr, ":") {
+		hostCIDR = cidr + "/128"
+	}
 	err := s.db.QueryRow(`
 		SELECT a.id, a.cidr, a.last_reason, a.source_nodes_json, a.ban_count, a.total_hits, a.was_permanent,
 		       EXISTS (SELECT 1 FROM firewall_blacklist b WHERE b.cidr = a.cidr AND (b.expires_at IS NULL OR b.expires_at > ?)) AS currently_active,
 		       a.first_banned_at, a.last_banned_at, a.last_expires_at, a.last_removed_at, a.last_removed_reason
 		FROM firewall_blacklist_archive a
 		WHERE a.cidr = ? OR a.cidr = ?
-		LIMIT 1`, now, cidr, cidr+"/32").Scan(
+		LIMIT 1`, now, cidr, hostCIDR).Scan(
 		&r.ID, &r.CIDR, &r.LastReason, &srcRaw, &r.BanCount, &r.TotalHits, &wasPerm,
 		&curActive, &r.FirstBannedAt, &r.LastBannedAt, &exp, &rem, &r.LastRemovedReason,
 	)

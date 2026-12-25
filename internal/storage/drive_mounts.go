@@ -105,23 +105,40 @@ func (s *Store) EnsureNodeDriveMount(nodeID, alias, ip string) (*DriveMountRecor
 	fingerprint := fmt.Sprintf("node|%s|%s|%s", nodeID, origName, origIP)
 	fixedID := ComputeFixedDriveID(fingerprint)
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingID string
+	if tx.QueryRow(`SELECT id FROM drive_mounts WHERE node_id=?`, strings.TrimSpace(nodeID)).Scan(&existingID) == nil && existingID != "" {
+		_ = tx.Rollback()
+		return s.GetDriveMountByNodeID(nodeID)
+	}
+
 	baseName := sanitizeFallbackMountName(origName, nodeID)
 	candidate := baseName
 	for suffix := 2; suffix < 1000; suffix++ {
-		if _, err := s.GetDriveMountByName(candidate); err == sql.ErrNoRows {
+		var clash string
+		qErr := tx.QueryRow(`SELECT id FROM drive_mounts WHERE mount_name=? COLLATE NOCASE`, candidate).Scan(&clash)
+		if qErr == sql.ErrNoRows {
 			break
 		}
 		candidate = fmt.Sprintf("%s-%d", baseName, suffix)
 	}
 
 	now := time.Now().UTC()
-	_, err := s.db.Exec(`
+	_, err = tx.Exec(`
 		INSERT OR IGNORE INTO drive_mounts
 		(id, mount_name, kind, node_id, origin_name, origin_ip, origin_fingerprint, config_json, enabled, webdav_enabled, webdav_auth_mode, webdav_username, webdav_password_hash, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		fixedID, candidate, "node", nodeID, origName, origIP, fingerprint, "{}", 1, 1, "system", "", "", now, now,
 	)
 	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return s.GetDriveMountByNodeID(nodeID)

@@ -301,15 +301,22 @@ func (s *Server) handleEmbedDriveProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	proxiedCT := ""
 	for k, vals := range presp.Headers {
 		kl := strings.ToLower(k)
 		if kl == "content-length" || kl == "transfer-encoding" || kl == "connection" ||
 			kl == "content-security-policy" || kl == "x-frame-options" || kl == "set-cookie" {
 			continue
 		}
+		if kl == "content-type" && len(vals) > 0 {
+			proxiedCT = vals[0]
+		}
 		for _, v := range vals {
 			w.Header().Add(k, v)
 		}
+	}
+	if lp == "/api/download" || lp == "/api/archive-entry" {
+		applySafeDriveDownloadCSP(w, proxiedCT)
 	}
 
 	status := presp.Status
@@ -340,6 +347,28 @@ func isSameOriginDriveRequest(r *http.Request) bool {
 		return true
 	}
 	return false
+}
+
+const sandboxDownloadCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:;"
+
+func isActiveDownloadMIME(ct string) bool {
+	base := strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
+	switch base {
+	case "text/html", "application/xhtml+xml", "image/svg+xml",
+		"text/xml", "application/xml", "application/javascript", "text/javascript":
+		return true
+	default:
+		return false
+	}
+}
+
+// applySafeDriveDownloadCSP overrides embedCSP with a strict sandbox CSP whenever serving
+// active/scriptable file types (HTML/SVG/XML/JS) so inline previews can never execute scripts
+// in OmniPulse Master's origin.
+func applySafeDriveDownloadCSP(w http.ResponseWriter, contentType string) {
+	if isActiveDownloadMIME(contentType) {
+		w.Header().Set("Content-Security-Policy", sandboxDownloadCSP)
+	}
 }
 
 func guessDriveMediaMIME(filename string, sample []byte) string {
@@ -546,6 +575,7 @@ func (s *Server) tryStreamNodeDriveDownload(w http.ResponseWriter, r *http.Reque
 	}
 
 	w.Header().Set("Content-Type", ct)
+	applySafeDriveDownloadCSP(w, ct)
 	w.Header().Set("Accept-Ranges", "bytes")
 	w.Header().Set("Content-Length", strconv.FormatInt(contentLen, 10))
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disp, safeFN, url.PathEscape(safeFN)))

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
 	"strings"
 	"time"
 
@@ -171,11 +172,11 @@ func (c *ShellPilotClient) CreateHost(ctx context.Context, p ShellPilotHostPaylo
 }
 
 func (c *ShellPilotClient) UpdateHost(ctx context.Context, extID string, p ShellPilotHostPayload) error {
-	return c.doJSON(ctx, http.MethodPut, "/api/hosts/"+extID, p, nil)
+	return c.doJSON(ctx, http.MethodPut, "/api/hosts/"+url.PathEscape(extID), p, nil)
 }
 
 func (c *ShellPilotClient) DeleteHost(ctx context.Context, extID string) error {
-	return c.doJSON(ctx, http.MethodDelete, "/api/hosts/"+extID, nil, nil)
+	return c.doJSON(ctx, http.MethodDelete, "/api/hosts/"+url.PathEscape(extID), nil, nil)
 }
 
 func (c *ShellPilotClient) doJSON(ctx context.Context, method, path string, in any, out any) error {

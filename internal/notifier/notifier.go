@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -29,21 +31,29 @@ type Dispatcher struct {
 }
 
 func NewDispatcher(cfg *config.MasterConfig, logger *slog.Logger) *Dispatcher {
+	if cfg == nil {
+		return &Dispatcher{logger: logger}
+	}
 	var list []Notifier
 	client := &http.Client{Timeout: 10 * time.Second}
 
 	if cfg.Telegram.Enabled && cfg.Telegram.BotToken != "" && len(cfg.Telegram.AdminChatIDs) > 0 {
+		baseURL := strings.TrimRight(strings.TrimSpace(cfg.Telegram.APIBaseURL), "/")
+		if baseURL == "" {
+			baseURL = "https://api.telegram.org"
+		}
+		chatIDs := append([]int64(nil), cfg.Telegram.AdminChatIDs...)
 		list = append(list, &telegramNotifier{
 			client:   client,
-			baseURL:  strings.TrimRight(cfg.Telegram.APIBaseURL, "/"),
+			baseURL:  baseURL,
 			botToken: cfg.Telegram.BotToken,
-			chatIDs:  cfg.Telegram.AdminChatIDs,
+			chatIDs:  chatIDs,
 		})
 	}
 	if cfg.Notifiers.Webhook.Enabled && cfg.Notifiers.Webhook.URL != "" {
 		if _, err := security.ValidateExternalURL(cfg.Notifiers.Webhook.URL, cfg.Notifiers.Webhook.AllowPrivate); err == nil {
 			list = append(list, &webhookNotifier{
-				client: client,
+				client: security.NewSafeHTTPClient(10*time.Second, cfg.Notifiers.Webhook.AllowPrivate),
 				url:    cfg.Notifiers.Webhook.URL,
 				secret: cfg.Notifiers.Webhook.Secret,
 			})
@@ -52,9 +62,13 @@ func NewDispatcher(cfg *config.MasterConfig, logger *slog.Logger) *Dispatcher {
 		}
 	}
 	if cfg.Notifiers.Bark.Enabled && cfg.Notifiers.Bark.DeviceKey != "" {
+		serverURL := strings.TrimRight(strings.TrimSpace(cfg.Notifiers.Bark.ServerURL), "/")
+		if serverURL == "" {
+			serverURL = "https://api.day.app"
+		}
 		list = append(list, &barkNotifier{
 			client:    client,
-			serverURL: strings.TrimRight(cfg.Notifiers.Bark.ServerURL, "/"),
+			serverURL: serverURL,
 			deviceKey: cfg.Notifiers.Bark.DeviceKey,
 		})
 	}
@@ -89,6 +103,14 @@ func (d *Dispatcher) Dispatch(ctx context.Context, alerts []diffalert.Alert) {
 	wg.Wait()
 }
 
+func drainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, 4096))
+	_ = body.Close()
+}
+
 type webhookNotifier struct {
 	client *http.Client
 	url    string
@@ -114,7 +136,7 @@ func (w *webhookNotifier) Send(ctx context.Context, alert diffalert.Alert) error
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("webhook status %d", resp.StatusCode)
 	}
@@ -140,6 +162,7 @@ func (t *telegramNotifier) Send(ctx context.Context, alert diffalert.Alert) erro
 	text := fmt.Sprintf("%s <b>%s</b>\n%s\n<code>%s</code>", icon, htmlEscape(alert.Title), htmlEscape(alert.Message), alert.CreatedAt.Format(time.RFC3339))
 
 	endpoint := fmt.Sprintf("%s/bot%s/sendMessage", t.baseURL, t.botToken)
+	var errs []error
 	for _, cid := range t.chatIDs {
 		payload := map[string]any{
 			"chat_id":                  cid,
@@ -147,19 +170,28 @@ func (t *telegramNotifier) Send(ctx context.Context, alert diffalert.Alert) erro
 			"parse_mode":               "HTML",
 			"disable_web_page_preview": true,
 		}
-		raw, _ := json.Marshal(payload)
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := t.client.Do(req)
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("telegram chat %d: %w", cid, err))
+			continue
 		}
-		_ = resp.Body.Close()
+		drainAndClose(resp.Body)
+		if resp.StatusCode >= 300 {
+			errs = append(errs, fmt.Errorf("telegram chat %d status %d", cid, resp.StatusCode))
+		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 type barkNotifier struct {
@@ -180,7 +212,7 @@ func (b *barkNotifier) Send(ctx context.Context, alert diffalert.Alert) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("bark status %d", resp.StatusCode)
 	}
@@ -207,7 +239,7 @@ func (d *discordNotifier) Send(ctx context.Context, alert diffalert.Alert) error
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("discord status %d", resp.StatusCode)
 	}
@@ -237,7 +269,7 @@ func (f *feishuNotifier) Send(ctx context.Context, alert diffalert.Alert) error 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer drainAndClose(resp.Body)
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("feishu status %d", resp.StatusCode)
 	}

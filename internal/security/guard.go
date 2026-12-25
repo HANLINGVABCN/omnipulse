@@ -525,12 +525,7 @@ func NormalizeIPOrCIDR(raw string) (string, error) {
 	return a.Unmap().String(), nil
 }
 
-func (g *AccessGuard) IsTrustedRemote(remoteAddr string) bool {
-	ipStr := extractRemoteHost(remoteAddr)
-	a, err := netip.ParseAddr(ipStr)
-	if err != nil {
-		return false
-	}
+func (g *AccessGuard) isTrustedAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -540,6 +535,15 @@ func (g *AccessGuard) IsTrustedRemote(remoteAddr string) bool {
 		}
 	}
 	return false
+}
+
+func (g *AccessGuard) IsTrustedRemote(remoteAddr string) bool {
+	ipStr := extractRemoteHost(remoteAddr)
+	a, err := netip.ParseAddr(ipStr)
+	if err != nil {
+		return false
+	}
+	return g.isTrustedAddr(a)
 }
 
 func extractRemoteHost(remoteAddr string) string {
@@ -572,11 +576,21 @@ func (g *AccessGuard) ExtractClient(r *http.Request) ClientInfo {
 		}
 		if clientIP == remoteIP {
 			if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-				for _, p := range strings.Split(xff, ",") {
-					if a, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(p), "[]")); err == nil {
-						clientIP = a.Unmap().String()
-						break
+				// Walk right-to-left skipping trusted proxies so clients cannot spoof leftmost XFF entries.
+				parts := strings.Split(xff, ",")
+				var fallback string
+				for i := len(parts) - 1; i >= 0; i-- {
+					if a, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(parts[i]), "[]")); err == nil {
+						a = a.Unmap()
+						fallback = a.String()
+						if !g.isTrustedAddr(a) {
+							clientIP = a.String()
+							break
+						}
 					}
+				}
+				if clientIP == remoteIP && fallback != "" {
+					clientIP = fallback
 				}
 			}
 		}
@@ -654,6 +668,37 @@ func summarizeDeviceUA(ua string) string {
 		return client + " / " + osName
 	}
 	return client
+}
+
+// OverlapsWhitelist reports whether an IP or CIDR overlaps any static, dynamic, or node whitelist entry.
+func (g *AccessGuard) OverlapsWhitelist(ipOrCIDR string) bool {
+	pref, ok := parseIPOrPrefix(ipOrCIDR)
+	if !ok {
+		return false
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for ip := range g.dynNodeIPs {
+		if a, err := netip.ParseAddr(ip); err == nil && pref.Contains(a.Unmap()) {
+			return true
+		}
+	}
+	for ip := range g.dynWLIPs {
+		if a, err := netip.ParseAddr(ip); err == nil && pref.Contains(a.Unmap()) {
+			return true
+		}
+	}
+	for _, wp := range g.dynWLCIDRs {
+		if pref.Overlaps(wp) {
+			return true
+		}
+	}
+	for _, wp := range g.wlPrefixes {
+		if pref.Overlaps(wp) {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *AccessGuard) IsWhitelisted(ip string) bool {
@@ -1300,9 +1345,27 @@ func (g *AccessGuard) maybeAutoBanSubnet(ipStr string, pol GuardPolicy, client C
 			return
 		}
 	}
-	// Never auto-ban a subnet that contains any whitelisted IP/CIDR or recently active admin IP.
+	// Never auto-ban a subnet that contains any static/dynamic/node whitelisted IP/CIDR or recently active admin IP.
 	for _, wl := range g.wlPrefixes {
 		if sub.Overlaps(wl) {
+			g.mu.RUnlock()
+			return
+		}
+	}
+	for _, dwl := range g.dynWLCIDRs {
+		if sub.Overlaps(dwl) {
+			g.mu.RUnlock()
+			return
+		}
+	}
+	for nip := range g.dynNodeIPs {
+		if na, err := netip.ParseAddr(nip); err == nil && sub.Contains(na.Unmap()) {
+			g.mu.RUnlock()
+			return
+		}
+	}
+	for wip := range g.dynWLIPs {
+		if wa, err := netip.ParseAddr(wip); err == nil && sub.Contains(wa.Unmap()) {
 			g.mu.RUnlock()
 			return
 		}
@@ -1354,7 +1417,7 @@ func (g *AccessGuard) BanManual(kind, value, label, reason string, durationMin i
 		if err != nil {
 			return GuardBan{}, fmt.Errorf("无效 IP 或 CIDR: %s", val)
 		}
-		if g.IsWhitelisted(norm) {
+		if g.OverlapsWhitelist(norm) {
 			return GuardBan{}, fmt.Errorf("目标 %s 在白名单中，请先移出白名单再封禁", norm)
 		}
 		val = norm
@@ -1811,7 +1874,7 @@ func (g *AccessGuard) DynamicNodeIPCount() int {
 
 func (g *AccessGuard) SyncBanFromFirewallNoReload(cidr, reason string, ttlMin int, permanent bool) {
 	norm, err := NormalizeIPOrCIDR(cidr)
-	if err != nil || g.IsWhitelisted(norm) { return }
+	if err != nil || g.OverlapsWhitelist(norm) { return }
 	now := time.Now().UTC()
 	var exp *time.Time
 	if !permanent && ttlMin > 0 { t := now.Add(time.Duration(ttlMin) * time.Minute); exp = &t } else { permanent = true }
@@ -1834,7 +1897,7 @@ func (g *AccessGuard) SyncWhitelistFromFirewallNoReload(action, cidr, remark str
 
 func (g *AccessGuard) SyncBanFromFirewall(cidr, reason string, ttlMin int, permanent bool) {
 	norm, err := NormalizeIPOrCIDR(cidr)
-	if err != nil || g.IsWhitelisted(norm) { return }
+	if err != nil || g.OverlapsWhitelist(norm) { return }
 	now := time.Now().UTC()
 	var exp *time.Time
 	if !permanent && ttlMin > 0 { t := now.Add(time.Duration(ttlMin) * time.Minute); exp = &t } else { permanent = true }

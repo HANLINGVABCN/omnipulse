@@ -803,7 +803,12 @@ func (s *Store) ListSnapshots(tenantID, nodeID, profileID string, limit int) ([]
 }
 
 func (s *Store) SaveMaintenanceEvent(tenantID string, ev protocol.MaintenanceEventPayload) error {
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`
 		INSERT INTO maintenance_events (
 			tenant_id, node_id, profile_id, occurred_at, state_before, state_after,
 			actions_ok, actions_blocked, persona_summary, trigger_reason
@@ -817,11 +822,13 @@ func (s *Store) SaveMaintenanceEvent(tenantID string, ev protocol.MaintenanceEve
 	if ev.BackoffUntil != nil {
 		bo = sql.NullTime{Time: ev.BackoffUntil.UTC(), Valid: true}
 	}
-	_, _ = s.db.Exec(`
+	if _, err = tx.Exec(`
 		UPDATE profiles SET state=?, backoff_until=?, updated_at=?
 		WHERE tenant_id=? AND node_id=? AND profile_id=?`,
-		ev.StateAfter, bo, ev.OccurredAt.UTC(), tenantID, ev.NodeID, ev.ProfileID)
-	return nil
+		ev.StateAfter, bo, ev.OccurredAt.UTC(), tenantID, ev.NodeID, ev.ProfileID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SaveAlert(a diffalert.Alert) error {

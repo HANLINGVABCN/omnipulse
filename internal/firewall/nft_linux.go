@@ -19,11 +19,13 @@ import (
 
 const TableName = "meshguard"
 
+var validNftIfaceRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$`)
+
 // RenderNftRuleset builds an atomic nftables script operating EXCLUSIVELY on `table inet meshguard`.
 // Existing host rules (Docker, Mihomo, sing-box, UFW) are never flushed or modified.
 func RenderNftRuleset(spec protocol.FirewallAgentConfig) string {
 	meshIface := strings.TrimSpace(spec.MeshInterface)
-	if meshIface == "" {
+	if !validNftIfaceRe.MatchString(meshIface) {
 		meshIface = "et0"
 	}
 
@@ -471,16 +473,25 @@ func normalizeAddrOrCIDR(raw string) string {
 	}
 	if strings.Contains(s, "/") {
 		p, err := netip.ParsePrefix(s)
-		if err != nil {
+		if err != nil || p.Addr().Zone() != "" {
 			return ""
 		}
-		return p.Masked().String()
+		p = p.Masked()
+		if p.Addr().Is4In6() {
+			u := p.Addr().Unmap()
+			bits := p.Bits() - 96
+			if bits < 0 {
+				return ""
+			}
+			return netip.PrefixFrom(u, bits).Masked().String()
+		}
+		return p.String()
 	}
 	a, err := netip.ParseAddr(s)
-	if err != nil {
+	if err != nil || a.Zone() != "" {
 		return ""
 	}
-	return a.String()
+	return a.Unmap().String()
 }
 
 func parsePrefixOrAddr(raw string) (netip.Prefix, bool) {
@@ -490,13 +501,22 @@ func parsePrefixOrAddr(raw string) (netip.Prefix, bool) {
 	}
 	if strings.Contains(s, "/") {
 		p, err := netip.ParsePrefix(s)
-		if err != nil {
+		if err != nil || p.Addr().Zone() != "" {
 			return netip.Prefix{}, false
 		}
-		return p.Masked(), true
+		p = p.Masked()
+		if p.Addr().Is4In6() {
+			u := p.Addr().Unmap()
+			bits := p.Bits() - 96
+			if bits < 0 {
+				return netip.Prefix{}, false
+			}
+			return netip.PrefixFrom(u, bits).Masked(), true
+		}
+		return p, true
 	}
 	a, err := netip.ParseAddr(s)
-	if err != nil {
+	if err != nil || a.Zone() != "" {
 		return netip.Prefix{}, false
 	}
 	a = a.Unmap()
@@ -678,7 +698,8 @@ func compilePortRules(ports []protocol.FirewallPortRule) (tcp []string, udp []st
 		}
 
 		// Action == accept
-		if len(v4s) > 0 || len(v6s) > 0 {
+		if rawIPs != "" {
+			// Fail closed: if caller specified AllowIPs, never open the port to 0.0.0.0/0 when no valid IPs remain.
 			for _, proto := range protos {
 				if len(v4s) > 0 {
 					customLines = append(customLines, fmt.Sprintf("ip saddr %s %s dport %s accept", addrMatchExpr(v4s), proto, expr))

@@ -87,6 +87,7 @@ type Hub struct {
 	onClusterBanFn    func(entry protocol.BlacklistEntry)
 	onNodesChangedFn  func()
 	extractClientIPFn func(r *http.Request) string
+	secretDecryptFn   func(stored string) string
 
 	spSyncMu      sync.Mutex
 	spSyncLocks   map[string]*sync.Mutex
@@ -1254,6 +1255,25 @@ func (h *Hub) SetExtractClientIPFunc(fn func(r *http.Request) string) {
 	h.mu.Lock()
 	h.extractClientIPFn = fn
 	h.mu.Unlock()
+}
+
+func (h *Hub) SetSecretDecryptor(fn func(stored string) string) {
+	h.mu.Lock()
+	h.secretDecryptFn = fn
+	h.mu.Unlock()
+}
+
+func (h *Hub) decryptSecret(stored string) string {
+	if stored == "" {
+		return ""
+	}
+	h.mu.RLock()
+	fn := h.secretDecryptFn
+	h.mu.RUnlock()
+	if fn != nil {
+		return fn(stored)
+	}
+	return stored
 }
 
 func (h *Hub) extractAgentConnIP(r *http.Request) string {

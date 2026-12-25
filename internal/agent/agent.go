@@ -393,7 +393,7 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		a.handleInbound(ctx, raw)
+		a.handleInbound(hbCtx, raw)
 	}
 }
 
@@ -704,10 +704,12 @@ func (a *Agent) executeCommand(ctx context.Context, cmdID string, cmd protocol.C
 
 	case protocol.CmdToggleMaintenance:
 		enabled := strings.EqualFold(cmd.Params["enabled"], "true")
+		a.profMu.Lock()
 		for _, rt := range targets {
 			rt.cfg.Maintenance.Enabled = enabled
 			rt.maint.SetEnabled(enabled)
 		}
+		a.profMu.Unlock()
 		_ = a.sendHeartbeat()
 		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
 			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: true, Message: fmt.Sprintf("maintenance enabled=%v", enabled),
@@ -721,10 +723,12 @@ func (a *Agent) executeCommand(ctx context.Context, cmdID string, cmd protocol.C
 			})
 			return
 		}
+		a.profMu.Lock()
 		for _, rt := range targets {
 			rt.cfg.Maintenance.Mode = mode
 			rt.maint.SetMode(mode)
 		}
+		a.profMu.Unlock()
 		_ = a.sendHeartbeat()
 		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
 			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: true, Message: "mode updated to " + mode,
@@ -1466,7 +1470,7 @@ func VerifyReleaseArtifact(ctx context.Context, url, expectedSHA256, destPath st
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+	resp, err := security.NewSafeHTTPClient(60*time.Second, false).Do(req)
 	if err != nil {
 		return err
 	}

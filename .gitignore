@@ -34,3 +34,8 @@ Thumbs.db
 /terminal-engine/node_modules/
 /terminal-engine/dist/
 /terminal-engine/server-rs/target/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/

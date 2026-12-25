@@ -15,6 +15,7 @@ WebDAV 文件管理器 - 零依赖 Python 文件管理服务器
 
 import os
 import errno
+import stat
 import sys
 import json
 import shutil
@@ -74,6 +75,13 @@ DOWNLOAD_DIR_NAME = 'download'
 REMOTE_TASK_SAMPLE_LIMIT = 240
 # 远程下载的单文件上限，避免一条链接把磁盘刷爆。
 MAX_REMOTE_DOWNLOAD_SIZE = int(os.environ.get('WEBDAV_MAX_REMOTE_DOWNLOAD', 20 * 1024 * 1024 * 1024))
+MAX_EXTRACT_SIZE = int(os.environ.get('WEBDAV_MAX_EXTRACT_SIZE', 20 * 1024 * 1024 * 1024))
+MAX_EXTRACT_FILES = int(os.environ.get('WEBDAV_MAX_EXTRACT_FILES', 50000))
+SANDBOX_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:;"
+ACTIVE_INLINE_MIMES = frozenset({
+    'text/html', 'application/xhtml+xml', 'image/svg+xml',
+    'text/xml', 'application/xml', 'application/javascript', 'text/javascript',
+})
 # 允许远程下载访问内网地址（默认关闭）。自建内网源站时可显式打开。
 ALLOW_PRIVATE_REMOTE = os.environ.get('WEBDAV_ALLOW_PRIVATE_REMOTE', '').lower() in ('1', 'true', 'yes')
 REMOTE_TASKS = {}
@@ -1064,30 +1072,67 @@ def create_zip_archive(source_paths, target):
     return file_count
 
 
+def is_within_dir(path, base_dir, allow_equal=False):
+    base_real = os.path.realpath(base_dir)
+    target_real = os.path.realpath(path)
+    if allow_equal and target_real == base_real:
+        return True
+    return target_real.startswith(base_real + os.sep)
+
+
+def _ignore_symlinks_in_copytree(directory, names):
+    return [name for name in names if os.path.islink(os.path.join(directory, name))]
+
+
+def copy_tree_no_symlinks(src, dst):
+    shutil.copytree(src, dst, ignore=_ignore_symlinks_in_copytree)
+
+
+def _copy_limited(src, dst, max_remaining):
+    copied = 0
+    while True:
+        chunk = src.read(min(1024 * 1024, max_remaining - copied + 1))
+        if not chunk:
+            break
+        copied += len(chunk)
+        if copied > max_remaining:
+            raise ValueError(f'解压总大小超过上限 {format_size(MAX_EXTRACT_SIZE)}')
+        dst.write(chunk)
+    return copied
+
+
 def extract_zip_archive(archive, dest):
     count = 0
+    total_bytes = 0
     with zipfile.ZipFile(archive) as zf:
         for info in zf.infolist():
+            if stat.S_ISLNK(info.external_attr >> 16):
+                continue  # 跳过符号链接，防止路径穿越
             rel = archive_member_path(info.filename)
             if rel is None:
                 raise ValueError('压缩包包含非法路径')
             if not rel:
                 continue
             target = safe_join(dest, rel)
-            if not target:
+            if not target or target == os.path.realpath(dest):
                 raise ValueError('压缩包包含非法路径')
+            if os.path.islink(target):
+                raise ValueError('压缩包目标不能覆盖符号链接')
             if info.is_dir():
                 os.makedirs(target, exist_ok=True)
                 continue
+            if count >= MAX_EXTRACT_FILES:
+                raise ValueError(f'解压文件数量超过上限 ({MAX_EXTRACT_FILES})')
             os.makedirs(os.path.dirname(target), exist_ok=True)
             with zf.open(info) as src, open(target, 'wb') as out:
-                shutil.copyfileobj(src, out, 1024 * 1024)
+                total_bytes += _copy_limited(src, out, MAX_EXTRACT_SIZE - total_bytes)
             count += 1
     return count
 
 
 def extract_tar_archive(archive, dest):
     count = 0
+    total_bytes = 0
     with tarfile.open(archive, 'r:*') as tf:
         for member in tf.getmembers():
             rel = archive_member_path(member.name)
@@ -1096,19 +1141,23 @@ def extract_tar_archive(archive, dest):
             if not rel:
                 continue
             target = safe_join(dest, rel)
-            if not target:
+            if not target or target == os.path.realpath(dest):
                 raise ValueError('压缩包包含非法路径')
+            if os.path.islink(target):
+                raise ValueError('压缩包目标不能覆盖符号链接')
             if member.isdir():
                 os.makedirs(target, exist_ok=True)
             elif member.issym() or member.islnk():
                 continue  # 跳过符号链接，防止路径穿越
             elif member.isfile():
+                if count >= MAX_EXTRACT_FILES:
+                    raise ValueError(f'解压文件数量超过上限 ({MAX_EXTRACT_FILES})')
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 src = tf.extractfile(member)
                 if src is None:
                     continue
                 with src, open(target, 'wb') as out:
-                    shutil.copyfileobj(src, out, 1024 * 1024)
+                    total_bytes += _copy_limited(src, out, MAX_EXTRACT_SIZE - total_bytes)
                 count += 1
     return count
 
@@ -1683,6 +1732,8 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         })
 
     def _api_auth_POST(self, path, qs):
+        if not self._check_csrf():
+            return
         if path in ('/api/auth/change-account', '/api/auth/change-password'):
             return self._api_auth_change_account()
         if path == '/api/auth/login':
@@ -1750,6 +1801,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             return self.send_json({'success': True, 'authenticated': True})
         client_ip = self._get_client_ip()
         if not self._check_login_rate(client_ip):
+            self.close_connection = True
             return self.send_err(429, '登录尝试过于频繁，请稍后再试')
         data = self.read_json()
         username = str(data.get('username', ''))
@@ -1778,11 +1830,17 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             return self.send_err(400, '当前未启用登录认证')
         if not self._session_valid():
             return self.send_err(401, '登录已过期，请重新登录')
+        client_ip = self._get_client_ip()
+        if not self._check_login_rate(client_ip):
+            self.close_connection = True
+            return self.send_err(429, '尝试过于频繁，请稍后再试')
         data = self.read_json()
         old_password = str(data.get('oldPassword', ''))
         username, expected_password = self._auth_parts()
         if not self._safe_equal(old_password, expected_password):
+            self._record_login_fail(client_ip)
             return self.send_err(401, '当前密码错误')
+        self._clear_login_fails(client_ip)
 
         new_username = str(data.get('newUsername', data.get('username', username))).strip()
         if not valid_login_username(new_username):
@@ -1834,11 +1892,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             self.send_err(404, 'API not found')
 
     def _client_ip(self):
-        forwarded = self.headers.get('X-Forwarded-For', '')
-        if forwarded:
-            return forwarded.split(',', 1)[0].strip() or self.client_address[0]
-        real_ip = self.headers.get('X-Real-IP', '').strip()
-        return real_ip or self.client_address[0]
+        return self._get_client_ip()
 
     def _record_share_access(self, state, token, meta, full, length):
         now = time.time()
@@ -2176,8 +2230,11 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             return self.send_err(413, str(e))
         except (OSError, zipfile.BadZipFile, tarfile.TarError, ValueError) as e:
             return self.send_err(400, f'无法读取条目: {self._sanitize_error(e)}')
+        mime_type = guess_mime(filename)
         self.send_response(200)
-        self.send_header('Content-Type', guess_mime(filename))
+        self.send_header('Content-Type', mime_type)
+        if mime_type.split(';', 1)[0].strip().lower() in ACTIVE_INLINE_MIMES:
+            self.send_header('Content-Security-Policy', SANDBOX_CSP)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Content-Disposition', build_content_disposition(filename, inline=inline))
         self.send_header('Cache-Control', 'private, no-transform')
@@ -2231,8 +2288,11 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         start, end, status = resolved
         length = max(0, end - start + 1)
         st = os.stat(full)
+        mime_type = guess_mime(full)
         self.send_response(status)
-        self.send_header('Content-Type', guess_mime(full))
+        self.send_header('Content-Type', mime_type)
+        if mime_type.split(';', 1)[0].strip().lower() in ACTIVE_INLINE_MIMES:
+            self.send_header('Content-Security-Policy', SANDBOX_CSP)
         self.send_header('Accept-Ranges', 'bytes')
         self.send_header('Content-Length', str(length))
         if status == 206:
@@ -2323,7 +2383,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             self.send_err(403, '来源校验失败')
             return False
         host_header = (self.headers.get('Host') or '').strip()
-        if parsed.netloc and host_header and parsed.netloc == host_header:
+        if parsed.netloc and host_header and parsed.netloc.lower() == host_header.lower():
             return True
         self.send_err(403, '跨站请求被拒绝')
         return False
@@ -2567,13 +2627,14 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             # Persist internal helper fields (not exposed in snapshot but kept in memory)
             save_task(task)
             # Keep an in-memory map for chunk handlers to find paths quickly
-            UPLOAD_TASKS[task_id] = {
-                'partPath': part_path,
-                'finalPath': file_path,
-                'size': size,
-                'createdAt': now,
-                'batchId': batch_id,
-            }
+            with UPLOAD_TASKS_LOCK:
+                UPLOAD_TASKS[task_id] = {
+                    'partPath': part_path,
+                    'finalPath': file_path,
+                    'size': size,
+                    'createdAt': now,
+                    'batchId': batch_id,
+                }
             self.send_json({'success': True, 'taskId': task_id, 'offset': offset})
 
     def _api_upload_chunk(self, qs):
@@ -2660,7 +2721,8 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                 return self.send_err(500, f'完成上传失败: {self._sanitize_error(e)}')
             snap.update(status='done', loaded=actual, finishedAt=time.time(), error='')
             save_task(snap)
-            UPLOAD_TASKS.pop(task_id, None)
+            with UPLOAD_TASKS_LOCK:
+                UPLOAD_TASKS.pop(task_id, None)
             try:
                 os.remove(part_path)
             except OSError:
@@ -2691,7 +2753,8 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                         os.remove(part_path)
                 except OSError as e:
                     return self.send_err(500, f'取消失败，任务保留: {self._sanitize_error(e)}')
-                UPLOAD_TASKS.pop(task_id, None)
+                with UPLOAD_TASKS_LOCK:
+                    UPLOAD_TASKS.pop(task_id, None)
                 snap['status'] = 'canceled'
                 snap['finishedAt'] = time.time()
                 snap['error'] = ''
@@ -2827,14 +2890,15 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                             temp_paths.append(live['tempPath'])
                         live['status'] = 'canceled'
                     REMOTE_TASKS.pop(tid, None)
-            UPLOAD_TASKS.pop(tid, None)
+            with UPLOAD_TASKS_LOCK:
+                UPLOAD_TASKS.pop(tid, None)
             # Keep completed user files. Only unfinished task data is disposable.
             if snap.get('status') != 'done' and snap.get('kind') in ('upload', 'remote'):
                 full = safe_join(ROOT_DIR, snap.get('path', ''))
                 if full and full != os.path.realpath(ROOT_DIR):
                     temp_paths.append(full + '.part')
             for path in set(temp_paths):
-                if not root_relative_path(path):
+                if not is_within_dir(path, ROOT_DIR, allow_equal=False):
                     continue
                 try:
                     if os.path.isfile(path):
@@ -2938,7 +3002,10 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         parent = data.get('path', '/')
         name = str(data.get('name', '')).strip() or 'speedtest'
         ext = normalize_extension(data.get('ext', 'bin'))
-        size = int(data.get('size', 0) or 0)
+        try:
+            size = int(data.get('size', 0) or 0)
+        except (TypeError, ValueError):
+            return self.send_err(400, '文件大小必须是整数')
         ttl = clamp_ttl(data.get('ttl', 24 * 60 * 60))
         if ext and not name.lower().endswith('.' + ext.lower()):
             name = f'{name}.{ext}'
@@ -3242,7 +3309,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
     def _api_delete(self):
         data = self.read_json()
         paths = data.get('paths', [])
-        if not paths:
+        if not isinstance(paths, list) or not paths:
             return self.send_err(400, '请选择要删除的文件')
         permanent = bool(data.get('permanent', False))
         trash_dir = os.path.join(ROOT_DIR, '.trash')
@@ -3253,6 +3320,9 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         trash_real = os.path.realpath(trash_dir)
         errs = []
         for p in paths:
+            if not isinstance(p, str):
+                errs.append(f'{p}: 路径非法')
+                continue
             fp = safe_join(ROOT_DIR, p)
             if not fp:
                 errs.append(f'{p}: 路径非法')
@@ -3271,7 +3341,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                     else:
                         os.remove(fp)
                 except OSError as e:
-                    errs.append(f'{p}: {e}')
+                    errs.append(f'{p}: {self._sanitize_error(e)}')
             else:
                 is_dir = os.path.isdir(fp)
                 size = 0
@@ -3326,31 +3396,37 @@ class FileManagerHandler(BaseHTTPRequestHandler):
     def _api_file_trash_restore(self):
         data = self.read_json()
         ids = data.get('ids', [])
-        if not ids:
+        if not isinstance(ids, list) or not ids:
             return self.send_err(400, '缺少参数')
         state = load_state()
         trash_map = state.setdefault('fileTrash', {})
         trash_dir = os.path.join(ROOT_DIR, '.trash')
+        root_real = os.path.realpath(ROOT_DIR)
+        trash_real = os.path.realpath(trash_dir)
         errs = []
         for tid in ids:
             meta = trash_map.get(tid)
             if not meta:
                 errs.append(f'{tid}: 记录不存在')
                 continue
-            trash_path = os.path.join(trash_dir, meta.get('trashName', ''))
-            if not os.path.exists(trash_path):
+            trash_name = str(meta.get('trashName') or '').strip()
+            trash_path = safe_join(trash_dir, trash_name) if trash_name else None
+            if not trash_path or os.path.realpath(trash_path) == trash_real or not os.path.exists(trash_path):
                 trash_map.pop(tid, None)
                 errs.append(f"{meta.get('name')}: 回收站中未找到实际文件")
                 continue
             orig_path = meta.get('originalPath', '/')
             target = safe_join(ROOT_DIR, orig_path)
-            if not target:
+            if not target or os.path.realpath(target) == root_real or is_within_dir(target, trash_dir, allow_equal=True):
                 errs.append(f"{meta.get('name')}: 原路径非法")
                 continue
             target_dir = os.path.dirname(target)
+            if not is_within_dir(target_dir, ROOT_DIR, allow_equal=True):
+                errs.append(f"{meta.get('name')}: 原路径非法")
+                continue
             os.makedirs(target_dir, exist_ok=True)
             if os.path.exists(target):
-                base = meta.get('name', os.path.basename(target))
+                base = os.path.basename(str(meta.get('name') or os.path.basename(target)))
                 stem, ext = os.path.splitext(base)
                 idx = 1
                 while True:
@@ -3359,6 +3435,9 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                         target = cand
                         break
                     idx += 1
+            if not is_within_dir(target, ROOT_DIR, allow_equal=False):
+                errs.append(f"{meta.get('name')}: 目标路径非法")
+                continue
             try:
                 shutil.move(trash_path, target)
                 trash_map.pop(tid, None)
@@ -3374,18 +3453,20 @@ class FileManagerHandler(BaseHTTPRequestHandler):
     def _api_file_trash_delete(self):
         data = self.read_json()
         ids = data.get('ids', [])
-        if not ids:
+        if not isinstance(ids, list) or not ids:
             return self.send_err(400, '缺少参数')
         state = load_state()
         trash_map = state.setdefault('fileTrash', {})
         trash_dir = os.path.join(ROOT_DIR, '.trash')
+        trash_real = os.path.realpath(trash_dir)
         errs = []
         for tid in ids:
             meta = trash_map.pop(tid, None)
             if not meta:
                 continue
-            trash_path = os.path.join(trash_dir, meta.get('trashName', ''))
-            if os.path.exists(trash_path):
+            trash_name = str(meta.get('trashName') or '').strip()
+            trash_path = safe_join(trash_dir, trash_name) if trash_name else None
+            if trash_path and os.path.realpath(trash_path) != trash_real and os.path.exists(trash_path):
                 try:
                     if os.path.isdir(trash_path):
                         shutil.rmtree(trash_path)
@@ -3425,24 +3506,23 @@ class FileManagerHandler(BaseHTTPRequestHandler):
     def _api_rename(self):
         data = self.read_json()
         path = data.get('path', '')
-        new_name = data.get('newName', '').strip()
+        new_name = str(data.get('newName', '')).strip()
         if not path or not new_name:
             return self.send_err(400, '缺少参数')
-        if '/' in new_name or '\\' in new_name:
-            return self.send_err(400, '名称不能包含路径分隔符')
+        if not valid_leaf_name(new_name) or '\x00' in new_name:
+            return self.send_err(400, '名称非法（不能包含路径分隔符、.. 或以点开头）')
         fp = safe_join(ROOT_DIR, path)
         if not fp or not os.path.exists(fp):
             return self.send_err(404, '文件不存在')
         root_real = os.path.realpath(ROOT_DIR)
-        # 不能重命名根目录本身：safe_join(ROOT_DIR, '/') 会返回 ROOT_DIR，
-        # 于是 path='/' 能把整个根目录改名成兄弟目录，服务直接瘫痪。
-        if os.path.realpath(fp) == root_real:
-            return self.send_err(403, '不能重命名根目录')
+        trash_real = os.path.realpath(os.path.join(ROOT_DIR, '.trash'))
+        fp_real = os.path.realpath(fp)
+        # 不能重命名根目录或回收站本身
+        if fp_real == root_real or fp_real == trash_real or fp_real.startswith(trash_real + os.sep):
+            return self.send_err(403, '不能重命名根目录或回收站内部文件')
         new_fp = os.path.join(os.path.dirname(fp), new_name)
-        # 必须用 == root 或 root + os.sep 判断：裸 startswith 会让
-        # /data/root_evil 匹配上 /data/root。
         new_real = os.path.realpath(new_fp)
-        if not (new_real == root_real or new_real.startswith(root_real + os.sep)):
+        if not new_real.startswith(root_real + os.sep):
             return self.send_err(403, '路径非法')
         if os.path.exists(new_fp):
             return self.send_err(400, '已存在同名文件或文件夹')
@@ -3450,7 +3530,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             os.rename(fp, new_fp)
             self.send_ok('重命名成功')
         except OSError as e:
-            self.send_err(500, f'重命名失败: {e}')
+            self.send_err(500, f'重命名失败: {self._sanitize_error(e)}')
 
     def _api_pinned(self, qs=None):
         """GET /api/pinned -> {'pinned': [...]}
@@ -3474,7 +3554,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
             state = load_state()
             pinned = list(state.get('pinned') or [])
             # prune stale pins (folder deleted/renamed) opportunistically
-            pinned = [p for p in pinned if os.path.isdir(safe_join(ROOT_DIR, p))]
+            pinned = [p for p in pinned if (p_fp := safe_join(ROOT_DIR, p)) and os.path.isdir(p_fp)]
             if action == 'add':
                 if normalized not in pinned:
                     pinned.append(normalized)
@@ -3487,7 +3567,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         # GET branch
         state = load_state()
         pinned = list(state.get('pinned') or [])
-        pinned = [p for p in pinned if os.path.isdir(safe_join(ROOT_DIR, p))]
+        pinned = [p for p in pinned if (p_fp := safe_join(ROOT_DIR, p)) and os.path.isdir(p_fp)]
         self.send_json({'pinned': pinned})
 
     def _api_copy(self):
@@ -3495,30 +3575,55 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         sources = data.get('sources', [])
         dest = data.get('dest', '')
         renames = data.get('renames', {})
-        if not sources or not dest:
+        if not isinstance(sources, list) or not sources or not dest:
             return self.send_err(400, '缺少参数')
+        if not isinstance(renames, dict):
+            renames = {}
         dp = safe_join(ROOT_DIR, dest)
         if not dp or not os.path.isdir(dp):
             return self.send_err(400, '目标目录不存在')
+        root_real = os.path.realpath(ROOT_DIR)
+        trash_real = os.path.realpath(os.path.join(ROOT_DIR, '.trash'))
         errs = []
         for s in sources:
+            if not isinstance(s, str):
+                errs.append(f'{s}: 路径非法')
+                continue
             sp = safe_join(ROOT_DIR, s)
             if not sp or not os.path.exists(sp):
                 errs.append(f'{s}: 文件不存在')
                 continue
+            sp_real = os.path.realpath(sp)
+            if sp_real == root_real or sp_real == trash_real or sp_real.startswith(trash_real + os.sep):
+                errs.append(f'{s}: 不能复制根目录或回收站内部文件')
+                continue
             new_name = renames.get(s)
-            target_name = new_name if (new_name and isinstance(new_name, str) and not ('/' in new_name or '\\' in new_name or '..' in new_name)) else os.path.basename(sp)
+            if new_name is not None:
+                new_name = str(new_name).strip()
+                if not valid_leaf_name(new_name):
+                    errs.append(f'{s}: 目标名称非法')
+                    continue
+                target_name = new_name
+            else:
+                target_name = os.path.basename(sp)
             target = os.path.join(dp, target_name)
+            target_real = os.path.realpath(target)
+            if not target_real.startswith(root_real + os.sep) or target_real == trash_real or target_real.startswith(trash_real + os.sep):
+                errs.append(f'{s}: 目标路径非法')
+                continue
+            if os.path.isdir(sp) and (target_real == sp_real or target_real.startswith(sp_real + os.sep)):
+                errs.append(f'{s}: 不能复制到自身或子目录中')
+                continue
             if os.path.exists(target):
                 errs.append(f'{s}: 目标目录已存在同名文件或文件夹')
                 continue
             try:
                 if os.path.isdir(sp):
-                    shutil.copytree(sp, target)
+                    copy_tree_no_symlinks(sp, target)
                 else:
                     shutil.copy2(sp, target)
             except OSError as e:
-                errs.append(f'{s}: {e}')
+                errs.append(f'{s}: {self._sanitize_error(e)}')
         if errs:
             self.send_json({'success': False, 'errors': errs}, 207)
         else:
@@ -3529,25 +3634,45 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         sources = data.get('sources', [])
         dest = data.get('dest', '')
         renames = data.get('renames', {})
-        if not sources or not dest:
+        if not isinstance(sources, list) or not sources or not dest:
             return self.send_err(400, '缺少参数')
+        if not isinstance(renames, dict):
+            renames = {}
         dp = safe_join(ROOT_DIR, dest)
         if not dp or not os.path.isdir(dp):
             return self.send_err(400, '目标目录不存在')
         root_real = os.path.realpath(ROOT_DIR)
+        trash_real = os.path.realpath(os.path.join(ROOT_DIR, '.trash'))
         errs = []
         for s in sources:
+            if not isinstance(s, str):
+                errs.append(f'{s}: 路径非法')
+                continue
             sp = safe_join(ROOT_DIR, s)
             if not sp or not os.path.exists(sp):
                 errs.append(f'{s}: 文件不存在')
                 continue
+            sp_real = os.path.realpath(sp)
+            if sp_real == root_real or sp_real == trash_real or sp_real.startswith(trash_real + os.sep):
+                errs.append(f'{s}: 不能移动根目录或回收站内部文件')
+                continue
             new_name = renames.get(s)
-            target_name = new_name if (new_name and isinstance(new_name, str) and not ('/' in new_name or '\\' in new_name or '..' in new_name)) else os.path.basename(sp)
+            if new_name is not None:
+                new_name = str(new_name).strip()
+                if not valid_leaf_name(new_name):
+                    errs.append(f'{s}: 目标名称非法')
+                    continue
+                target_name = new_name
+            else:
+                target_name = os.path.basename(sp)
             target = os.path.join(dp, target_name)
             # Security: verify target stays within ROOT_DIR (handles symlinks)
             target_real = os.path.realpath(target)
-            if not (target_real == root_real or target_real.startswith(root_real + os.sep)):
+            if not target_real.startswith(root_real + os.sep) or target_real == trash_real or target_real.startswith(trash_real + os.sep):
                 errs.append(f'{s}: 目标路径非法')
+                continue
+            if os.path.isdir(sp) and (target_real == sp_real or target_real.startswith(sp_real + os.sep)):
+                errs.append(f'{s}: 不能移动到自身或子目录中')
                 continue
             if os.path.exists(target):
                 errs.append(f'{s}: 目标目录已存在同名文件或文件夹')
@@ -3566,7 +3691,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         sources = data.get('sources', [])
         dest = data.get('dest', '/')
         name = str(data.get('name', '')).strip() or 'archive.zip'
-        if not sources:
+        if not isinstance(sources, list) or not sources:
             return self.send_err(400, '请选择要压缩的文件')
         if not name.lower().endswith('.zip'):
             name += '.zip'
@@ -3644,13 +3769,15 @@ class FileManagerHandler(BaseHTTPRequestHandler):
     # ==========================================================
     def _dav_resolve(self, url_path):
         """Resolve /dav/... URL to the dedicated ROOT_DIR/webdav storage."""
+        if url_path != '/dav' and not url_path.startswith('/dav/'):
+            return None, ''
         try:
             dav_root = ensure_webdav_storage()
         except OSError:
             return None, '/'
         if not dav_root:
             return None, '/'
-        rel = url_path[4:] if url_path.startswith('/dav') else url_path
+        rel = url_path[4:]
         rel = rel.replace('\\', '/').strip('/')
         if not rel:
             return os.path.realpath(dav_root), '/'
@@ -3794,6 +3921,8 @@ class FileManagerHandler(BaseHTTPRequestHandler):
         full, rel = self._dav_resolve(path)
         if not full:
             return self.send_empty(403)
+        if rel == '/' or os.path.isdir(full):
+            return self.send_empty(405)
         parent = os.path.dirname(full)
         if not os.path.isdir(parent):
             return self.send_empty(409)
@@ -3808,6 +3937,14 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                         break
                     f.write(chunk)
                     remaining -= len(chunk)
+            if remaining:
+                if not existed:
+                    try:
+                        os.remove(full)
+                    except OSError:
+                        pass
+                self.close_connection = True
+                return self.send_empty(400)
             self.send_empty(204 if existed else 201)
         except OSError:
             self.send_empty(403)
@@ -3862,8 +3999,12 @@ class FileManagerHandler(BaseHTTPRequestHandler):
 
         dest_parsed = urllib.parse.urlparse(dest_header)
         dest_url_path = urllib.parse.unquote(dest_parsed.path)
-        dest_full, _ = self._dav_resolve(dest_url_path)
-        if not dest_full:
+        dest_full, dest_rel = self._dav_resolve(dest_url_path)
+        if not dest_full or dest_rel == '/':
+            return self.send_empty(403)
+        full_real = os.path.realpath(full)
+        dest_real = os.path.realpath(dest_full)
+        if dest_real == full_real or dest_real.startswith(full_real + os.sep):
             return self.send_empty(403)
 
         overwrite_header = self.headers.get('Overwrite')
@@ -3888,7 +4029,7 @@ class FileManagerHandler(BaseHTTPRequestHandler):
                 else:
                     os.remove(dest_full)
             if os.path.isdir(full):
-                shutil.copytree(full, dest_full)
+                copy_tree_no_symlinks(full, dest_full)
             else:
                 os.makedirs(os.path.dirname(dest_full), exist_ok=True)
                 shutil.copy2(full, dest_full)
@@ -3912,8 +4053,12 @@ class FileManagerHandler(BaseHTTPRequestHandler):
 
         dest_parsed = urllib.parse.urlparse(dest_header)
         dest_url_path = urllib.parse.unquote(dest_parsed.path)
-        dest_full, _ = self._dav_resolve(dest_url_path)
-        if not dest_full:
+        dest_full, dest_rel = self._dav_resolve(dest_url_path)
+        if not dest_full or dest_rel == '/':
+            return self.send_empty(403)
+        full_real = os.path.realpath(full)
+        dest_real = os.path.realpath(dest_full)
+        if dest_real == full_real or dest_real.startswith(full_real + os.sep):
             return self.send_empty(403)
 
         overwrite_header = self.headers.get('Overwrite')

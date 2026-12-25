@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -280,8 +281,9 @@ func ValidateSiteRecord(s SiteRecord) error {
 			return fmt.Errorf("域名 %q 包含非法字符", d)
 		}
 		if strings.HasPrefix(d, ":") {
-			if len(d) < 2 || len(d) > 6 {
-				return fmt.Errorf("端口地址 %q 不合法", d)
+			p, pErr := strconv.Atoi(d[1:])
+			if pErr != nil || p < 1 || p > 65535 {
+				return fmt.Errorf("端口地址 %q 不合法（需为 :1 ~ :65535）", d)
 			}
 			continue
 		}
@@ -349,6 +351,9 @@ func ValidateSiteRecord(s SiteRecord) error {
 		if strings.TrimSpace(s.BasicAuthHash) == "" && strings.TrimSpace(s.BasicAuthPass) == "" {
 			return fmt.Errorf("开启基础密码保护时必须设置访问密码")
 		}
+	}
+	if h := strings.TrimSpace(s.BasicAuthHash); h != "" && strings.ContainsAny(h, " \t\r\n{}") {
+		return fmt.Errorf("访问保护密码哈希包含非法字符")
 	}
 	return nil
 }

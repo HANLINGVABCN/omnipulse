@@ -264,7 +264,10 @@ func GenerateInboundWithOptions(nodeID, nodeAlias, serverHost, proto string, opt
 		nodeAlias = nodeID
 	}
 	port := opts.Port
-	if port <= 0 {
+	if port < 0 || port > 65535 {
+		return InboundSpec{}, "", fmt.Errorf("监听端口 %d 不合法（需为 1~65535，或 0 随机）", port)
+	}
+	if port == 0 {
 		port = randomHighPort()
 	}
 
@@ -394,7 +397,10 @@ func GenerateInboundWithOptions(nodeID, nodeAlias, serverHost, proto string, opt
 func ApplyInboundOptions(existing InboundSpec, nodeAlias, serverHost string, opts InboundOptions) (InboundSpec, string, error) {
 	spec := existing
 	spec.Transport = TransportForProtocol(spec.Protocol)
-	if opts.Port > 0 && opts.Port <= 65535 {
+	if opts.Port < 0 || opts.Port > 65535 {
+		return existing, "", fmt.Errorf("监听端口 %d 不合法（需为 1~65535）", opts.Port)
+	}
+	if opts.Port > 0 {
 		spec.ListenPort = opts.Port
 	}
 	if spec.ListenPort <= 0 {

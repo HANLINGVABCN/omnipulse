@@ -47,6 +47,7 @@ func (s *agentTunnelStream) close(notifyRemote bool, errMsg string) {
 
 type agentTunnelManager struct {
 	mu      sync.Mutex
+	gen     uint64
 	streams map[string]*agentTunnelStream
 	sendFn  func(protocol.TunnelFramePayload) error
 }
@@ -75,6 +76,7 @@ func (m *agentTunnelManager) removeStream(id string, target *agentTunnelStream) 
 
 func (m *agentTunnelManager) CloseAll() {
 	m.mu.Lock()
+	m.gen++
 	list := make([]*agentTunnelStream, 0, len(m.streams))
 	for _, st := range m.streams {
 		list = append(list, st)
@@ -152,6 +154,7 @@ func dialLoopbackPort(ctx context.Context, port int) (net.Conn, error) {
 
 func (m *agentTunnelManager) openStream(ctx context.Context, sid string, port int) {
 	m.mu.Lock()
+	openGen := m.gen
 	tooMany := len(m.streams) >= agentTunnelMaxStreams
 	m.mu.Unlock()
 	if tooMany {
@@ -184,11 +187,32 @@ func (m *agentTunnelManager) openStream(ctx context.Context, sid string, port in
 	}
 
 	m.mu.Lock()
+	// Abort cleanly if CloseAll() fired while dialing or stream limit was reached concurrently.
+	if m.gen != openGen || ctx.Err() != nil {
+		m.mu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	if _, replacing := m.streams[sid]; !replacing && len(m.streams) >= agentTunnelMaxStreams {
+		m.mu.Unlock()
+		_ = conn.Close()
+		_ = m.sendFrame(protocol.TunnelFramePayload{
+			StreamID: sid,
+			Kind:     "close",
+			Error:    "too many concurrent tunnel streams",
+		})
+		return
+	}
 	if prev, exists := m.streams[sid]; exists {
 		delete(m.streams, sid)
 		m.mu.Unlock()
 		prev.close(false, "")
 		m.mu.Lock()
+		if m.gen != openGen {
+			m.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
 	}
 	m.streams[sid] = st
 	m.mu.Unlock()

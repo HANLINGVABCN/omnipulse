@@ -324,6 +324,7 @@ func (f *Forwarder) serveUDP(af *activeForward, ln *net.UDPConn, targetAddr stri
 		}
 	}()
 
+	const maxUDPSessions = 1024
 	buf := make([]byte, 65535)
 	for {
 		n, srcAddr, err := ln.ReadFromUDP(buf)
@@ -334,6 +335,10 @@ func (f *Forwarder) serveUDP(af *activeForward, ln *net.UDPConn, targetAddr stri
 		mu.Lock()
 		sess, ok := sessions[key]
 		if !ok {
+			if len(sessions) >= maxUDPSessions {
+				mu.Unlock()
+				continue
+			}
 			upConn, dErr := net.DialUDP("udp", nil, dstAddr)
 			if dErr != nil {
 				mu.Unlock()
@@ -342,13 +347,18 @@ func (f *Forwarder) serveUDP(af *activeForward, ln *net.UDPConn, targetAddr stri
 			sess = &udpSess{conn: upConn, client: srcAddr, lastSeen: time.Now()}
 			sessions[key] = sess
 			go func(s *udpSess, k string) {
+				defer func() {
+					_ = s.conn.Close()
+					mu.Lock()
+					if sessions[k] == s {
+						delete(sessions, k)
+					}
+					mu.Unlock()
+				}()
 				rb := make([]byte, 65535)
 				for {
 					rn, rErr := s.conn.Read(rb)
 					if rErr != nil {
-						mu.Lock()
-						delete(sessions, k)
-						mu.Unlock()
 						return
 					}
 					mu.Lock()

@@ -33,8 +33,9 @@ func RenderSingleSiteFormBlock(site protocol.SiteRecord, globalAutoFail2ban bool
 	addrs := buildSiteAddressTokens(doms, tlsMode == "off")
 
 	var sb strings.Builder
-	if strings.TrimSpace(site.Remark) != "" {
-		sb.WriteString("# " + strings.ReplaceAll(strings.TrimSpace(site.Remark), "\n", " ") + "\n")
+	if remark := strings.TrimSpace(site.Remark); remark != "" {
+		cleanRemark := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(remark)
+		sb.WriteString("# " + cleanRemark + "\n")
 	}
 	sb.WriteString(strings.Join(addrs, ", ") + " {\n")
 
@@ -55,10 +56,12 @@ func RenderSingleSiteFormBlock(site protocol.SiteRecord, globalAutoFail2ban bool
 		sb.WriteString(fmt.Sprintf("\t\tmax_size %dMB\n", site.MaxBodyMB))
 		sb.WriteString("\t}\n")
 	}
-	if u := strings.TrimSpace(site.BasicAuthUser); u != "" && strings.TrimSpace(site.BasicAuthHash) != "" {
-		sb.WriteString("\tbasic_auth {\n")
-		sb.WriteString(fmt.Sprintf("\t\t%s %s\n", u, strings.TrimSpace(site.BasicAuthHash)))
-		sb.WriteString("\t}\n")
+	if u := strings.TrimSpace(site.BasicAuthUser); u != "" {
+		if h := strings.TrimSpace(site.BasicAuthHash); h != "" && !strings.ContainsAny(u, " \t\r\n{}") && !strings.ContainsAny(h, " \t\r\n{}") {
+			sb.WriteString("\tbasic_auth {\n")
+			sb.WriteString(fmt.Sprintf("\t\t%s %s\n", u, h))
+			sb.WriteString("\t}\n")
+		}
 	}
 	_ = globalAutoFail2ban
 	if site.AutoFail2ban && strings.TrimSpace(accessLogPath) != "" {

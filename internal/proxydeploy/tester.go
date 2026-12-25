@@ -68,8 +68,8 @@ func (m *Manager) SingBoxBinaryPath() string {
 }
 
 func isBlockedTestHost(host string) bool {
-	h := normalizeServerHost(host)
-	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") {
+	h := strings.TrimRight(normalizeServerHost(host), ".")
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".internal") {
 		return true
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {

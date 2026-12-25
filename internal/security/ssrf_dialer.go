@@ -25,7 +25,7 @@ func ValidateProxyURL(raw string, allowPrivate bool) (*url.URL, error) {
 	}
 	host := strings.ToLower(u.Hostname())
 	if !allowPrivate {
-		if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		if isBlockedInternalHost(host) {
 			return nil, fmt.Errorf("%w: %s", ErrForbiddenAddress, host)
 		}
 		if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
@@ -63,7 +63,7 @@ func SafeDialContext(timeout time.Duration, allowPrivate bool) func(ctx context.
 			return nil, err
 		}
 		lowHost := strings.ToLower(strings.TrimSpace(host))
-		if lowHost == "localhost" || strings.HasSuffix(lowHost, ".localhost") || strings.HasSuffix(lowHost, ".local") || strings.HasSuffix(lowHost, ".internal") {
+		if isBlockedInternalHost(lowHost) {
 			return nil, fmt.Errorf("%w: %s", ErrForbiddenAddress, host)
 		}
 		if ip, parseErr := netip.ParseAddr(lowHost); parseErr == nil {

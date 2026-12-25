@@ -26,55 +26,111 @@ func Handler(store *storage.Store, tenantID string) http.HandlerFunc {
 			if n.Status == "online" {
 				v = 1
 			}
-			fmt.Fprintf(&b, "geopulse_node_online{node_id=%q,alias=%q,version=%q} %d\n", n.ID, n.Alias, n.AgentVersion, v)
+			fmt.Fprintf(&b, "geopulse_node_online{node_id=\"%s\",alias=\"%s\",version=\"%s\"} %d\n",
+				promEscapeLabel(n.ID), promEscapeLabel(n.Alias), promEscapeLabel(n.AgentVersion), v)
 		}
 
-		b.WriteString("# HELP geopulse_profile_risk_score Latest composite risk score (0-100, lower is cleaner).\n")
-		b.WriteString("# TYPE geopulse_profile_risk_score gauge\n")
-		b.WriteString("# HELP geopulse_profile_google_cn Whether Google classifies this profile IP as China (1=CN, 0=normal).\n")
-		b.WriteString("# TYPE geopulse_profile_google_cn gauge\n")
-		b.WriteString("# HELP geopulse_profile_google_captcha Whether Google search triggered captcha (1=yes, 0=no).\n")
-		b.WriteString("# TYPE geopulse_profile_google_captcha gauge\n")
-		b.WriteString("# HELP geopulse_profile_dns_aligned Whether DNS exit region matches target region (1=aligned, 0=mismatch).\n")
-		b.WriteString("# TYPE geopulse_profile_dns_aligned gauge\n")
-		b.WriteString("# HELP geopulse_profile_state Adaptive state machine encoding (0=HEALTHY, 1=DRIFTED, 2=CN_LOCKED, 3=BACKOFF, 4=MONITOR_ONLY).\n")
-		b.WriteString("# TYPE geopulse_profile_state gauge\n")
-
+		type profileSample struct {
+			labels string
+			risk   int
+			cn     int
+			capVal int
+			dnsVal int
+			state  int
+		}
+		var samples []profileSample
 		for _, n := range nodes {
 			for _, p := range n.Profiles {
-				labels := fmt.Sprintf("node_id=%q,profile_id=%q,region=%q,ip=%q,egress=%q", n.ID, p.ID, p.RegionCode, p.CurrentIP, p.EgressMode)
-				fmt.Fprintf(&b, "geopulse_profile_risk_score{%s} %d\n", labels, p.LatestRiskScore)
+				labels := fmt.Sprintf("node_id=\"%s\",profile_id=\"%s\",region=\"%s\",ip=\"%s\",egress=\"%s\"",
+					promEscapeLabel(n.ID), promEscapeLabel(p.ID), promEscapeLabel(p.RegionCode), promEscapeLabel(p.CurrentIP), promEscapeLabel(p.EgressMode))
 				cn := 0
 				if strings.EqualFold(p.LatestGoogleRegion, "CN") {
 					cn = 1
 				}
-				fmt.Fprintf(&b, "geopulse_profile_google_cn{%s} %d\n", labels, cn)
 				capVal := 0
 				if p.LatestCaptcha {
 					capVal = 1
 				}
-				fmt.Fprintf(&b, "geopulse_profile_google_captcha{%s} %d\n", labels, capVal)
 				dnsVal := 0
 				if p.LatestDNSAligned {
 					dnsVal = 1
 				}
-				fmt.Fprintf(&b, "geopulse_profile_dns_aligned{%s} %d\n", labels, dnsVal)
-				fmt.Fprintf(&b, "geopulse_profile_state{%s} %d\n", labels, stateCode(p.State))
+				samples = append(samples, profileSample{
+					labels: labels,
+					risk:   p.LatestRiskScore,
+					cn:     cn,
+					capVal: capVal,
+					dnsVal: dnsVal,
+					state:  stateCode(p.State),
+				})
 			}
 		}
 
+		b.WriteString("# HELP geopulse_profile_risk_score Latest composite risk score (0-100, lower is cleaner).\n")
+		b.WriteString("# TYPE geopulse_profile_risk_score gauge\n")
+		for _, s := range samples {
+			fmt.Fprintf(&b, "geopulse_profile_risk_score{%s} %d\n", s.labels, s.risk)
+		}
+
+		b.WriteString("# HELP geopulse_profile_google_cn Whether Google classifies this profile IP as China (1=CN, 0=normal).\n")
+		b.WriteString("# TYPE geopulse_profile_google_cn gauge\n")
+		for _, s := range samples {
+			fmt.Fprintf(&b, "geopulse_profile_google_cn{%s} %d\n", s.labels, s.cn)
+		}
+
+		b.WriteString("# HELP geopulse_profile_google_captcha Whether Google search triggered captcha (1=yes, 0=no).\n")
+		b.WriteString("# TYPE geopulse_profile_google_captcha gauge\n")
+		for _, s := range samples {
+			fmt.Fprintf(&b, "geopulse_profile_google_captcha{%s} %d\n", s.labels, s.capVal)
+		}
+
+		b.WriteString("# HELP geopulse_profile_dns_aligned Whether DNS exit region matches target region (1=aligned, 0=mismatch).\n")
+		b.WriteString("# TYPE geopulse_profile_dns_aligned gauge\n")
+		for _, s := range samples {
+			fmt.Fprintf(&b, "geopulse_profile_dns_aligned{%s} %d\n", s.labels, s.dnsVal)
+		}
+
+		b.WriteString("# HELP geopulse_profile_state Adaptive state machine encoding (0=HEALTHY, 1=DRIFTED, 2=CN_LOCKED, 3=BACKOFF, 4=MONITOR_ONLY).\n")
+		b.WriteString("# TYPE geopulse_profile_state gauge\n")
+		for _, s := range samples {
+			fmt.Fprintf(&b, "geopulse_profile_state{%s} %d\n", s.labels, s.state)
+		}
+
+		escTenant := promEscapeLabel(tenantID)
 		b.WriteString("# HELP geopulse_alerts_total Total alerts persisted for this tenant.\n")
 		b.WriteString("# TYPE geopulse_alerts_total counter\n")
-		fmt.Fprintf(&b, "geopulse_alerts_total{tenant=%q} %d\n", tenantID, alertsTotal)
+		fmt.Fprintf(&b, "geopulse_alerts_total{tenant=\"%s\"} %d\n", escTenant, alertsTotal)
 
 		b.WriteString("# HELP geopulse_maintenance_actions_total Cumulative maintenance actions by outcome.\n")
 		b.WriteString("# TYPE geopulse_maintenance_actions_total counter\n")
-		fmt.Fprintf(&b, "geopulse_maintenance_actions_total{tenant=%q,result=\"ok\"} %d\n", tenantID, maintOK)
-		fmt.Fprintf(&b, "geopulse_maintenance_actions_total{tenant=%q,result=\"blocked\"} %d\n", tenantID, maintBlocked)
+		fmt.Fprintf(&b, "geopulse_maintenance_actions_total{tenant=\"%s\",result=\"ok\"} %d\n", escTenant, maintOK)
+		fmt.Fprintf(&b, "geopulse_maintenance_actions_total{tenant=\"%s\",result=\"blocked\"} %d\n", escTenant, maintBlocked)
 
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		_, _ = w.Write([]byte(b.String()))
 	}
+}
+
+// promEscapeLabel escapes a label value strictly per Prometheus text exposition format 0.0.4:
+// only backslash, double-quote, and line feed are escaped (\\, \", \n).
+func promEscapeLabel(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			// Strip CR so CRLF never breaks exposition lines or creates invalid escapes.
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func stateCode(st string) int {

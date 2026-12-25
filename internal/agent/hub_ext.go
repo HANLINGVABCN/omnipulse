@@ -630,7 +630,12 @@ func (a *Agent) startThreatSensorLoop(ctx context.Context) {
 		a.fwSensor = firewall.NewSensorAnalyzer(a.cfg.NodeID)
 	}
 	sCtx, cancel := context.WithCancel(ctx)
+	a.jailMu.Lock()
+	if a.sensorCancel != nil {
+		a.sensorCancel()
+	}
 	a.sensorCancel = cancel
+	a.jailMu.Unlock()
 
 	go a.streamLogSource(
 		sCtx,
@@ -841,10 +846,11 @@ func (a *Agent) CleanupSubsystems() {
 		a.jailCancel = nil
 	}
 	a.jailSig = ""
-	a.jailMu.Unlock()
 	if a.sensorCancel != nil {
 		a.sensorCancel()
+		a.sensorCancel = nil
 	}
+	a.jailMu.Unlock()
 	if a.meshMgr != nil {
 		a.meshMgr.Stop()
 	}
@@ -872,10 +878,11 @@ func (a *Agent) DetachSubsystemsForOTA() {
 		a.jailCancel = nil
 	}
 	a.jailSig = ""
-	a.jailMu.Unlock()
 	if a.sensorCancel != nil {
 		a.sensorCancel()
+		a.sensorCancel = nil
 	}
+	a.jailMu.Unlock()
 	if a.meshMgr != nil {
 		a.meshMgr.DetachForOTA()
 	}
@@ -911,7 +918,7 @@ func (a *Agent) reconcileCustomJails(jails []protocol.CustomLogJail) {
 
 	active := make([]protocol.CustomLogJail, 0, len(jails))
 	for _, j := range jails {
-		if j.Enabled && j.MatchesNode(a.cfg.NodeID, alias) {
+		if j.Enabled && j.MatchesNode(a.cfg.NodeID, alias) && protocol.ValidateCustomJail(j) == nil {
 			active = append(active, j)
 		}
 	}

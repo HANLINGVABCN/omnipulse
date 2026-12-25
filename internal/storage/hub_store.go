@@ -1252,17 +1252,26 @@ func (s *Store) GetDriveShare(token string) (*DriveShareRecord, error) {
 }
 
 func (s *Store) RecordDriveShareAccess(token, ip, ua string) error {
-	sh, err := s.GetDriveShare(token)
+	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	logs := append(sh.AccessLogs, DriveShareAccess{IP: ip, At: time.Now().UTC(), UA: ua})
+	defer func() { _ = tx.Rollback() }()
+	var logsRaw string
+	if err := tx.QueryRow(`SELECT access_logs_json FROM drive_shares WHERE token=?`, token).Scan(&logsRaw); err != nil {
+		return err
+	}
+	var logs []DriveShareAccess
+	_ = json.Unmarshal([]byte(logsRaw), &logs)
+	logs = append(logs, DriveShareAccess{IP: ip, At: time.Now().UTC(), UA: ua})
 	if len(logs) > 100 {
 		logs = logs[len(logs)-100:]
 	}
 	raw, _ := json.Marshal(logs)
-	_, err = s.db.Exec(`UPDATE drive_shares SET download_count=download_count+1, access_logs_json=? WHERE token=?`, string(raw), token)
-	return err
+	if _, err := tx.Exec(`UPDATE drive_shares SET download_count=download_count+1, access_logs_json=? WHERE token=?`, string(raw), token); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ListDriveShares(includeDeleted bool) ([]DriveShareRecord, error) {
