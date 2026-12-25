@@ -1023,7 +1023,28 @@ async fn fs_newfile(State(st): State<App>, raw: Result<Json<Value>, axum::extrac
 const TRASH_REMOTE: &str = "\"$HOME/.shellpilot-trash\"";
 
 fn trash_meta_file(host: &str) -> String {
-    format!("trash-{host}.json")
+    let trimmed = host.trim();
+    if !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        format!("trash-{trimmed}.json")
+    } else {
+        format!("trash-{}.json", crate::auth_crypto::sha256_hex(trimmed.as_bytes()))
+    }
+}
+
+fn append_utf8_tail(buf: &mut String, chunk: &[u8], max_bytes: usize) {
+    buf.push_str(&String::from_utf8_lossy(chunk));
+    if buf.len() > max_bytes {
+        let mut cut = buf.len() - max_bytes;
+        while cut < buf.len() && !buf.is_char_boundary(cut) {
+            cut += 1;
+        }
+        *buf = buf.split_off(cut);
+    }
 }
 
 async fn fs_delete(State(st): State<App>, raw: Result<Json<Value>, axum::extract::rejection::JsonRejection>) -> Response {
@@ -1335,12 +1356,20 @@ async fn fs_read(State(st): State<App>, Query(q): Query<HashMap<String, String>>
     let Some(path) = valid_path_or(q.get("path").map(|s| s.as_str())) else {
         return err400("路径不合法");
     };
-    let cmd = format!("base64 < {}", shq(&path));
+    let qp = shq(&path);
+    let cmd = format!(
+        "sz=$(wc -c < {qp}) && [ \"$sz\" -le 3145728 ] && base64 < {qp} || {{ echo FILE_TOO_LARGE >&2; exit 2; }}"
+    );
     let b64 = match pool::exec_via_conn(&st, &host, &cmd, 60000).await {
         Ok(o) => o,
-        Err(e) => return err400(e.message),
+        Err(e) => {
+            if e.message.contains("FILE_TOO_LARGE") {
+                return err400("文件超过 3MB，请用下载");
+            }
+            return err400(e.message);
+        }
     };
-    if b64.len() > 4 * 1024 * 1024 {
+    if b64.len() > 4 * 1024 * 1024 + 65536 {
         return err400("文件超过 3MB，请用下载");
     }
     Json(json!({ "data": b64.trim(), "name": base_name(&path) })).into_response()
@@ -1385,9 +1414,9 @@ async fn upload_impl(st: App, b: Value, chunk: bool) -> Response {
     let append = chunk && b.get("append").and_then(|v| v.as_bool()).unwrap_or(false);
     let op = if append { "cat >>" } else { "cat >" };
     use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(data.as_bytes())
-        .unwrap_or_default();
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()) else {
+        return err400("上传内容 base64 编码无效");
+    };
     let cmd = format!("{op} {}", shq(&dest));
     let timeout = if chunk { 120000 } else { 600000 };
     match pool::exec_stdin_on_host(&st, &host, &cmd, bytes, timeout).await {
@@ -1441,11 +1470,7 @@ async fn fs_download(State(st): State<App>, Query(q): Query<HashMap<String, Stri
                 break;
             }
             Ok(Some(russh::ChannelMsg::ExtendedData { ref data, .. })) => {
-                stderr_tail.push_str(&String::from_utf8_lossy(data));
-                if stderr_tail.len() > 1000 {
-                    let cut = stderr_tail.len() - 1000;
-                    stderr_tail = stderr_tail.split_off(cut);
-                }
+                append_utf8_tail(&mut stderr_tail, data, 1000);
             }
             Ok(Some(russh::ChannelMsg::ExitStatus { exit_status })) => exit_code = Some(exit_status),
             Ok(Some(russh::ChannelMsg::ExitSignal { signal_name, .. })) => {
@@ -1615,9 +1640,19 @@ async fn audit(State(_st): State<App>) -> Response {
 
 // ---------- 静态资源（rust-embed 内嵌 dist/） ----------
 
+#[cfg(not(test))]
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../dist"]
 struct Dist;
+
+#[cfg(test)]
+struct Dist;
+#[cfg(test)]
+impl Dist {
+    fn get(_path: &str) -> Option<rust_embed::EmbeddedFile> {
+        None
+    }
+}
 
 async fn static_fallback(method: axum::http::Method, uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
@@ -1993,5 +2028,29 @@ mod host_mcp_scope_tests {
         let s = crate::get_settings();
         assert_eq!(s["mcpHostIds"], json!(["h_o74kg0j5"]));
         st.probes.sync(&st, &[]).await;
+    }
+
+    #[test]
+    fn append_utf8_tail_never_panics_on_multibyte_utf8() {
+        let mut buf = String::new();
+        // Repeated 3-byte Chinese chars + 4-byte emoji ensure raw byte cut lands mid-char
+        let payload = "错误：无法读取远程文件🚀".repeat(80);
+        append_utf8_tail(&mut buf, payload.as_bytes(), 1000);
+        assert!(buf.len() <= 1000);
+        assert!(buf.ends_with('🚀'));
+        // Also test invalid UTF-8 bytes mixed with CJK
+        let mut mixed = b"prefix\xff\xfe".to_vec();
+        mixed.extend_from_slice("中文权限拒绝".repeat(200).as_bytes());
+        append_utf8_tail(&mut buf, &mixed, 1000);
+        assert!(buf.len() <= 1000);
+    }
+
+    #[test]
+    fn trash_meta_file_prevents_path_traversal() {
+        assert_eq!(trash_meta_file("h_abc123"), "trash-h_abc123.json");
+        let evil = trash_meta_file("../../etc/passwd");
+        assert!(!evil.contains('/'));
+        assert!(!evil.contains(".."));
+        assert!(evil.starts_with("trash-") && evil.ends_with(".json"));
     }
 }

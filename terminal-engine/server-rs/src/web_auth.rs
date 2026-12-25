@@ -24,6 +24,8 @@ pub const AUTH_FILE: &str = "web-auth.json";
 const SESSION_COOKIE: &str = "sp_session";
 const LOCAL_APP_COOKIE: &str = "sp_app";
 const SESSION_TTL_SECS: u64 = 7 * 24 * 3600;
+const MAX_WEB_SESSIONS: usize = 256;
+const MAX_RATE_LIMIT_BUCKETS: usize = 4096;
 const RATE_LIMIT_MAX_FAILURES: u32 = 8;
 const RATE_LIMIT_WINDOW_SECS: u64 = 15 * 60;
 const RATE_LIMIT_LOCK_SECS: u64 = 5 * 60;
@@ -420,6 +422,91 @@ pub fn is_loopback_host_header(headers: &HeaderMap) -> bool {
         .is_some_and(|u| matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
 }
 
+/// Validates the `Origin` header on WebSocket upgrades to prevent Cross-Site WebSocket Hijacking (CSWSH).
+/// - Non-browser callers without an `Origin` header are allowed (already gated by `auth_guard`).
+/// - Browser callers MUST match the request `Host` (or `X-Forwarded-Host` in embedded/reverse-proxy mode).
+/// - In local Tauri desktop/mobile app mode, Tauri's internal WebView origins are allowed.
+pub fn check_ws_origin(st: &Arc<AppState>, headers: &HeaderMap) -> bool {
+    let Some(raw_origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Ok(origin_str) = raw_origin.to_str() else {
+        return false;
+    };
+    let origin_trimmed = origin_str.trim();
+    if origin_trimmed.is_empty() {
+        return false;
+    }
+    if st.auth.is_local_app_mode()
+        && matches!(
+            origin_trimmed,
+            "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+        )
+    {
+        return true;
+    }
+    let Ok(origin_url) = reqwest::Url::parse(origin_trimmed) else {
+        return false;
+    };
+    if !matches!(origin_url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(orig_host) = origin_url.host_str() else {
+        return false;
+    };
+    let orig_port = origin_url.port_or_known_default();
+
+    let matches_host_val = |host_hdr: &str| -> bool {
+        let host_hdr = host_hdr.trim();
+        if host_hdr.is_empty() {
+            return false;
+        }
+        let Ok(parsed_host) = reqwest::Url::parse(&format!("{}://{host_hdr}", origin_url.scheme())) else {
+            return false;
+        };
+        let Some(req_host) = parsed_host.host_str() else {
+            return false;
+        };
+        req_host.eq_ignore_ascii_case(orig_host) && parsed_host.port_or_known_default() == orig_port
+    };
+
+    if headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(matches_host_val)
+    {
+        return true;
+    }
+    if let Some(xfh) = headers
+        .get("x-forwarded-host")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+    {
+        if matches_host_val(xfh) {
+            return true;
+        }
+    }
+    false
+}
+
+fn prune_rate_limits(limits: &mut HashMap<String, RateBucket>) {
+    let now = Instant::now();
+    limits.retain(|_, b| {
+        let locked = b.locked_until.is_some_and(|u| u > now);
+        locked || b.first_at.elapsed() <= Duration::from_secs(RATE_LIMIT_WINDOW_SECS)
+    });
+    while limits.len() >= MAX_RATE_LIMIT_BUCKETS {
+        let Some(oldest_key) = limits
+            .iter()
+            .min_by_key(|(_, b)| b.first_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        limits.remove(&oldest_key);
+    }
+}
+
 fn is_https_request(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
@@ -746,6 +833,9 @@ pub async fn login(
 
     let record_failure = |st: Arc<AppState>, key: String| async move {
         let mut limits = st.auth.rate_limits.lock().await;
+        if !limits.contains_key(&key) && limits.len() >= MAX_RATE_LIMIT_BUCKETS {
+            prune_rate_limits(&mut limits);
+        }
         let entry = limits.entry(key).or_insert_with(|| RateBucket {
             failures: 0,
             first_at: Instant::now(),
@@ -850,6 +940,16 @@ pub async fn login(
         let mut sessions = st.auth.sessions.write().await;
         let now = unix_now();
         sessions.retain(|_, s| s.expires_at > now && s.version == cfg.session_version);
+        while sessions.len() >= MAX_WEB_SESSIONS {
+            let Some(oldest_sid) = sessions
+                .iter()
+                .min_by_key(|(_, s)| s.expires_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            sessions.remove(&oldest_sid);
+        }
         sessions.insert(
             sid.clone(),
             WebSession {
@@ -1214,4 +1314,66 @@ pub async fn revoke_sessions(State(st): State<Arc<AppState>>) -> Response {
     }
     st.auth.revoke_all_sessions().await;
     Json(json!({ "ok": true })).into_response()
+}
+
+#[cfg(test)]
+mod ws_security_tests {
+    use super::*;
+
+    #[test]
+    fn ws_origin_check_allows_same_origin_and_blocks_cross_origin() {
+        let st = crate::AppState::new();
+
+        // Missing Origin (non-browser / internal proxy) -> allowed
+        let mut hdrs = HeaderMap::new();
+        hdrs.insert(header::HOST, HeaderValue::from_static("127.0.0.1:3737"));
+        assert!(check_ws_origin(&st, &hdrs));
+
+        // Exact same-origin HTTP with port -> allowed
+        hdrs.insert(header::ORIGIN, HeaderValue::from_static("http://127.0.0.1:3737"));
+        assert!(check_ws_origin(&st, &hdrs));
+
+        // Same-origin HTTPS with implicit default port 443 -> allowed
+        let mut https_hdrs = HeaderMap::new();
+        https_hdrs.insert(header::HOST, HeaderValue::from_static("panel.example.com"));
+        https_hdrs.insert(header::ORIGIN, HeaderValue::from_static("https://panel.example.com"));
+        assert!(check_ws_origin(&st, &https_hdrs));
+
+        // Cross-origin attacker page targeting localhost -> blocked!
+        let mut evil = HeaderMap::new();
+        evil.insert(header::HOST, HeaderValue::from_static("127.0.0.1:3737"));
+        evil.insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
+        assert!(!check_ws_origin(&st, &evil));
+
+        // Different port on localhost -> blocked!
+        evil.insert(header::ORIGIN, HeaderValue::from_static("http://127.0.0.1:9999"));
+        assert!(!check_ws_origin(&st, &evil));
+
+        // Null / malformed Origin -> blocked!
+        evil.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!check_ws_origin(&st, &evil));
+
+        // Tauri origin rejected outside local app mode, allowed in local app mode
+        evil.insert(header::ORIGIN, HeaderValue::from_static("tauri://localhost"));
+        assert!(!check_ws_origin(&st, &evil));
+        st.auth.enable_local_app_mode();
+        assert!(check_ws_origin(&st, &evil));
+    }
+
+    #[test]
+    fn rate_limit_map_prunes_and_stays_bounded() {
+        let mut map = HashMap::new();
+        for i in 0..(MAX_RATE_LIMIT_BUCKETS + 100) {
+            map.insert(
+                format!("xff:198.51.100.{i}"),
+                RateBucket {
+                    failures: 1,
+                    first_at: Instant::now(),
+                    locked_until: None,
+                },
+            );
+        }
+        prune_rate_limits(&mut map);
+        assert!(map.len() < MAX_RATE_LIMIT_BUCKETS);
+    }
 }

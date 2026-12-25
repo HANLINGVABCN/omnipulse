@@ -81,7 +81,20 @@ pub fn ensure_test_data_dir() -> PathBuf {
     dir
 }
 
+pub fn safe_data_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+        && !name.contains('\0')
+}
+
 pub fn load_json(name: &str) -> Option<Value> {
+    if !safe_data_filename(name) {
+        return None;
+    }
     match read_json_file(&data_dir().join(name)){
         Ok(value)=>value,
         Err(error)=>{storage_failed(error);None}
@@ -95,6 +108,10 @@ pub fn load_json_or(name: &str, fallback: Value) -> Value {
 
 /// Node: saveJSON —— JSON.stringify(value, null, 2)
 pub fn save_json(name: &str, value: &Value) {
+    if !safe_data_filename(name) {
+        storage_failed(format!("拒绝写入非法数据文件名：{name}"));
+        return;
+    }
     if storage_fault().is_some()&&name!="runtime.json"{return;}
     let path=data_dir().join(name);
     let temp=path.with_extension(format!("json.{}.tmp",uuid::Uuid::new_v4().simple()));
@@ -221,5 +238,16 @@ mod data_tests{
         assert_eq!(std::fs::read_to_string(&file).unwrap(),"{broken");
         std::fs::write(&file,"{}").unwrap();assert!(read_json_file(&file).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn store_rejects_traversal_filenames() {
+        assert!(safe_data_filename("hosts.json"));
+        assert!(safe_data_filename("trash-h_123.json"));
+        assert!(!safe_data_filename(""));
+        assert!(!safe_data_filename("../escape.json"));
+        assert!(!safe_data_filename("sub/file.json"));
+        assert!(!safe_data_filename("sub\\file.json"));
+        assert!(!safe_data_filename("bad\0.json"));
     }
 }

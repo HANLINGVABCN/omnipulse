@@ -348,7 +348,11 @@ async fn ssh_connect_visited(
         let key=russh::keys::decode_secret_key(&pem,passphrase).map_err(|e|SshError::new(format!("目标私钥解析失败：{e}"),ErrKind::Other))?;
         handle.authenticate_publickey(username,Arc::new(key)).await.unwrap_or(false)
     } else { handle.authenticate_password(username,cfg["password"].as_str().unwrap_or("")).await.unwrap_or(false) };
-    if !authenticated { return Err(SshError::new("目标服务器认证失败",ErrKind::Other)); }
+    if !authenticated {
+        let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+        let _ = jump_handle.disconnect(Disconnect::ByApplication, "", "en").await;
+        return Err(SshError::new("目标服务器认证失败", ErrKind::Other));
+    }
     Ok(handle)
 }
 

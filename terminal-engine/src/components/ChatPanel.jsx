@@ -19,7 +19,12 @@ function UserMessage({ text }) {
 }
 
 marked.setOptions({ breaks: true });
-const render = (text) => ({ __html: DOMPurify.sanitize(marked.parse(text || '')) });
+const render = (text) => ({
+  __html: DOMPurify.sanitize(marked.parse(text || ''), {
+    FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'button', 'select', 'iframe', 'object', 'embed'],
+    FORBID_ATTR: ['style'],
+  }),
+});
 
 const MODES = [
   { id: 'ask', label: '审批执行', desc: '危险命令先弹条问我' },

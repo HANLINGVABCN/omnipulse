@@ -238,6 +238,14 @@ def test_all_frontend_js_modules_parse_and_import_cleanly(browser, master_server
         assert "views/firewall/blacklist_archive.js" in all_js
         assert "views/firewall/blacklist_events.js" in all_js
         assert "views/firewall/node_detail.js" in all_js
+        assert "drive-shelf.js" in all_js
+        assert "drive-shelf/state.js" in all_js
+        assert "drive-shelf/jobs.js" in all_js
+        assert "drive-shelf/sync.js" in all_js
+        assert "drive-shelf/transfer-modal.js" in all_js
+        assert "drive-shelf/drag-bridge.js" in all_js
+        assert "drive-shelf/dock-render.js" in all_js
+        assert "drive-shelf/dock-events.js" in all_js
 
         esm_paths = ["/js/" + rel for rel in all_js if Path(rel).name not in CLASSIC_SCRIPTS]
         classic_paths = ["/js/" + rel for rel in all_js if Path(rel).name in CLASSIC_SCRIPTS]
@@ -281,7 +289,7 @@ def test_all_frontend_js_modules_parse_and_import_cleanly(browser, master_server
         finally:
             blank_page.close()
 
-        # 3. Verify modularized firewall.js exposes exact expected public API
+        # 3. Verify modularized firewall.js & drive-shelf.js expose exact expected public APIs
         fw_exports = page.evaluate(
             """async () => {
                 const mod = await import('/js/views/firewall.js?v=108');
@@ -289,6 +297,23 @@ def test_all_frontend_js_modules_parse_and_import_cleanly(browser, master_server
             }"""
         )
         assert fw_exports == ["openFirewallNodeDetail", "openFirewallSubView", "renderFirewallView"]
+
+        shelf_exports = page.evaluate(
+            """async () => {
+                const mod = await import('/js/drive-shelf.js?v=113');
+                return Object.keys(mod).sort();
+            }"""
+        )
+        assert shelf_exports == [
+            "clearActiveDriveContext",
+            "closeTransferCenterModal",
+            "getActiveTransferCount",
+            "initDriveShelf",
+            "openTransferCenterModal",
+            "registerDriveDockHooks",
+            "setDriveShelfVisible",
+            "updateDriveDockMounts",
+        ]
         _assert_clean_watchers(watchers, "esm-module-check")
     finally:
         ctx.close()
@@ -445,5 +470,201 @@ def test_mobile_login_drawer_navigation_and_responsive_layout(browser, master_se
         assert mode_after != mode_before
 
         _assert_clean_watchers(watchers, "mobile-e2e")
+    finally:
+        ctx.close()
+
+
+def test_interactive_ui_mutations_nodes_firewall_and_settings(browser, master_server):
+    """Interactive UI mutation round-trips: Nodes modal, Firewall policy/WL/BL persistence across reload, Settings controls."""
+    base_url = master_server["base_url"]
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    watchers = _attach_watchers(page, base_url)
+    try:
+        _login_ui(page, base_url)
+
+        # 1. Nodes view: open "添加机器" modal, interact with form fields & dependency toggles, close cleanly
+        page.click('#sideNav a.nav-btn[data-view="nodes"]')
+        page.wait_for_selector("#btnAddMachine", timeout=15000)
+        page.click("#btnAddMachine")
+        page.wait_for_selector("#modalRoot:not(.hidden) #pAlias", timeout=10000)
+
+        page.fill("#pAlias", "E2E测试节点")
+        page.fill("#pNodeID", "e2e-edge-01")
+        assert page.input_value("#pAlias") == "E2E测试节点"
+        assert page.input_value("#pNodeID") == "e2e-edge-01"
+
+        # Protected lock disables Mesh & Firewall checkboxes
+        page.check("#cLock")
+        assert page.is_disabled("#cMesh")
+        assert page.is_disabled("#cFW")
+        page.uncheck("#cLock")
+        assert not page.is_disabled("#cMesh")
+        assert not page.is_disabled("#cFW")
+
+        # Unchecking IP Care disables region selector
+        page.uncheck("#cIPCare")
+        assert page.is_disabled("#pRegion")
+        page.check("#cIPCare")
+        assert not page.is_disabled("#pRegion")
+
+        page.click("#mCancel")
+        page.wait_for_selector("#modalRoot.hidden", state="attached", timeout=10000)
+
+        # 2. Firewall Policy: switch preset -> save -> reload -> verify persistence -> restore standard
+        page.goto(base_url + "/firewall/policy", wait_until="domcontentloaded")
+        page.wait_for_selector("#btnSaveBanPolicyTop", timeout=15000)
+        page.click('button[data-preset="strict"]')
+        assert page.input_value("#bpPSWin") == "600"
+        page.click("#btnSaveBanPolicyTop")
+        page.wait_for_function(
+            """() => {
+                const b = document.getElementById('bpPresetBadge');
+                const dirty = document.getElementById('bpDirtyBadge');
+                return b && b.innerText.includes('零容忍') && dirty && dirty.classList.contains('hidden');
+            }""",
+            timeout=15000,
+        )
+
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("#bpPSWin", timeout=15000)
+        assert page.input_value("#bpPSWin") == "600"
+        assert "bp-preset-active" in (page.get_attribute('button[data-preset="strict"]', "class") or "")
+
+        # Restore to standard preset cleanly
+        page.click('button[data-preset="standard"]')
+        page.click("#btnSaveBanPolicyTop")
+        page.wait_for_function(
+            """() => {
+                const b = document.getElementById('bpPresetBadge');
+                return b && b.innerText.includes('标准');
+            }""",
+            timeout=15000,
+        )
+
+        # 3. Firewall Whitelist: add IP -> reload -> verify persists -> delete -> reload -> verify removed
+        wl_ip = "1.2.3.4"
+        wl_remark = "E2E白名单往返测试"
+        page.goto(base_url + "/firewall/whitelist", wait_until="domcontentloaded")
+        page.wait_for_selector("#btnAddGlobalWL", timeout=15000)
+        page.click("#btnAddGlobalWL")
+        page.wait_for_selector("#wlCIDR", timeout=10000)
+        page.fill("#wlCIDR", wl_ip)
+        page.fill("#wlRemark", wl_remark)
+        page.click("#wSave")
+        page.wait_for_function(
+            """(ip) => {
+                const w = document.getElementById('wlTableWrap');
+                return w && w.innerText.includes(ip);
+            }""",
+            arg=wl_ip,
+            timeout=15000,
+        )
+
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(
+            """([ip, remark]) => {
+                const w = document.getElementById('wlTableWrap');
+                return w && w.innerText.includes(ip) && w.innerText.includes(remark);
+            }""",
+            arg=[wl_ip, wl_remark],
+            timeout=15000,
+        )
+
+        # Delete the whitelist entry and confirm removal persists across reload
+        page.locator("#wlTableWrap tr", has_text=wl_ip).locator(".wl-del").click()
+        page.wait_for_function(
+            """(ip) => {
+                const w = document.getElementById('wlTableWrap');
+                return w && !w.innerText.includes(ip);
+            }""",
+            arg=wl_ip,
+            timeout=15000,
+        )
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("#wlTableWrap", timeout=15000)
+        assert wl_ip not in page.inner_text("#wlTableWrap")
+
+        # 4. Firewall Blacklist: add manual IP -> switch to Manual group -> reload -> verify persists -> delete -> verify removed
+        bl_ip = "45.33.32.156"
+        page.goto(base_url + "/firewall/blacklist", wait_until="domcontentloaded")
+        page.wait_for_selector("#btnAddBLPage", timeout=15000)
+        page.click("#btnAddBLPage")
+        page.wait_for_selector("#blCIDR", timeout=10000)
+        page.fill("#blCIDR", bl_ip)
+        page.fill("#blTTL", "24")
+        page.fill("#blReason", "manual")
+        page.click("#bSave")
+        page.wait_for_selector("#modalRoot.hidden", state="attached", timeout=10000)
+
+        page.click('button[data-bl-group="manual"]')
+        page.wait_for_selector(f'[data-cidr="{bl_ip}"]', timeout=15000)
+
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector('button[data-bl-group="manual"]', timeout=15000)
+        page.click('button[data-bl-group="manual"]')
+        page.wait_for_selector(f'[data-cidr="{bl_ip}"]', timeout=15000)
+
+        page.locator(f'[data-cidr="{bl_ip}"] .bl-del').click()
+        page.wait_for_function(
+            """(ip) => !document.querySelector(`[data-cidr="${ip}"]`)""",
+            arg=bl_ip,
+            timeout=15000,
+        )
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector('button[data-bl-group="manual"]', timeout=15000)
+        page.click('button[data-bl-group="manual"]')
+        page.wait_for_selector("#blWorkHost", timeout=15000)
+        assert page.locator(f'[data-cidr="{bl_ip}"]').count() == 0
+
+        # 5. Settings view: exercise transport priority save + cancel, and traverse all 4 tabs with 0 errors
+        page.goto(base_url + "/settings", wait_until="domcontentloaded")
+        page.wait_for_selector("#tpBtnRow", timeout=15000)
+
+        page.click('button[data-preview-transport="smart"]')
+        assert not page.is_disabled("#btnSaveTransport")
+        page.click("#btnSaveTransport")
+        page.wait_for_function(
+            """() => {
+                const badge = document.getElementById('tpActiveBadge');
+                return badge && badge.innerText.includes('智能自动');
+            }""",
+            timeout=15000,
+        )
+
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function(
+            """() => {
+                const badge = document.getElementById('tpActiveBadge');
+                return badge && badge.innerText.includes('智能自动');
+            }""",
+            timeout=15000,
+        )
+
+        # Preview another mode and test cancel restores clean state
+        page.click('button[data-preview-transport="mesh_first"]')
+        page.wait_for_selector("#btnCancelTransport", state="visible", timeout=5000)
+        page.click("#btnCancelTransport")
+        assert page.is_disabled("#btnSaveTransport")
+
+        # Traverse all Settings sub-tabs cleanly
+        for tab_id, expected_marker in [
+            ("account", "2FA"),
+            ("access", "公网"),
+            ("security", "防护"),
+            ("theme", "外观"),
+        ]:
+            page.click(f'button[data-set-tab="{tab_id}"]')
+            page.wait_for_function(
+                """([tid, txt]) => {
+                    const btn = document.querySelector(`button[data-set-tab="${tid}"].active`);
+                    const body = document.getElementById('settingsTabBody');
+                    return !!(btn && body && body.innerText.includes(txt));
+                }""",
+                arg=[tab_id, expected_marker],
+                timeout=15000,
+            )
+
+        _assert_clean_watchers(watchers, "interactive-mutations-e2e")
     finally:
         ctx.close()

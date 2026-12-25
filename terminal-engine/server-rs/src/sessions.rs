@@ -196,14 +196,17 @@ pub struct TermSession {
     pub scrollback: StdMutex<String>,
     /// 会话内广播（Node: session.clients）
     pub tx: tokio::sync::broadcast::Sender<String>,
-    /// 写入 PTY 的命令通道
-    pub input_tx: mpsc::UnboundedSender<InputMsg>,
+    /// 写入 PTY 的有界命令通道（防止慢 SSH 连接下的内存无界增长）
+    pub input_tx: mpsc::Sender<InputMsg>,
     pub handle: tokio::sync::Mutex<Option<russh::client::Handle<crate::ssh::ClientHandler>>>,
     pub dead: AtomicBool,
     pub integration: StdMutex<Option<String>>,
     pub persist: StdMutex<PersistBackend>,
     pub reattached: AtomicBool,
 }
+
+const MAX_TERM_SESSIONS: usize = 64;
+const TERM_INPUT_QUEUE_CAPACITY: usize = 1024;
 
 struct SetupGuard {
     state: Arc<AppState>,
@@ -255,8 +258,18 @@ async fn create_session(
             .cloned()
             .ok_or_else(|| crate::ssh::SshError::new("主机不存在", crate::ssh::ErrKind::Other))?
     };
+    {
+        let mut sessions = st.sessions.lock().await;
+        sessions.retain(|_, s| !s.dead.load(Ordering::SeqCst));
+        if sessions.len() >= MAX_TERM_SESSIONS {
+            return Err(crate::ssh::SshError::new(
+                "活动终端会话数已达上限，请关闭闲置终端后重试",
+                crate::ssh::ErrKind::Other,
+            ));
+        }
+    }
     let (tx, _) = tokio::sync::broadcast::channel(4096);
-    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<InputMsg>();
+    let (input_tx, mut input_rx) = mpsc::channel::<InputMsg>(TERM_INPUT_QUEUE_CAPACITY);
     let session = Arc::new(TermSession {
         id: sid.to_string(),
         host_id: host_id.to_string(),
@@ -504,13 +517,13 @@ pub async fn ensure_session(
     st: &Arc<AppState>,
     sid: &str,
     host_id: &str,
-    ws_tx: &mpsc::UnboundedSender<String>,
+    ws_tx: &mpsc::Sender<String>,
     cwd: Option<&str>,
     cols: u32,
     rows: u32,
 ) {
     let send = |m: Value| {
-        let _ = ws_tx.send(m.to_string());
+        let _ = ws_tx.try_send(m.to_string());
     };
     // Only duplicate requests for this session wait; other hosts connect independently.
     let lock = {
@@ -585,7 +598,7 @@ pub async fn ensure_session(
                 tokio::spawn(async move {
                     let delay = if scrollback_len > 0 { 60 } else { 600 };
                     tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                    let _ = tx.send(InputMsg::Data(cmd.into_bytes()));
+                    let _ = tx.try_send(InputMsg::Data(cmd.into_bytes()));
                 });
             }
         }
@@ -753,5 +766,34 @@ mod persist_tests {
         assert!(screen_cmd.contains("exec screen -c \"$RC\" -T xterm-256color -U -D -R 'sp_0123456789abcdef'"));
         assert!(screen_cmd.contains("'/opt/app'"));
         assert!(screen_cmd.contains("exec \"${SHELL:-/bin/sh}\" -l"));
+    }
+
+    #[test]
+    fn push_scrollback_truncates_multibyte_utf8_safely_without_panic() {
+        let (tx, _) = tokio::sync::broadcast::channel(4);
+        let (input_tx, _rx) = mpsc::channel(4);
+        let session = TermSession {
+            id: "s_utf8".into(),
+            host_id: "h1".into(),
+            cfg: json!({}),
+            os_info: StdMutex::new(String::new()),
+            ready: AtomicBool::new(true),
+            scrollback: StdMutex::new(String::new()),
+            tx,
+            input_tx,
+            handle: tokio::sync::Mutex::new(None),
+            dead: AtomicBool::new(false),
+            integration: StdMutex::new(None),
+            persist: StdMutex::new(PersistBackend::Direct),
+            reattached: AtomicBool::new(false),
+        };
+        let chunk = "中文🚀日志输出测试！".repeat(200);
+        for _ in 0..20 {
+            push_scrollback(&session, &chunk);
+        }
+        let sb = session.scrollback.lock().unwrap();
+        assert!(sb.len() <= 64 * 1024);
+        assert!(sb.is_char_boundary(0));
+        assert!(sb.ends_with('！'));
     }
 }

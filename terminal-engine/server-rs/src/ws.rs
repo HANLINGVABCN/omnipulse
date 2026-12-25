@@ -3,7 +3,8 @@ use crate::pool;
 use crate::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::response::Response;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -13,16 +14,51 @@ use tokio::task::JoinHandle;
 
 type Subs = Arc<tokio::sync::Mutex<HashMap<String, JoinHandle<()>>>>;
 
-pub async fn ws_handler(ws: WebSocketUpgrade, State(st): State<Arc<AppState>>) -> Response {
-    ws.on_upgrade(move |socket| handle_socket(socket, st))
+const WS_MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+const WS_OUTBOUND_CAPACITY: usize = 2048;
+const WS_MAX_CONCURRENT_ATTACHES: usize = 16;
+const WS_MAX_TERM_INPUT_BYTES: usize = 256 * 1024;
+
+/// Non-blocking bounded enqueue: returns `false` only if the socket outbound task is closed.
+/// When a slow client lags behind noisy terminal streams, drops excess messages instead of OOMing.
+fn try_send_ws(tx: &mpsc::Sender<String>, msg: String) -> bool {
+    match tx.try_send(msg) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => true,
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+/// Validates and clamps PTY resize dimensions, rejecting negative/zero/non-integer inputs.
+pub(crate) fn parse_resize_dims(m: &Value) -> Option<(u32, u32)> {
+    let cols = m.get("cols").and_then(|v| v.as_i64())?;
+    let rows = m.get("rows").and_then(|v| v.as_i64())?;
+    if cols <= 0 || rows <= 0 {
+        return None;
+    }
+    let cols = (cols.min(u32::MAX as i64) as u32).clamp(20, 400);
+    let rows = (rows.min(u32::MAX as i64) as u32).clamp(6, 200);
+    Some((cols, rows))
+}
+
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(st): State<Arc<AppState>>,
+) -> Response {
+    if !crate::web_auth::check_ws_origin(&st, &headers) {
+        return (StatusCode::FORBIDDEN, "Cross-origin WebSocket rejected").into_response();
+    }
+    ws.max_message_size(WS_MAX_MESSAGE_BYTES)
+        .max_frame_size(WS_MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, st))
 }
 
 async fn handle_socket(socket: WebSocket, st: Arc<AppState>) {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    // 每个连接一条出站队列：全局广播 + 会话广播 + 直发都写进来
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    // Bounded per-connection outbound queue prevents OOM on stalled/slow clients.
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(WS_OUTBOUND_CAPACITY);
     let out_tx_handler = out_tx.clone();
-    
+
     let mut all_rx = st.tx_all.subscribe();
 
     // 全局事件泵（Node: broadcastAll 的投递 + probe 转发）
@@ -30,7 +66,7 @@ async fn handle_socket(socket: WebSocket, st: Arc<AppState>) {
         loop {
             match all_rx.recv().await {
                 Ok(msg) => {
-                    if out_tx.send(msg).is_err() {
+                    if !try_send_ws(&out_tx, msg) {
                         break;
                     }
                 }
@@ -48,14 +84,17 @@ async fn handle_socket(socket: WebSocket, st: Arc<AppState>) {
                 .map(|c| c.get("title").cloned().unwrap_or(json!("对话")))
                 .unwrap_or(json!("对话"));
             let busy = st.agent.lock().await.busy;
-            let _ = out_tx_handler.send(json!({ "type": "chat-meta", "chatId": chat_id, "title": title, "busy":busy }).to_string());
+            let _ = try_send_ws(
+                &out_tx_handler,
+                json!({ "type": "chat-meta", "chatId": chat_id, "title": title, "busy": busy }).to_string(),
+            );
         }
     }
 
     // 会话级订阅：sessionId → 转发任务句柄（detach / 关闭时终止）
     let subs: Subs = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
     // SSH handshakes must not hold up keystrokes already queued on this socket.
-    let mut attaches: HashMap<String,(String,JoinHandle<()>)> = HashMap::new();
+    let mut attaches: HashMap<String, (String, JoinHandle<()>)> = HashMap::new();
 
     // 出站泵：out_rx → WebSocket
     let outbound = tokio::spawn(async move {
@@ -75,36 +114,82 @@ async fn handle_socket(socket: WebSocket, st: Arc<AppState>) {
             _ => continue,
         };
         let Ok(m) = serde_json::from_str::<Value>(&text) else { continue };
-        let request_type=m["type"].as_str().unwrap_or("").to_string();
-        if let Some(error)=crate::storage_fault(){if request_type!="chat-stop"{let _=out_tx_handler.send(json!({"type":"storage-error","error":error}).to_string());continue;}}
-        attaches.retain(|_,(_,task)| !task.is_finished());
-        if request_type=="attach" {
-            let sid=m["sessionId"].as_str().unwrap_or("").to_string();
-            let host=m["hostId"].as_str().unwrap_or("").to_string();
-            if sid.is_empty()||host.is_empty()||attaches.contains_key(&sid){continue;}
-            let state=st.clone();let output=out_tx_handler.clone();let subscriptions=subs.clone();
-            attaches.insert(sid,(host,tokio::spawn(async move{
-                if let Err(error)=handle_ws(&state,&output,&subscriptions,m).await{
-                    let _=output.send(json!({"type":"error","message":error,"requestType":"attach"}).to_string());
-                }
-            })));
+        let request_type = m["type"].as_str().unwrap_or("").to_string();
+        if let Some(error) = crate::storage_fault() {
+            if request_type != "chat-stop" {
+                let _ = try_send_ws(
+                    &out_tx_handler,
+                    json!({"type":"storage-error","error":error}).to_string(),
+                );
+                continue;
+            }
+        }
+        attaches.retain(|_, (_, task)| !task.is_finished());
+        if request_type == "attach" {
+            let sid = m["sessionId"].as_str().unwrap_or("").to_string();
+            let host = m["hostId"].as_str().unwrap_or("").to_string();
+            if sid.is_empty() || host.is_empty() || attaches.contains_key(&sid) {
+                continue;
+            }
+            if attaches.len() >= WS_MAX_CONCURRENT_ATTACHES {
+                let _ = try_send_ws(
+                    &out_tx_handler,
+                    json!({"type":"error","message":"同时建立的终端连接过多，请稍后重试","requestType":"attach"}).to_string(),
+                );
+                continue;
+            }
+            let state = st.clone();
+            let output = out_tx_handler.clone();
+            let subscriptions = subs.clone();
+            attaches.insert(
+                sid,
+                (
+                    host,
+                    tokio::spawn(async move {
+                        if let Err(error) = handle_ws(&state, &output, &subscriptions, m).await {
+                            let _ = try_send_ws(
+                                &output,
+                                json!({"type":"error","message":error,"requestType":"attach"}).to_string(),
+                            );
+                        }
+                    }),
+                ),
+            );
             continue;
         }
-        if request_type=="detach" {
-            if let Some((_,task))=attaches.remove(m["sessionId"].as_str().unwrap_or("")){task.abort();let _=task.await;}
-        }else if request_type=="close-host" {
-            let host=m["hostId"].as_str().unwrap_or("");
-            let ids:Vec<_>=attaches.iter().filter(|(_, (id,_))|id==host).map(|(id,_)|id.clone()).collect();
-            for id in ids{if let Some((_,task))=attaches.remove(&id){task.abort();let _=task.await;}}
+        if request_type == "detach" {
+            if let Some((_, task)) = attaches.remove(m["sessionId"].as_str().unwrap_or("")) {
+                task.abort();
+                let _ = task.await;
+            }
+        } else if request_type == "close-host" {
+            let host = m["hostId"].as_str().unwrap_or("");
+            let ids: Vec<_> = attaches
+                .iter()
+                .filter(|(_, (id, _))| id == host)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in ids {
+                if let Some((_, task)) = attaches.remove(&id) {
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
         }
         if let Err(e) = handle_ws(&st, &out_tx_handler, &subs, m).await {
-            let _ = out_tx_handler.send(json!({ "type": "error", "message": e,"requestType":request_type }).to_string());
+            let _ = try_send_ws(
+                &out_tx_handler,
+                json!({ "type": "error", "message": e, "requestType": request_type }).to_string(),
+            );
         }
     }
 
     global_pump.abort();
     outbound.abort();
-    for (_,(_,task)) in attaches{task.abort();let _=task.await;}
+    for (_, (_, task)) in attaches {
+        task.abort();
+        let _ = task.await;
+    }
     // Node: ws.close → 从所有会话的 clients 移除（终止全部订阅即等价）
     for (_, h) in subs.lock().await.drain() {
         h.abort();
@@ -112,7 +197,7 @@ async fn handle_socket(socket: WebSocket, st: Arc<AppState>) {
 }
 
 /// 订阅一个终端会话的输出（Node: s.clients.add(ws)）
-async fn subscribe_session(st: &Arc<AppState>, subs: &Subs, sid: &str, out_tx: &mpsc::UnboundedSender<String>) {
+async fn subscribe_session(st: &Arc<AppState>, subs: &Subs, sid: &str, out_tx: &mpsc::Sender<String>) {
     let Some(session) = st.sessions.lock().await.get(sid).cloned() else { return };
     let out = out_tx.clone();
     let mut rx = session.tx.subscribe();
@@ -120,7 +205,7 @@ async fn subscribe_session(st: &Arc<AppState>, subs: &Subs, sid: &str, out_tx: &
         loop {
             match rx.recv().await {
                 Ok(m) => {
-                    if out.send(m).is_err() {
+                    if !try_send_ws(&out, m) {
                         break;
                     }
                 }
@@ -143,7 +228,7 @@ async fn unsubscribe_session(subs: &Subs, sid: &str) {
 
 async fn handle_ws(
     st: &Arc<AppState>,
-    out_tx: &mpsc::UnboundedSender<String>,
+    out_tx: &mpsc::Sender<String>,
     subs: &Subs,
     m: Value,
 ) -> Result<(), String> {
@@ -161,28 +246,29 @@ async fn handle_ws(
             let host_id = m.get("hostId").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if !sid.is_empty() && !host_id.is_empty() {
                 let cwd = m.get("cwd").and_then(|v| v.as_str()).map(String::from);
-                let cols = m.get("cols").and_then(|v| v.as_u64()).unwrap_or(120) as u32;
-                let rows = m.get("rows").and_then(|v| v.as_u64()).unwrap_or(30) as u32;
+                let (cols, rows) = parse_resize_dims(&m).unwrap_or((120, 30));
                 crate::sessions::ensure_session(st, &sid, &host_id, out_tx, cwd.as_deref(), cols, rows).await;
                 subscribe_session(st, subs, &sid, out_tx).await;
             }
             Ok(())
         }
         "term-input" => {
-            let data = m.get("data").and_then(|v| v.as_str()).unwrap_or("").as_bytes().to_vec();
+            let raw = m.get("data").and_then(|v| v.as_str()).unwrap_or("");
+            if raw.len() > WS_MAX_TERM_INPUT_BYTES {
+                return Err("单次终端输入过大，请分段粘贴".into());
+            }
+            let data = raw.as_bytes().to_vec();
             let s = st.sessions.lock().await.get(skey.as_str()).cloned();
             if let Some(s) = s {
-                let _ = s.input_tx.send(crate::sessions::InputMsg::Data(data));
+                let _ = s.input_tx.try_send(crate::sessions::InputMsg::Data(data));
             }
             Ok(())
         }
         "term-resize" => {
-            let cols = m.get("cols").and_then(|v| v.as_i64()).unwrap_or(0) as u32;
-            let rows = m.get("rows").and_then(|v| v.as_i64()).unwrap_or(0) as u32;
-            let s = st.sessions.lock().await.get(skey.as_str()).cloned();
-            if let Some(s) = s {
-                if cols != 0 && rows != 0 {
-                    let _ = s.input_tx.send(crate::sessions::InputMsg::Resize { cols, rows });
+            if let Some((cols, rows)) = parse_resize_dims(&m) {
+                let s = st.sessions.lock().await.get(skey.as_str()).cloned();
+                if let Some(s) = s {
+                    let _ = s.input_tx.try_send(crate::sessions::InputMsg::Resize { cols, rows });
                 }
             }
             Ok(())
@@ -190,30 +276,55 @@ async fn handle_ws(
         "metrics-sub" => {
             let host_id = m.get("hostId").and_then(|v| v.as_str()).unwrap_or("");
             let samples = st.probes.history_tail(host_id, 180);
-            let _ = out_tx.send(
+            let _ = try_send_ws(
+                out_tx,
                 json!({ "type": "metrics-batch", "hostId": host_id, "samples": samples }).to_string(),
             );
             Ok(())
         }
         "chat" => {
-            let id=crate::jobs::submit(st,&m).await?;
-            let _=out_tx.send(json!({"type":"chat-accepted","jobId":id}).to_string());
+            let id = crate::jobs::submit(st, &m).await?;
+            let _ = try_send_ws(out_tx, json!({"type":"chat-accepted","jobId":id}).to_string());
             Ok(())
         }
-        "chat-pause" => {crate::jobs::pause(st,true).await;Ok(())}
-        "chat-resume" => {crate::jobs::pause(st,false).await;Ok(())}
-        "chat-queue-remove" => {crate::jobs::edit(st,m["jobId"].as_str().unwrap_or(""),None).await}
-        "chat-queue-take" => {
-            let job=crate::jobs::take(st,m["jobId"].as_str().unwrap_or("")).await?;
-            let _=out_tx.send(json!({"type":"chat-queue-taken","jobId":job.id,"text":job.text}).to_string());Ok(())
+        "chat-pause" => {
+            crate::jobs::pause(st, true).await;
+            Ok(())
         }
-        "chat-queue-edit" => {crate::jobs::edit(st,m["jobId"].as_str().unwrap_or(""),Some(m["text"].as_str().unwrap_or(""))).await}
+        "chat-resume" => {
+            crate::jobs::pause(st, false).await;
+            Ok(())
+        }
+        "chat-queue-remove" => crate::jobs::edit(st, m["jobId"].as_str().unwrap_or(""), None).await,
+        "chat-queue-take" => {
+            let job = crate::jobs::take(st, m["jobId"].as_str().unwrap_or("")).await?;
+            let _ = try_send_ws(
+                out_tx,
+                json!({"type":"chat-queue-taken","jobId":job.id,"text":job.text}).to_string(),
+            );
+            Ok(())
+        }
+        "chat-queue-edit" => {
+            crate::jobs::edit(
+                st,
+                m["jobId"].as_str().unwrap_or(""),
+                Some(m["text"].as_str().unwrap_or("")),
+            )
+            .await
+        }
         "chat-queue-clear" => {
-            let mut agent=st.agent.lock().await;agent.queue.clear();crate::jobs::persist(&agent);drop(agent);crate::jobs::broadcast(st).await;Ok(())
+            let mut agent = st.agent.lock().await;
+            agent.queue.clear();
+            crate::jobs::persist(&agent);
+            drop(agent);
+            crate::jobs::broadcast(st).await;
+            Ok(())
         }
         "chat-clear" => {
             let mut agent = st.agent.lock().await;
-            if agent.busy || !agent.queue.is_empty() { return Err("请先结束任务并处理队列，再新建对话".into()); }
+            if agent.busy || !agent.queue.is_empty() {
+                return Err("请先结束任务并处理队列，再新建对话".into());
+            }
             agent.messages.clear();
             agent.chat_id = None;
             agent.busy = false;
@@ -225,26 +336,40 @@ async fn handle_ws(
             let chat_id = m.get("chatId").and_then(|v| v.as_str()).unwrap_or("");
             if let Some(chat) = crate::chats::get_chat(crate::CHAT_KEY, chat_id) {
                 let mut agent = st.agent.lock().await;
-                if agent.busy || !agent.queue.is_empty() { return Err("请先停止当前任务并处理队列，再切换对话".into()); }
+                if agent.busy || !agent.queue.is_empty() {
+                    return Err("请先停止当前任务并处理队列，再切换对话".into());
+                }
                 agent.chat_id = chat.get("id").and_then(|v| v.as_str()).map(String::from);
-                agent.messages = chat.get("messages").and_then(|mv| mv.as_array()).cloned().unwrap_or_default();
+                agent.messages = chat
+                    .get("messages")
+                    .and_then(|mv| mv.as_array())
+                    .cloned()
+                    .unwrap_or_default();
             }
             Ok(())
         }
         "agent-scope" => {
-            let requested=m.get("hostIds").and_then(Value::as_array).map(|ids|ids.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>()).unwrap_or_default();
-            let scope=crate::operations::normalize_scope(&st.hosts.read().await,&requested);
+            let requested = m
+                .get("hostIds")
+                .and_then(Value::as_array)
+                .map(|ids| ids.iter().filter_map(Value::as_str).map(String::from).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let scope = crate::operations::normalize_scope(&st.hosts.read().await, &requested);
             let mut agent = st.agent.lock().await;
-            if agent.busy { return Err("任务执行中不能变更机器范围".into()); }
-            agent.scope=scope.clone();
+            if agent.busy {
+                return Err("任务执行中不能变更机器范围".into());
+            }
+            agent.scope = scope.clone();
             drop(agent);
             st.broadcast_all(&json!({"type":"agent-scope","hostIds":scope}));
             Ok(())
         }
         "chat-stop" => {
             let has_queue = {
-                let agent=st.agent.lock().await;
-                if let Some(cancel)=&agent.cancel { cancel.send_replace(true); }
+                let agent = st.agent.lock().await;
+                if let Some(cancel) = &agent.cancel {
+                    cancel.send_replace(true);
+                }
                 !agent.queue.is_empty()
             };
             crate::jobs::pause(st, has_queue).await;
@@ -286,5 +411,29 @@ async fn handle_ws(
             Ok(())
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod ws_tests {
+    use super::*;
+
+    #[test]
+    fn parse_resize_dims_rejects_negative_zero_and_clamps_extremes() {
+        assert_eq!(parse_resize_dims(&json!({"cols": -1, "rows": 30})), None);
+        assert_eq!(parse_resize_dims(&json!({"cols": 80, "rows": 0})), None);
+        assert_eq!(parse_resize_dims(&json!({"cols": "80", "rows": 24})), None);
+        assert_eq!(parse_resize_dims(&json!({"cols": 5, "rows": 2})), Some((20, 6)));
+        assert_eq!(parse_resize_dims(&json!({"cols": 99999, "rows": 9999})), Some((400, 200)));
+        assert_eq!(parse_resize_dims(&json!({"cols": 120, "rows": 36})), Some((120, 36)));
+    }
+
+    #[test]
+    fn try_send_ws_drops_on_full_without_blocking_and_reports_closed() {
+        let (tx, rx) = mpsc::channel::<String>(1);
+        assert!(try_send_ws(&tx, "first".into()));
+        assert!(try_send_ws(&tx, "overflow".into()));
+        drop(rx);
+        assert!(!try_send_ws(&tx, "after-close".into()));
     }
 }

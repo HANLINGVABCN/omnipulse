@@ -1,13 +1,13 @@
 // Inline ghost text follows the shell prompt, never a guessed password/input line.
 export function attachTerminalHistory(term,element){
   let token='',commands=[],prompt=null,column=0,editing=false,suggestion='',prefix='',suppressed='',composing=false,live=true,pendingInput=false,expectedLine=null,freshInput=false,frame=null;
-  const screen=element.querySelector('.xterm-screen'),ghost=document.createElement('span');
-  ghost.className='terminal-history-suggestion';ghost.hidden=true;ghost.setAttribute('role','button');ghost.setAttribute('aria-label','接受历史命令建议');screen.appendChild(ghost);
+  const screen=element?.querySelector('.xterm-screen'),ghost=document.createElement('span');
+  ghost.className='terminal-history-suggestion';ghost.hidden=true;ghost.setAttribute('role','button');ghost.setAttribute('aria-label','接受历史命令建议');screen?.appendChild(ghost);
   const clear=()=>{ghost.hidden=true;suggestion='';};
   const schedule=()=>{if(frame===null&&live)frame=requestAnimationFrame(()=>{frame=null;refresh();});};
   const reset=()=>{editing=false;expectedLine=null;prefix='';freshInput=false;prompt?.dispose();prompt=null;clear();};
   function refresh(){
-    if(!live||!editing||!prompt||prompt.isDisposed||composing||pendingInput||term.buffer.active.type!=='normal'||term.getSelection()){clear();return;}
+    if(!screen||!term.cols||!term.rows||!live||!editing||!prompt||prompt.isDisposed||composing||pendingInput||term.buffer.active.type!=='normal'||term.getSelection()){clear();return;}
     const buffer=term.buffer.active,row=buffer.baseY+buffer.cursorY,start=prompt.line;
     if(start<0||row<start||row-start>20||buffer.viewportY!==buffer.baseY){clear();return;}
     const line=buffer.getLine(row);if(!line||line.translateToString(true,buffer.cursorX).trim()){clear();return;}

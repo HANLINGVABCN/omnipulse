@@ -134,8 +134,10 @@ pub async fn install_route(axum::extract::State(st):axum::extract::State<Arc<cra
 pub async fn pause(axum::extract::State(st):axum::extract::State<Arc<crate::AppState>>)->axum::Json<Value>{st.workspace.linux.cancel.send_replace(true);axum::Json(json!({"paused":true}))}
 pub async fn stop(axum::extract::State(st):axum::extract::State<Arc<crate::AppState>>)->axum::Json<Value>{st.workspace.generation.send_modify(|n|*n+=1);st.workspace.linux.stop().await;axum::Json(json!({"stopped":true}))}
 pub async fn run(axum::extract::State(st):axum::extract::State<Arc<crate::AppState>>)->axum::response::Response{super::result(super::linux_vm::start(&st).await.map(|_|json!({"running":true})))}
-pub async fn terminal_route(ws:axum::extract::ws::WebSocketUpgrade,axum::extract::State(st):axum::extract::State<Arc<crate::AppState>>,axum::extract::Query(args):axum::extract::Query<std::collections::HashMap<String,String>>)->axum::response::Response{
- ws.on_upgrade(move|mut socket|async move{
+pub async fn terminal_route(ws:axum::extract::ws::WebSocketUpgrade,headers:axum::http::HeaderMap,axum::extract::State(st):axum::extract::State<Arc<crate::AppState>>,axum::extract::Query(args):axum::extract::Query<std::collections::HashMap<String,String>>)->axum::response::Response{
+ use axum::response::IntoResponse;
+ if !crate::web_auth::check_ws_origin(&st,&headers){return (axum::http::StatusCode::FORBIDDEN,"Cross-origin WebSocket rejected").into_response();}
+ ws.max_message_size(4*1024*1024).max_frame_size(4*1024*1024).on_upgrade(move|mut socket|async move{
   let path=args.get("path").cloned().unwrap_or_default();
   if !path.is_empty(){if let Err(error)=super::upload::valid_path(&path){let _=socket.send(axum::extract::ws::Message::Text(format!("\r\n{error}\r\n").into())).await;return;}}
   #[cfg(target_os="linux")]{

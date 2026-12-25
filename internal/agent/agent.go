@@ -298,7 +298,8 @@ func (a *Agent) startProfileGoroutineLocked(rt *profileRuntime) {
 	}
 	pCtx, cancel := context.WithCancel(a.runCtx)
 	rt.cancel = cancel
-	go a.runProfileLoop(pCtx, rt)
+	cfgSnap := rt.cfg
+	go a.runProfileLoop(pCtx, rt, cfgSnap)
 }
 
 func (a *Agent) stopAllProfiles() {
@@ -769,17 +770,17 @@ func (a *Agent) selectProfiles(profileID string) []*profileRuntime {
 	return out
 }
 
-func (a *Agent) runProfileLoop(ctx context.Context, rt *profileRuntime) {
+func (a *Agent) runProfileLoop(ctx context.Context, rt *profileRuntime, cfg config.ProfileConfig) {
 	var ipTick <-chan time.Time
-	if rt.cfg.Probe.WatchIPChange {
-		tk := time.NewTicker(time.Duration(rt.cfg.Probe.IPWatchIntervalMinutes) * time.Minute)
+	if cfg.Probe.WatchIPChange {
+		tk := time.NewTicker(time.Duration(cfg.Probe.IPWatchIntervalMinutes) * time.Minute)
 		defer tk.Stop()
 		ipTick = tk.C
 	}
 
 	var probeTick <-chan time.Time
-	if rt.cfg.Probe.Enabled {
-		tk := time.NewTicker(time.Duration(rt.cfg.Probe.IntervalMinutes) * time.Minute)
+	if cfg.Probe.Enabled {
+		tk := time.NewTicker(time.Duration(cfg.Probe.IntervalMinutes) * time.Minute)
 		defer tk.Stop()
 		probeTick = tk.C
 	}
@@ -789,7 +790,7 @@ func (a *Agent) runProfileLoop(ctx context.Context, rt *profileRuntime) {
 
 	// Independent timer for IP Credit Maintenance ("IP 信用养护"), staggered so it never collides or competes with Google remediation.
 	ipMaintFirst := rt.maint.NextIPMaintInterval()
-	if rt.cfg.Maintenance.IPMaintenanceEnabled() && ipMaintFirst > 15*time.Minute {
+	if cfg.Maintenance.IPMaintenanceEnabled() && ipMaintFirst > 15*time.Minute {
 		ipMaintFirst = time.Duration(8+time.Now().UnixNano()%10) * time.Minute
 	}
 	ipMaintTimer := time.NewTimer(ipMaintFirst)
@@ -798,7 +799,7 @@ func (a *Agent) runProfileLoop(ctx context.Context, rt *profileRuntime) {
 	// Stagger initial startup probe (25-40s) so cold boot / OTA restart never collides
 	// with EasyTier/Drive startup on low-RAM VPSes, while still catching CN-locked IPs promptly.
 	var initProbeCh <-chan time.Time
-	if rt.cfg.Probe.Enabled {
+	if cfg.Probe.Enabled {
 		initDelay := time.Duration(25+time.Now().UnixNano()%15) * time.Second
 		initTk := time.NewTimer(initDelay)
 		defer initTk.Stop()

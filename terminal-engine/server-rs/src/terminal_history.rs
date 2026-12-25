@@ -43,8 +43,25 @@ pub struct Stream{bytes:Vec<u8>,text:String,prefix:String,pub waiting:bool}
 impl Stream{
  pub fn new(token:Option<&str>)->Self{Self{bytes:Vec::new(),text:String::new(),prefix:format!("\x1b]777;ShellPilot;{};",token.unwrap_or("")),waiting:token.is_some()}}
  pub fn feed(&mut self,bytes:&[u8])->(String,Vec<String>){
-  self.bytes.extend_from_slice(bytes);let(valid,incomplete)=match std::str::from_utf8(&self.bytes){Ok(_)=>(self.bytes.len(),false),Err(error)=>(error.valid_up_to(),error.error_len().is_none())};
-  if !incomplete&&valid<self.bytes.len(){self.text.push_str(&String::from_utf8_lossy(&self.bytes));self.bytes.clear();}else{self.text.push_str(std::str::from_utf8(&self.bytes[..valid]).unwrap_or(""));self.bytes.drain(..valid);}
+  self.bytes.extend_from_slice(bytes);
+  // Decode valid UTF-8 chunks incrementally: replace invalid byte spans with U+FFFD
+  // while preserving any trailing incomplete multi-byte UTF-8 sequence for the next feed().
+  loop{
+   match std::str::from_utf8(&self.bytes){
+    Ok(valid)=>{self.text.push_str(valid);self.bytes.clear();break;}
+    Err(error)=>{
+     let up_to=error.valid_up_to();
+     if up_to>0{
+      self.text.push_str(std::str::from_utf8(&self.bytes[..up_to]).unwrap_or(""));
+      self.bytes.drain(..up_to);
+     }
+     match error.error_len(){
+      Some(bad_len)=>{self.text.push('\u{FFFD}');self.bytes.drain(..bad_len.min(self.bytes.len()));}
+      None=>break,
+     }
+    }
+   }
+  }
   let mut output=String::new();let mut histories=Vec::new();
   loop{
    if let Some(start)=self.text.find(&self.prefix){
@@ -56,7 +73,7 @@ impl Stream{
     else if !self.waiting{output.push_str(&self.text[start..finish]);}
     self.text.drain(..finish);
    }else{
-    let keep=(1..self.prefix.len().min(self.text.len()+1)).rev().find(|length|self.text.ends_with(&self.prefix[..*length])).unwrap_or(0);
+    let keep=(1..self.prefix.len().min(self.text.len()+1)).rev().find(|length|self.prefix.is_char_boundary(*length)&&self.text.ends_with(&self.prefix[..*length])).unwrap_or(0);
     let flush=self.text.len()-keep;if !self.waiting{output.push_str(&self.text[..flush]);}self.text.drain(..flush);break;
    }
   }(output,histories)
@@ -67,4 +84,12 @@ impl Stream{
  use super::*;
  #[test]fn split_utf8_and_history_frames_remain_intact(){let mut stream=Stream::new(Some("fixture"));let input=format!("initial\x1b]777;ShellPilot;fixture;Ready\x07你好\x1b]777;ShellPilot;fixture;H;{}\x07\x1b]777;ShellPilot;fixture;I\x07",STANDARD.encode("  1 echo hello"));let mut text=String::new();let mut histories=Vec::new();for byte in input.bytes(){let(part,records)=stream.feed(&[byte]);text.push_str(&part);histories.extend(records);}assert_eq!(text,"你好\x1b]777;ShellPilot;fixture;I\x07");assert_eq!(histories,vec!["  1 echo hello"]);}
  #[test]fn unsupported_shells_keep_original_terminal(){assert!(bootstrap("/bin/fish","x").is_none());let mut stream=Stream::new(None);assert_eq!(stream.feed(b"hello").0,"hello");}
+ #[test]fn malformed_utf8_mixed_with_split_multibyte_and_non_ascii_token_never_panics(){
+  let mut stream=Stream::new(Some("令牌🚀"));
+  let _=stream.feed(b"\x1b]777;ShellPilot;\xe4\xbb\xa4\xe7\x89\x8c\xf0\x9f\x9a\x80;Ready\x07");
+  // Feed invalid byte 0xFF followed by first 2 bytes of '你' (0xE4 0xBD), then remaining byte (0xA0)
+  let(p1,_)=stream.feed(&[0xFF,0xE4,0xBD]);
+  let(p2,_)=stream.feed(&[0xA0]);
+  assert_eq!(format!("{p1}{p2}"),"\u{FFFD}你");
+ }
 }

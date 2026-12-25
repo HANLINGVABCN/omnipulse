@@ -40,7 +40,11 @@ class WS {
       if (this.sock !== sock) return;
       this.connected = true;
       const q = this.queue.splice(0);
-      for (const m of q) sock.send(m);
+      for (const m of q) {
+        try {
+          if (sock.readyState === 1) sock.send(m);
+        } catch {}
+      }
       this.emit('_open', {});
     };
     sock.onclose = () => {
@@ -69,13 +73,24 @@ class WS {
   }
 
   emit(type, msg) {
-    this.listeners.get(type)?.forEach((fn) => fn(msg));
+    this.listeners.get(type)?.forEach((fn) => {
+      try {
+        fn(msg);
+      } catch (err) {
+        console.error('[ws listener error]', type, err);
+      }
+    });
   }
 
   send(obj) {
     const s = JSON.stringify(obj);
-    if (this.connected && this.sock && this.sock.readyState === 1) this.sock.send(s);
-    else if (this.queue.length < 500) this.queue.push(s);
+    if (this.connected && this.sock && this.sock.readyState === 1) {
+      try {
+        this.sock.send(s);
+        return;
+      } catch {}
+    }
+    if (this.queue.length < 500) this.queue.push(s);
   }
 }
 

@@ -9,7 +9,7 @@ import {
   registerDriveDockHooks,
   setDriveShelfVisible,
   updateDriveDockMounts,
-} from '../drive-shelf.js?v=112';
+} from '../drive-shelf.js?v=113';
 
 let driveContainer = null;
 let driveMounts = [];
