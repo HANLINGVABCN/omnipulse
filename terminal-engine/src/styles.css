@@ -1722,12 +1722,36 @@ body.sorting * { cursor: grabbing !important; }
 }
 .mcp-toggle.on .mcp-toggle-knob { transform: translateX(22px); }
 .mcp-body { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 14px; }
-.mcp-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.mcp-tabs {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px; margin-bottom: 12px;
+}
+.mcp-tabs-left { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .mcp-tab-btn {
+  display: inline-flex; align-items: center; gap: 6px;
   padding: 5px 12px; font-size: 12px; border-radius: 6px; background: transparent;
   border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
 }
+.mcp-tab-btn:hover:not([disabled]) { color: var(--text); border-color: var(--border2); }
 .mcp-tab-btn.active { background: var(--panel2); color: var(--text); border-color: var(--accent); }
+.mcp-tab-security { margin-left: auto; }
+.mcp-tab-count {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px;
+  font-size: 10.5px; font-family: var(--mono);
+  background: rgba(255, 255, 255, 0.08); color: var(--text);
+}
+.mcp-tab-btn.active .mcp-tab-count { background: var(--accent-dim); color: var(--accent); }
+.sp-stack-sections { display: flex; flex-direction: column; gap: 12px; }
+.sp-section-card {
+  padding: 14px 15px; border-radius: var(--radius);
+  background: rgba(0, 0, 0, 0.18); border: 1px solid var(--border);
+}
+.sp-cli-drawer {
+  padding: 12px 13px; border-radius: var(--radius);
+  background: rgba(0, 0, 0, 0.24); border: 1px solid var(--border2);
+}
 .mcp-field-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 8px 10px; background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(255, 255, 255, 0.05);
@@ -2248,6 +2272,7 @@ body.sorting * { cursor: grabbing !important; }
   .mcp-field-label { width: auto; }
   .mcp-field-val { white-space: normal; overflow-wrap: anywhere; margin: 0; }
   .mcp-field-row > .btn, .sp-row-btns { align-self: flex-end; }
+  .mcp-tab-security { margin-left: 0; }
 }
 
 .op-managed-tag {
