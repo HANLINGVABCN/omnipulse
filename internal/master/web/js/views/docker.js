@@ -1,5 +1,5 @@
 import { api, closeModal, copyText, esc, navigateTo, showModal, syncHashRoute, toast } from '../api.js?v=81';
-import { renderPlatformRoleBadges, renderUnsupportedNodesDrawer, splitNodesByModuleSupport } from '../capabilities.js?v=1';
+import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer, renderPlatformRoleBadges } from '../capabilities.js?v=2';
 
 let dockerNodeID = '';
 let dockerSubTab = 'containers'; // 'containers' | 'stacks' | 'images'
@@ -585,7 +585,8 @@ export async function renderDockerView(container, ctx = {}) {
 }
 
 function renderDockerNodeList(container, rawNodes) {
-  const { supported: nodes, unsupported: hiddenNodes } = splitNodesByModuleSupport(rawNodes, 'docker');
+  const dockerPart = partitionNodesForModule(rawNodes, 'docker');
+  const nodes = dockerPart.active;
   const readyNodes = nodes.filter(n => n.docker_status?.daemon_running).length;
   const totalRunning = nodes.reduce((s, n) => s + (n.docker_status?.running_count || 0), 0);
   const totalContainers = nodes.reduce((s, n) => s + (n.docker_status?.total_count || 0), 0);
@@ -645,8 +646,9 @@ function renderDockerNodeList(container, rawNodes) {
         }).join('')}
       </div>
     `}
-    ${renderUnsupportedNodesDrawer(hiddenNodes, '容器管理')}
+    ${renderModuleNodesDrawer(dockerPart, 'docker', '容器管理')}
   `;
+  bindModuleNodesDrawer(container, 'docker', () => renderDockerView(container));
   container.querySelector('#btnDkListRef').onclick = () => renderDockerView(container);
 }
 

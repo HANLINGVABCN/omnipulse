@@ -242,3 +242,69 @@ func TestMultiPlatformInstallerScriptContent(t *testing.T) {
 		}
 	}
 }
+
+func TestCapabilityToggleAndLegacySitesDockerDefaults(t *testing.T) {
+	// 1. Legacy JSON without sites/docker keys must default both to true
+	var caps protocol.NodeCapabilities
+	if err := json.Unmarshal([]byte(`{"mesh":true,"firewall":false,"proxy_deploy":true}`), &caps); err != nil {
+		t.Fatalf("unmarshal legacy caps: %v", err)
+	}
+	if !caps.Sites || !caps.Docker || !caps.Mesh || caps.Firewall {
+		t.Fatalf("unexpected legacy caps unmarshal: %+v", caps)
+	}
+	// Explicit false must be respected
+	var caps2 protocol.NodeCapabilities
+	if err := json.Unmarshal([]byte(`{"sites":false,"docker":false}`), &caps2); err != nil {
+		t.Fatalf("unmarshal explicit false caps: %v", err)
+	}
+	if caps2.Sites || caps2.Docker {
+		t.Fatalf("expected explicit sites/docker=false respected, got %+v", caps2)
+	}
+
+	// 2. Single-module capability-toggle API for supported & unsupported nodes
+	srv, ts, tok := newTestMaster(t)
+	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/nodes/provision", map[string]any{
+		"node_id":   "tmx-drawer",
+		"alias":     "TermuxDrawer",
+		"node_role": "auto",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("provision failed (%d): %s", code, raw)
+	}
+	srv.hub.IngestHeartbeat(protocol.HeartbeatPayload{
+		NodeID:     "tmx-drawer",
+		PublicIPv4: "198.51.100.44",
+		SysMetrics: &protocol.SysMetrics{
+			OS:          "Android Termux",
+			Arch:        "arm64",
+			PlatformEnv: "termux",
+		},
+	})
+
+	// Enable unsupported module -> persists enabled=true AND returns supported=false + reason
+	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/nodes/tmx-drawer/capability-toggle", map[string]any{
+		"module":  "firewall",
+		"enabled": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("toggle firewall on failed (%d): %s", code, raw)
+	}
+	var res map[string]any
+	_ = json.Unmarshal(raw, &res)
+	if res["enabled"] != true || res["supported"] != false || strings.TrimSpace(res["reason"].(string)) == "" {
+		t.Fatalf("expected enabled=true, supported=false with reason, got %s", string(raw))
+	}
+
+	// Disable unsupported module -> cleanly turns back off
+	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/nodes/tmx-drawer/capability-toggle", map[string]any{
+		"module":  "firewall",
+		"enabled": false,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("toggle firewall off failed (%d): %s", code, raw)
+	}
+	n, err := srv.store.GetNodeByID(srv.cfg.TenantID, "tmx-drawer")
+	if err != nil || n.Capabilities.Firewall {
+		t.Fatalf("expected firewall cap disabled after toggle off, got %+v err=%v", n, err)
+	}
+}

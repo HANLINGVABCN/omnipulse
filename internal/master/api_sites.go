@@ -687,6 +687,8 @@ func (s *Server) handleSitesOverview(w http.ResponseWriter, r *http.Request) {
 		NodeID             string                            `json:"node_id"`
 		Alias              string                            `json:"alias"`
 		Online             bool                              `json:"online"`
+		ProtectedLock      bool                              `json:"protected_lock"`
+		Capabilities       protocol.NodeCapabilities         `json:"capabilities"`
 		NodeRole           string                            `json:"node_role,omitempty"`
 		PlatformEnv        string                            `json:"platform_env,omitempty"`
 		ModuleSupport      map[string]protocol.ModuleSupport `json:"module_support,omitempty"`
@@ -734,6 +736,8 @@ func (s *Server) handleSitesOverview(w http.ResponseWriter, r *http.Request) {
 			NodeID:             n.ID,
 			Alias:              n.Alias,
 			Online:             s.hub.IsNodeOnline(n.ID),
+			ProtectedLock:      n.ProtectedLock,
+			Capabilities:       n.Capabilities,
 			NodeRole:           n.NodeRole,
 			PlatformEnv:        protocol.EffectivePlatformEnv(n.SysMetrics),
 			ModuleSupport:      n.ModuleSupport,

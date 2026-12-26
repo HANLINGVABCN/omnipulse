@@ -1,5 +1,5 @@
 import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=81';
-import { renderUnsupportedNodesDrawer, splitNodesByModuleSupport } from '../capabilities.js?v=1';
+import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js?v=2';
 
 let sitesNodeID = '';
 let sitesViewTab = 'list'; // 'list' | 'caddyfile' | 'certs' | 'settings' | 'logs'
@@ -542,7 +542,8 @@ function caddyInstalledLabel(rt) {
 }
 
 function renderSitesNodeList(container, rawNodes) {
-  const { supported: nodes, unsupported: hiddenNodes } = splitNodesByModuleSupport(rawNodes, 'sites');
+  const sitesPart = partitionNodesForModule(rawNodes, 'sites');
+  const nodes = sitesPart.active;
   const installedNodes = nodes.filter(n => n.runtime?.caddy_installed).length;
   const runningNodes = nodes.filter(n => n.runtime?.running).length;
   const totalSites = nodes.reduce((s, n) => s + (Array.isArray(n.sites) ? n.sites.length : 0), 0);
@@ -611,8 +612,9 @@ function renderSitesNodeList(container, rawNodes) {
         }).join('')}
       </div>
     `}
-    ${renderUnsupportedNodesDrawer(hiddenNodes, '网站托管')}
+    ${renderModuleNodesDrawer(sitesPart, 'sites', '网站托管')}
   `;
+  bindModuleNodesDrawer(container, 'sites', () => renderSitesView(container));
   container.querySelector('#btnSitesListRef').onclick = () => renderSitesView(container);
 }
 

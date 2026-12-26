@@ -1,5 +1,5 @@
 import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=81';
-import { renderPlatformRoleBadges, renderUnsupportedNodesDrawer, splitNodesByModuleSupport } from '../capabilities.js?v=1';
+import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer, renderPlatformRoleBadges } from '../capabilities.js?v=2';
 
 let selectedMeshNodeID = '';
 
@@ -151,7 +151,8 @@ function summarizeMeshConn(n, allNodes) {
 }
 
 function renderMeshOverview(container, data, allNodes) {
-  const { supported: nodes, unsupported: hiddenNodes } = splitNodesByModuleSupport(allNodes, 'mesh');
+  const meshPart = partitionNodesForModule(allNodes, 'mesh');
+  const nodes = meshPart.active;
   const defMode = data.default_ip_mode || 'ipam';
   const curSubnet = data.subnet || '10.66.0.0/16';
   const curNetName = data.network_name || 'omnipulse-net';
@@ -278,8 +279,9 @@ function renderMeshOverview(container, data, allNodes) {
         </table>
       </div>
     </div>
-    ${renderUnsupportedNodesDrawer(hiddenNodes, '私有组网')}
+    ${renderModuleNodesDrawer(meshPart, 'mesh', '私有组网')}
   `;
+  bindModuleNodesDrawer(container, 'mesh', () => renderMeshView(container));
 
   document.getElementById('btnCopyMeshSec').onclick = () => copyText(document.getElementById('meshSecret').value);
   document.getElementById('btnSaveMeshCfg').onclick = async () => {
@@ -712,7 +714,6 @@ function renderMeshNodeDetail(container, data, n) {
         </table>
       </div>
     </div>
-    ${renderUnsupportedNodesDrawer(hiddenNodes, '私有组网')}
   `;
 
   // Back link uses real <a data-nav href="/mesh">.

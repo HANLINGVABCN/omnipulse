@@ -902,8 +902,12 @@ func (s *Store) ListNodes(tenantID string, tagFilter string) ([]NodeRecord, erro
 		trimmedCaps := strings.TrimSpace(capsRaw)
 		if n.NodeType == "proxy" || trimmedCaps == "" || trimmedCaps == "{}" || trimmedCaps == "null" {
 			// Proxy nodes always belong to IP Care; legacy agent rows created before
-			// capabilities_json existed (or via direct ProvisionNode) keep ip_care=true.
+			// capabilities_json existed (or via direct ProvisionNode) keep ip_care/sites/docker=true.
 			n.Capabilities.IPCare = true
+			if trimmedCaps == "" || trimmedCaps == "{}" || trimmedCaps == "null" {
+				n.Capabilities.Sites = true
+				n.Capabilities.Docker = true
+			}
 		}
 		if metricsRaw != "" && metricsRaw != "{}" && metricsRaw != "null" {
 			var sm protocol.SysMetrics

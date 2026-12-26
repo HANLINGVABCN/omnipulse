@@ -119,6 +119,82 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(parts) == 2 && parts[1] == "capability-toggle" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		node, err := s.store.GetNodeByID(s.cfg.TenantID, nodeID)
+		if err != nil {
+			http.Error(w, "node not found", http.StatusNotFound)
+			return
+		}
+		var req struct {
+			Module  string `json:"module"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		mod := strings.ToLower(strings.TrimSpace(req.Module))
+		switch mod {
+		case "mesh", "firewall", "proxy_deploy", "drive", "sites", "docker", "ip_care", "shellpilot":
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的模块标识: " + mod})
+			return
+		}
+		if node.ProtectedLock && req.Enabled && (mod == "mesh" || mod == "firewall" || mod == "proxy_deploy" || mod == "sites" || mod == "docker") {
+			writeJSON(w, http.StatusLocked, map[string]any{"ok": false, "error": "该节点已开启高敏保护锁，请先到节点配置解锁后再开启此模块"})
+			return
+		}
+		caps := node.Capabilities
+		switch mod {
+		case "mesh":
+			caps.Mesh = req.Enabled
+		case "firewall":
+			caps.Firewall = req.Enabled
+		case "proxy_deploy":
+			caps.ProxyDeploy = req.Enabled
+		case "drive":
+			caps.Drive = req.Enabled
+		case "sites":
+			caps.Sites = req.Enabled
+		case "docker":
+			caps.Docker = req.Enabled
+		case "ip_care":
+			caps.IPCare = req.Enabled
+		case "shellpilot":
+			caps.ShellPilot = req.Enabled
+		}
+		if err := s.store.SetNodeCapabilities(s.cfg.TenantID, nodeID, caps, node.ProtectedLock, "", node.SSHPort, node.SSHUser); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if mod == "ip_care" {
+			if err := s.applyIPCareCapabilityTransition(node, req.Enabled, "", nil); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		_ = s.hub.PushConfigSync(nodeID)
+		if mod == "shellpilot" {
+			go s.hub.SyncNodeToShellPilot(nodeID)
+		}
+		supported := true
+		reason := ""
+		if sup, ok := node.ModuleSupport[mod]; ok && !sup.Supported {
+			supported = false
+			reason = sup.Reason
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"node_id":      nodeID,
+			"module":       mod,
+			"enabled":      req.Enabled,
+			"supported":    supported,
+			"reason":       reason,
+			"capabilities": caps,
+		})
+		return
+	}
+
 	if len(parts) == 2 && parts[1] == "ipcare" && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
 		node, err := s.store.GetNodeByID(s.cfg.TenantID, nodeID)
 		if err != nil {

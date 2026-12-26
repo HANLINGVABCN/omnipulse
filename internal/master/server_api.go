@@ -238,18 +238,19 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 	}
 	var caps protocol.NodeCapabilities
 	if nodeTypeNorm != "proxy" {
-		caps = protocol.NodeCapabilities{IPCare: true, ShellPilot: true}
+		caps = protocol.NodeCapabilities{IPCare: true, ShellPilot: true, Sites: true, Docker: true}
 		if req.Capabilities != nil {
 			caps = *req.Capabilities
+		} else if reqRole == protocol.NodeRoleDevice {
+			caps.Firewall = false
+			caps.ProxyDeploy = false
+			caps.Sites = false
+			caps.Docker = false
 		}
 		if req.ProtectedLock {
 			caps.Firewall = false
 			caps.ProxyDeploy = false
 			caps.Mesh = false
-		}
-		if reqRole == protocol.NodeRoleDevice {
-			caps.Firewall = false
-			caps.ProxyDeploy = false
 		}
 	}
 	provReg := reg

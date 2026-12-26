@@ -276,6 +276,7 @@ func (s *Server) handleProxyOverview(w http.ResponseWriter, r *http.Request) {
 		Alias            string                `json:"alias"`
 		Status           string                `json:"status"`
 		ProtectedLock    bool                              `json:"protected_lock"`
+		Capabilities     protocol.NodeCapabilities         `json:"capabilities"`
 		NodeRole         string                            `json:"node_role,omitempty"`
 		PlatformEnv      string                            `json:"platform_env,omitempty"`
 		ModuleSupport    map[string]protocol.ModuleSupport `json:"module_support,omitempty"`
@@ -313,6 +314,7 @@ func (s *Server) handleProxyOverview(w http.ResponseWriter, r *http.Request) {
 			Alias:            n.Alias,
 			Status:           n.Status,
 			ProtectedLock:    n.ProtectedLock,
+			Capabilities:     n.Capabilities,
 			NodeRole:         n.NodeRole,
 			PlatformEnv:      protocol.EffectivePlatformEnv(n.SysMetrics),
 			ModuleSupport:    n.ModuleSupport,

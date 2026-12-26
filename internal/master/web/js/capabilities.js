@@ -1,4 +1,6 @@
-import { esc } from './api.js?v=81';
+import { api, esc, toast } from './api.js?v=81';
+
+const openModuleDrawers = new Set();
 
 /**
  * Returns the canonical platform environment string ("linux" | "wsl" | "darwin" | "termux" | "").
@@ -16,7 +18,7 @@ export function getNodePlatformEnv(node) {
 }
 
 /**
- * Renders compact platform & node-role badges for Nodes overview and hidden-node drawers.
+ * Renders compact platform & node-role badges for Nodes overview and module drawers.
  */
 export function renderPlatformRoleBadges(node, opts = {}) {
   if (!node) return '';
@@ -47,50 +49,138 @@ export function renderPlatformRoleBadges(node, opts = {}) {
   return badges.join('');
 }
 
-/**
- * Splits a list of nodes into { supported, unsupported } for a specialized module key
- * ("mesh" | "firewall" | "proxy_deploy" | "tsubasa" | "sites" | "docker").
- */
-export function splitNodesByModuleSupport(nodes, moduleKey) {
-  const supported = [];
-  const unsupported = [];
-  for (const n of (Array.isArray(nodes) ? nodes : [])) {
-    const ms = n && n.module_support && n.module_support[moduleKey];
-    if (ms && ms.supported === false) {
-      unsupported.push({
-        node: n,
-        reason: ms.reason || '当前节点环境或角色不支持此模块',
-      });
-    } else {
-      supported.push(n);
+function isNodeCapabilityEnabled(node, moduleKey, supported) {
+  const caps = node && node.capabilities;
+  if (caps && typeof caps[moduleKey] === 'boolean') {
+    if (caps[moduleKey]) return true;
+    // Preserve actively running services on supported nodes so live workloads never vanish.
+    if (supported) {
+      if (moduleKey === 'mesh' && node.enabled === true) return true;
+      if (moduleKey === 'firewall' && node.takeover_enabled === true) return true;
+      if (moduleKey === 'proxy_deploy' && Number(node.active_count || 0) > 0) return true;
     }
+    return false;
   }
-  return { supported, unsupported };
+  return true;
 }
 
 /**
- * Renders a collapsed footer drawer listing nodes hidden in a specialized module
- * together with platform/role badges and the exact reason each node is unsupported.
+ * Partitions nodes for a specialized module ("mesh" | "firewall" | "proxy_deploy" | "sites" | "docker")
+ * into:
+ *   - active:              enabled && supported  (main list)
+ *   - disabledSupported:   !enabled && supported (drawer: "未开启" + [开启])
+ *   - enabledUnsupported:  enabled && !supported (drawer: "不支持" + reason + [关闭])
+ *   - disabledUnsupported: !enabled && !supported (drawer: "未开启" + [不支持] tag + [开启] -> warns & enters unsupported-open state)
  */
-export function renderUnsupportedNodesDrawer(unsupported, moduleLabel) {
-  if (!Array.isArray(unsupported) || unsupported.length === 0) return '';
+export function partitionNodesForModule(nodes, moduleKey) {
+  const active = [];
+  const disabledSupported = [];
+  const enabledUnsupported = [];
+  const disabledUnsupported = [];
+
+  for (const n of (Array.isArray(nodes) ? nodes : [])) {
+    const ms = n && n.module_support && n.module_support[moduleKey];
+    const supported = !(ms && ms.supported === false);
+    const reason = (ms && ms.reason) || '当前节点环境或角色不支持此模块';
+    const enabled = isNodeCapabilityEnabled(n, moduleKey, supported);
+
+    if (supported && enabled) {
+      active.push(n);
+    } else if (supported && !enabled) {
+      disabledSupported.push({ node: n, supported: true, enabled: false, reason: '' });
+    } else if (!supported && enabled) {
+      enabledUnsupported.push({ node: n, supported: false, enabled: true, reason });
+    } else {
+      disabledUnsupported.push({ node: n, supported: false, enabled: false, reason });
+    }
+  }
+
+  return {
+    active,
+    disabledSupported,
+    enabledUnsupported,
+    disabledUnsupported,
+    totalDrawer: disabledSupported.length + enabledUnsupported.length + disabledUnsupported.length,
+  };
+}
+
+/**
+ * Legacy helper kept for backwards compatibility.
+ */
+export function splitNodesByModuleSupport(nodes, moduleKey) {
+  const p = partitionNodesForModule(nodes, moduleKey);
+  return {
+    supported: p.active,
+    unsupported: [...p.disabledSupported, ...p.enabledUnsupported, ...p.disabledUnsupported],
+  };
+}
+
+/**
+ * Renders the unified collapsible drawer for disabled & unsupported nodes in a module view.
+ */
+export function renderModuleNodesDrawer(part, moduleKey, moduleLabel) {
+  if (!part || !part.totalDrawer) return '';
+  const notEnabledCount = part.disabledSupported.length + part.disabledUnsupported.length;
+  const unsupportedCount = part.enabledUnsupported.length + part.disabledUnsupported.length;
+  const summaryParts = [];
+  if (part.disabledSupported.length > 0) {
+    summaryParts.push(`<strong>${part.disabledSupported.length}</strong> 台未开启`);
+  }
+  if (unsupportedCount > 0) {
+    summaryParts.push(`<strong>${unsupportedCount}</strong> 台不支持`);
+  }
+  if (summaryParts.length === 0 && notEnabledCount > 0) {
+    summaryParts.push(`<strong>${notEnabledCount}</strong> 台未开启`);
+  }
+
+  const isOpen = openModuleDrawers.has(moduleKey);
+  const rows = [
+    ...part.disabledSupported,
+    ...part.enabledUnsupported,
+    ...part.disabledUnsupported,
+  ];
+
   return `
-    <details class="card" style="margin-top:12px;padding:10px 14px;background:var(--ui-surface-2)">
+    <details class="card mod-nodes-drawer" data-mod-drawer="${esc(moduleKey)}" ${isOpen ? 'open' : ''} style="margin-top:12px;padding:10px 14px;background:var(--ui-surface-2)">
       <summary style="cursor:pointer;font-size:12.5px;color:var(--ui-text-2);user-select:none">
-        ▸ 已隐藏 <strong>${unsupported.length}</strong> 台不支持「${esc(moduleLabel)}」的节点（点击展开查看原因）
+        ▸ 更多节点（${esc(moduleLabel)}）：${summaryParts.join(' · ')}（点击展开管理）
       </summary>
-      <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px">
-        ${unsupported.map(({ node, reason }) => {
+      <div style="margin-top:10px;display:flex;flex-direction:column;gap:7px">
+        ${rows.map(({ node, supported, enabled, reason }) => {
           const nid = node.node_id || node.id || '';
           const alias = node.alias || nid;
+          const locked = !!node.protected_lock;
+
+          let statusHTML = '';
+          let hintHTML = '';
+          let btnHTML = '';
+
+          if (supported && !enabled) {
+            statusHTML = `<span class="badge">未开启</span>`;
+            hintHTML = locked
+              ? `<span class="muted" style="font-size:11.5px">🔒 已开启高敏保护锁，需先解锁后开启</span>`
+              : `<span class="muted" style="font-size:11.5px">支持「${esc(moduleLabel)}」，可随时一键开启</span>`;
+            btnHTML = `<button type="button" class="btn sm primary mod-cap-btn" data-cap-node="${esc(nid)}" data-cap-mod="${esc(moduleKey)}" data-cap-next="1" data-cap-sup="1"${locked ? ' title="节点已开启高敏保护锁"' : ''}>开启</button>`;
+          } else if (!supported && enabled) {
+            statusHTML = `<span class="badge warn">不支持</span>`;
+            hintHTML = `<span class="muted" style="font-size:11.5px">${esc(reason)}</span>`;
+            btnHTML = `<button type="button" class="btn sm mod-cap-btn" data-cap-node="${esc(nid)}" data-cap-mod="${esc(moduleKey)}" data-cap-next="0" data-cap-sup="0" title="关闭该节点的模块开关">关闭</button>`;
+          } else {
+            statusHTML = `<span class="badge">未开启</span><span class="badge warn" title="${esc(reason)}">不支持</span>`;
+            hintHTML = `<span class="muted" style="font-size:11.5px">${esc(reason)}</span>`;
+            btnHTML = `<button type="button" class="btn sm mod-cap-btn" style="opacity:0.82" data-cap-node="${esc(nid)}" data-cap-mod="${esc(moduleKey)}" data-cap-next="1" data-cap-sup="0" data-cap-reason="${esc(reason)}" title="该节点暂不支持此模块，点击开启将提示原因">开启</button>`;
+          }
+
           return `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:7px 10px;border-radius:var(--ui-radius-sm);background:var(--ui-surface);border:1px solid var(--ui-border);font-size:12px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border-radius:var(--ui-radius-sm);background:var(--ui-surface);border:1px solid var(--ui-border);font-size:12px">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
-                <a class="row-link" data-nav href="/nodes/${encodeURIComponent(nid)}/config">${esc(alias)}</a>
+                <a class="row-link" data-nav href="/nodes/${encodeURIComponent(nid)}/config">${locked ? '🔒 ' : ''}${esc(alias)}</a>
                 ${renderPlatformRoleBadges(node, { includeRoot: true })}
+                ${statusHTML}
               </div>
-              <div class="muted" style="font-size:11.5px;flex:1;min-width:200px;text-align:right">
-                ${esc(reason)}
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto">
+                ${hintHTML}
+                ${btnHTML}
               </div>
             </div>
           `;
@@ -98,4 +188,66 @@ export function renderUnsupportedNodesDrawer(unsupported, moduleLabel) {
       </div>
     </details>
   `;
+}
+
+/**
+ * Binds expand persistence and enable/disable buttons inside renderModuleNodesDrawer.
+ */
+export function bindModuleNodesDrawer(container, moduleKey, onReload) {
+  if (!container) return;
+  const drawer = container.querySelector(`details.mod-nodes-drawer[data-mod-drawer="${moduleKey}"]`);
+  if (!drawer) return;
+  drawer.addEventListener('toggle', () => {
+    if (drawer.open) openModuleDrawers.add(moduleKey);
+    else openModuleDrawers.delete(moduleKey);
+  });
+
+  drawer.querySelectorAll('.mod-cap-btn').forEach((btn) => {
+    btn.onclick = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const nid = btn.dataset.capNode || '';
+      const mod = btn.dataset.capMod || moduleKey;
+      const nextOn = btn.dataset.capNext === '1';
+      const fallbackReason = btn.dataset.capReason || '当前节点环境或角色不支持此模块';
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = nextOn ? '开启中...' : '关闭中...';
+      try {
+        const res = await api(`/api/nodes/${encodeURIComponent(nid)}/capability-toggle`, {
+          method: 'POST',
+          json: { module: mod, enabled: nextOn },
+        });
+        if (!nextOn) {
+          toast('已关闭该节点的模块开关', 'ok');
+        } else if (res && res.supported === false) {
+          openModuleDrawers.add(moduleKey);
+          toast(`不支持：${res.reason || fallbackReason}`, 'warn');
+        } else {
+          toast('已开启，节点已显示在上方列表中', 'ok');
+        }
+        if (typeof onReload === 'function') onReload();
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        toast(err.message || '操作失败', 'err');
+      }
+    };
+  });
+}
+
+export function renderUnsupportedNodesDrawer(unsupported, moduleLabel) {
+  if (!Array.isArray(unsupported) || unsupported.length === 0) return '';
+  return renderModuleNodesDrawer({
+    active: [],
+    disabledSupported: [],
+    enabledUnsupported: unsupported.map((u) => ({
+      node: u.node,
+      supported: false,
+      enabled: true,
+      reason: u.reason || '当前节点环境或角色不支持此模块',
+    })),
+    disabledUnsupported: [],
+    totalDrawer: unsupported.length,
+  }, moduleLabel, moduleLabel);
 }

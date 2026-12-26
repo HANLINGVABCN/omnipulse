@@ -59,6 +59,7 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		PortForwards    []protocol.MeshPortForwardRule   `json:"port_forwards,omitempty"`
 		ForwardStatuses []protocol.MeshPortForwardStatus `json:"forward_statuses,omitempty"`
 		PrivilegeTier   string                            `json:"privilege_tier,omitempty"`
+		Capabilities    protocol.NodeCapabilities         `json:"capabilities"`
 		NodeRole        string                            `json:"node_role,omitempty"`
 		PlatformEnv     string                            `json:"platform_env,omitempty"`
 		ModuleSupport   map[string]protocol.ModuleSupport `json:"module_support,omitempty"`
@@ -119,7 +120,7 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 			Enabled: m.Enabled, IPMode: ipMode, MeshIP: m.MeshIP, Role: role,
 			ListenPort: m.ListenPort, Status: st, SelfPeer: selfPeer, Peers: m.Peers,
 			PortForwards: m.PortForwards, ForwardStatuses: fwdStatuses,
-			PrivilegeTier: n.PrivilegeTier, NodeRole: n.NodeRole,
+			PrivilegeTier: n.PrivilegeTier, Capabilities: n.Capabilities, NodeRole: n.NodeRole,
 			PlatformEnv: protocol.EffectivePlatformEnv(n.SysMetrics), ModuleSupport: n.ModuleSupport,
 			SysMetrics: n.SysMetrics,
 			LastErr:    lastErr,

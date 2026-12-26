@@ -1,6 +1,6 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=81';
-import { renderPlatformRoleBadges } from '../capabilities.js?v=1';
-import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=103';
+import { renderPlatformRoleBadges } from '../capabilities.js?v=2';
+import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=104';
 import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js?v=2';
 
 let selectedNodeDetailID = '';
@@ -396,10 +396,11 @@ async function renderNodeListPage(container, ctx) {
                         </div>
                       </td>
                       <td>
+                        ${m.sm.cpu_restricted ? `<span class="muted mono" style="font-size:11.5px" title="Android 非 root 沙箱禁止读取 /proc/stat">受限 (Android)</span>` : `
                         <div class="node-table-bar">
                           <div class="bar-track"><div class="bar-fill${barTone(m.cpuPct)}" style="width:${Math.min(100, m.cpuPct)}%"></div></div>
                           <span>${m.cpuPct}%</span>
-                        </div>
+                        </div>`}
                       </td>
                       <td>
                         <div class="node-table-bar">
@@ -514,8 +515,8 @@ async function renderNodeListPage(container, ctx) {
 
               <div style="display:grid;gap:7px;font-size:12px;margin-bottom:12px">
                 <div>
-                  <div class="node-metric-row"><span>CPU (${sm.cpu_cores || '-'}核)</span><span class="mono">${cpuPct}% · Load ${(sm.load1 || 0).toFixed(2)}</span></div>
-                  <div class="bar-track"><div class="bar-fill${barTone(cpuPct)}" style="width:${Math.min(100, cpuPct)}%"></div></div>
+                  <div class="node-metric-row"><span>CPU (${sm.cpu_cores || '-'}核)</span>${sm.cpu_restricted ? `<span class="mono muted" title="Android SELinux 禁止非 root 应用读取 /proc/stat 与 /proc/loadavg">受限 (Android)</span>` : `<span class="mono">${cpuPct}% · Load ${(sm.load1 || 0).toFixed(2)}</span>`}</div>
+                  <div class="bar-track"><div class="bar-fill${sm.cpu_restricted ? '' : barTone(cpuPct)}" style="width:${sm.cpu_restricted ? 0 : Math.min(100, cpuPct)}%"></div></div>
                 </div>
                 <div>
                   <div class="node-metric-row"><span>内存</span><span class="mono">${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} (${memPct}%)</span></div>
@@ -801,6 +802,8 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
           <label class="check-item"><input type="checkbox" id="capDrive" ${caps.drive ? 'checked' : ''}> 📁 多机网盘托管</label>
           <label class="check-item"><input type="checkbox" id="capIPCare" ${caps.ip_care ? 'checked' : ''}> 🌍 IP 养护与送中纠偏</label>
           <label class="check-item"><input type="checkbox" id="capProxy" ${caps.proxy_deploy ? 'checked' : ''}> 🚀 一键代理协议部署</label>
+          <label class="check-item"><input type="checkbox" id="capSites" ${caps.sites !== false ? 'checked' : ''}> 🌐 多机网站托管</label>
+          <label class="check-item"><input type="checkbox" id="capDocker" ${caps.docker !== false ? 'checked' : ''}> 🐳 Docker 容器管理</label>
           <label class="check-item"><input type="checkbox" id="capSSH" ${caps.shellpilot ? 'checked' : ''}> 💻 自动同步至内置 SSH 终端</label>
         </div>
         <label class="check-item" style="margin-top:10px;border-color:var(--ui-warn)">
@@ -959,6 +962,8 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
             drive: document.getElementById('capDrive').checked,
             ip_care: document.getElementById('capIPCare').checked,
             proxy_deploy: document.getElementById('capProxy').checked,
+            sites: document.getElementById('capSites').checked,
+            docker: document.getElementById('capDocker').checked,
             shellpilot: document.getElementById('capSSH').checked,
           },
         },
@@ -1040,10 +1045,13 @@ async function openProvisionModal(container, ctx) {
     </details>
 
     <div class="form-row">
-      <label>安装后自动启用的能力开关</label>
+      <label>安装后自动启用的能力开关（未勾选的模块会折叠收起，后续可随时一键开启）</label>
       <div class="check-grid">
         <label class="check-item"><input type="checkbox" id="cMesh"> 🕸️ 多机私有组网 EasyTier（可选 · 仅机器间内网直连需要）</label>
         <label class="check-item"><input type="checkbox" id="cFW"> 🛡️ 接管防火墙 + 全局联防（上线自动扫描放行已有公网端口）</label>
+        <label class="check-item"><input type="checkbox" id="cProxy" checked> 🚀 一键代理协议部署</label>
+        <label class="check-item"><input type="checkbox" id="cSites" checked> 🌐 多机网站托管</label>
+        <label class="check-item"><input type="checkbox" id="cDocker" checked> 🐳 Docker 容器管理</label>
         <label class="check-item"><input type="checkbox" id="cDrive" checked> 📁 自动扫描创建多机网盘</label>
         <label class="check-item"><input type="checkbox" id="cIPCare" checked> 🌍 开启 IP 质量与送中养护</label>
         <label class="check-item"><input type="checkbox" id="cSSH" checked> 💻 注入 SSH 公钥（自动同步至 SSH 终端）</label>
@@ -1065,16 +1073,16 @@ async function openProvisionModal(container, ctx) {
   if (roleSel) {
     roleSel.onchange = () => {
       if (roleSel.value === 'device') {
-        const fw = card.querySelector('#cFW');
-        if (fw) fw.checked = false;
-        const m = card.querySelector('#cMesh');
-        if (m) m.checked = false;
+        ['#cFW', '#cMesh', '#cProxy', '#cSites', '#cDocker'].forEach(sel => {
+          const el = card.querySelector(sel);
+          if (el) el.checked = false;
+        });
       }
     };
   }
   card.querySelector('#cLock').onchange = (e) => {
     const dis = e.target.checked;
-    ['#cMesh', '#cFW'].forEach(sel => {
+    ['#cMesh', '#cFW', '#cProxy'].forEach(sel => {
       const el = card.querySelector(sel);
       if (!el) return;
       if (dis) el.checked = false;
@@ -1114,10 +1122,12 @@ async function openProvisionModal(container, ctx) {
         strict_whitelist: false,
         capabilities: {
           mesh: card.querySelector('#cMesh').checked,
-          firewall: isDevice ? false : card.querySelector('#cFW').checked,
+          firewall: card.querySelector('#cFW').checked,
           drive: card.querySelector('#cDrive').checked,
           ip_care: ipCareOn,
-          proxy_deploy: !card.querySelector('#cLock').checked && !isDevice,
+          proxy_deploy: card.querySelector('#cProxy').checked,
+          sites: card.querySelector('#cSites').checked,
+          docker: card.querySelector('#cDocker').checked,
           shellpilot: card.querySelector('#cSSH').checked,
         },
       },

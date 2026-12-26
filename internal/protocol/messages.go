@@ -236,7 +236,24 @@ type NodeCapabilities struct {
 	Drive       bool `json:"drive"`
 	IPCare      bool `json:"ip_care"`
 	ProxyDeploy bool `json:"proxy_deploy"`
+	Sites       bool `json:"sites"`
+	Docker      bool `json:"docker"`
 	ShellPilot  bool `json:"shellpilot"`
+}
+
+// UnmarshalJSON defaults Sites and Docker to true for legacy records created before
+// those two fields existed in NodeCapabilities JSON.
+func (c *NodeCapabilities) UnmarshalJSON(data []byte) error {
+	type alias NodeCapabilities
+	aux := alias{
+		Sites:  true,
+		Docker: true,
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*c = NodeCapabilities(aux)
+	return nil
 }
 
 // RequiresManagedPrivilege reports whether any enabled capability needs host-level
@@ -267,6 +284,7 @@ type SysMetrics struct {
 	BootUptimeSec   int64    `json:"boot_uptime_sec,omitempty"`
 	CPUCores        int      `json:"cpu_cores,omitempty"`
 	CPUPercent      float64  `json:"cpu_percent"`
+	CPURestricted   bool     `json:"cpu_restricted,omitempty"`
 	CPUUser         float64  `json:"cpu_user,omitempty"`
 	CPUSys          float64  `json:"cpu_sys,omitempty"`
 	CPUIOWait       float64  `json:"cpu_iowait,omitempty"`

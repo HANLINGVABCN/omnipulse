@@ -1,5 +1,5 @@
 import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=81';
-import { renderUnsupportedNodesDrawer, splitNodesByModuleSupport } from '../capabilities.js?v=1';
+import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js?v=2';
 import { renderQRSvg } from '../qrcode.js?v=79';
 import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=94';
 import {
@@ -869,7 +869,8 @@ export async function renderProxyView(container, ctx = {}) {
 async function renderProxyNodeList(container, ctx, customNav) {
   const ov = await api('/api/proxy/overview');
   const rawNodes = Array.isArray(ov.nodes) ? ov.nodes : [];
-  const { supported: nodes, unsupported: hiddenNodes } = splitNodesByModuleSupport(rawNodes, 'proxy_deploy');
+  const proxyPart = partitionNodesForModule(rawNodes, 'proxy_deploy');
+  const nodes = proxyPart.active;
   const sub = ov.sub_urls || {};
   const totalActive = nodes.reduce((s, n) => s + (n.active_count || 0), 0);
   const cnLockedCount = nodes.filter(n => n.ip_health && n.ip_health.cn_locked).length;
@@ -938,8 +939,9 @@ async function renderProxyNodeList(container, ctx, customNav) {
         }).join('')}
       </div>
     `}
-    ${renderUnsupportedNodesDrawer(hiddenNodes, '代理协议')}
+    ${renderModuleNodesDrawer(proxyPart, 'proxy_deploy', '代理协议')}
   `;
+  bindModuleNodesDrawer(container, 'proxy_deploy', () => renderProxyNodeList(container, ctx, customNav));
 
   document.getElementById('btnOpenCustomProxy').onclick = () => customNav.openCustomManager();
   document.getElementById('btnOpenTsubasaMgr').onclick = () => openTsubasaKernelModal(() => renderProxyNodeList(container, ctx, customNav));

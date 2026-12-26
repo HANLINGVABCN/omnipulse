@@ -276,8 +276,8 @@ function buildStatusBodyHTML(nodeID, data) {
           <div class="probe-stat-info">
             <div class="probe-stat-title">处理器负载</div>
             <div class="probe-kv-line"><span class="muted">核心规格</span><strong class="mono">${sm.cpu_cores || '-'} vCPU</strong></div>
-            <div class="probe-kv-line"><span class="muted">Load 1/5/15</span><strong class="mono">${(sm.load1 || 0).toFixed(2)} / ${(sm.load5 || 0).toFixed(2)} / ${(sm.load15 || 0).toFixed(2)}</strong></div>
-            <div class="probe-kv-line"><span class="muted">活跃进程</span><strong class="mono">${procsRunning} 运行 / ${procsTotal || '-'} 总</strong></div>
+            <div class="probe-kv-line"><span class="muted">Load 1/5/15</span><strong class="mono">${sm.cpu_restricted ? '受限 (Android)' : `${(sm.load1 || 0).toFixed(2)} / ${(sm.load5 || 0).toFixed(2)} / ${(sm.load15 || 0).toFixed(2)}`}</strong></div>
+            <div class="probe-kv-line"><span class="muted">活跃进程</span><strong class="mono">${sm.cpu_restricted ? '受限 (SELinux)' : `${procsRunning} 运行 / ${procsTotal || '-'} 总`}</strong></div>
           </div>
         </div>
         <div class="probe-sub-strip">

@@ -172,18 +172,19 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 		m.LowMemory = true
 	}
 
-	diskTotal, diskUsed := aggregateLocalDiskUsage(c.CollectDiskPartitions())
-	if diskTotal > 0 {
-		m.DiskTotal = diskTotal
-		m.DiskUsed = diskUsed
-	} else {
-		fallbackPath := "/"
-		if platformEnv == "termux" {
-			if h := strings.TrimSpace(os.Getenv("HOME")); h != "" {
-				fallbackPath = h
+	if platformEnv == "termux" {
+		if st, err := statfsTermuxUserStorage(); err == nil {
+			m.DiskTotal = st.Total
+			if st.Total >= st.Avail {
+				m.DiskUsed = st.Total - st.Avail
 			}
 		}
-		if st, err := statfsInfo(fallbackPath); err == nil {
+	} else {
+		diskTotal, diskUsed := aggregateLocalDiskUsage(c.CollectDiskPartitions())
+		if diskTotal > 0 {
+			m.DiskTotal = diskTotal
+			m.DiskUsed = diskUsed
+		} else if st, err := statfsInfo("/"); err == nil {
 			m.DiskTotal = st.Total
 			if st.Total >= st.Avail {
 				m.DiskUsed = st.Total - st.Avail
@@ -195,7 +196,8 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 	m.FDAllocated, m.FDMax = readFileNR()
 	m.TemperatureC = readThermalTempC()
 
-	totalCPU, idleCPU, userCPU, sysCPU, iowaitCPU := readProcStatCPUFull()
+	totalCPU, idleCPU, userCPU, sysCPU, iowaitCPU, cpuRestricted := readProcStatCPUFull()
+	m.CPURestricted = cpuRestricted
 	rx, tx := readProcNetDev()
 	diskR, diskW := readProcDiskStatsBytes()
 	now := time.Now()
@@ -509,23 +511,23 @@ func readMemInfoFull() memInfoFull {
 }
 
 func readProcStatCPU() (total, idle uint64) {
-	t, id, _, _, _ := readProcStatCPUFull()
+	t, id, _, _, _, _ := readProcStatCPUFull()
 	return t, id
 }
 
-func readProcStatCPUFull() (total, idle, user, sys, iowait uint64) {
+func readProcStatCPUFull() (total, idle, user, sys, iowait uint64, restricted bool) {
 	f, err := os.Open("/proc/stat")
 	if err != nil {
-		return 0, 0, 0, 0, 0
+		return 0, 0, 0, 0, 0, os.IsPermission(err)
 	}
 	defer func() { _ = f.Close() }()
 	sc := bufio.NewScanner(f)
 	if !sc.Scan() {
-		return 0, 0, 0, 0, 0
+		return 0, 0, 0, 0, 0, false
 	}
 	fields := strings.Fields(sc.Text())
 	if len(fields) < 5 || fields[0] != "cpu" {
-		return 0, 0, 0, 0, 0
+		return 0, 0, 0, 0, 0, false
 	}
 	for i := 1; i < len(fields); i++ {
 		v, _ := strconv.ParseUint(fields[i], 10, 64)
@@ -542,7 +544,7 @@ func readProcStatCPUFull() (total, idle, user, sys, iowait uint64) {
 			iowait += v
 		}
 	}
-	return total, idle, user, sys, iowait
+	return total, idle, user, sys, iowait, false
 }
 
 func isWholeBlockDisk(name string) bool {
@@ -913,7 +915,39 @@ func collectDiskPartitionsFrom(
 	return out
 }
 
+func statfsTermuxUserStorage() (diskStatfsResult, error) {
+	for _, cand := range []string{strings.TrimSpace(os.Getenv("HOME")), "/data"} {
+		if cand == "" {
+			continue
+		}
+		if st, err := statfsInfo(cand); err == nil && st.Total > 0 {
+			return st, nil
+		}
+	}
+	return diskStatfsResult{}, os.ErrNotExist
+}
+
 func (c *MetricsCollector) CollectDiskPartitions() []protocol.DiskPartitionMetric {
+	if DetectPlatformEnv() == "termux" {
+		st, err := statfsTermuxUserStorage()
+		if err != nil || st.Total == 0 {
+			return nil
+		}
+		var used uint64
+		if st.Total >= st.Avail {
+			used = st.Total - st.Avail
+		}
+		pct := float64(used) * 100.0 / float64(st.Total)
+		return []protocol.DiskPartitionMetric{{
+			Mount:       "/data",
+			Device:      "android-userdata",
+			FSType:      "f2fs",
+			Total:       st.Total,
+			Used:        used,
+			Avail:       st.Avail,
+			UsedPercent: pct,
+		}}
+	}
 	f, err := os.Open("/proc/mounts")
 	if err != nil {
 		return nil
