@@ -1252,6 +1252,12 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 			_ = a.sendHeartbeat()
 		}
 	}()
+	failOTA := func(msg string) {
+		a.updating.Store(false)
+		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
+			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: msg,
+		})
+	}
 
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if a.cfg.Master.CertSHA256 != "" {
@@ -1271,9 +1277,7 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 
 	exePath, err := resolveSelfExecutablePath(a.cfg.Storage.DataDir)
 	if err != nil {
-		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "cannot resolve executable: " + err.Error(),
-		})
+		failOTA("cannot resolve executable: " + err.Error())
 		return
 	}
 
@@ -1343,32 +1347,24 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 	if dlErr != nil {
 		_ = os.Remove(tmpPath)
 		a.logger.Error("OTA download failed", "error", dlErr)
-		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "download failed: " + dlErr.Error(),
-		})
+		failOTA("download failed: " + dlErr.Error())
 		return
 	}
 	actualSHA, shaErr := security.FileSHA256Hex(tmpPath)
 	if shaErr != nil || !strings.EqualFold(actualSHA, expectedSHA) {
 		_ = os.Remove(tmpPath)
 		a.logger.Error("OTA sha256 mismatch, aborting update")
-		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "sha256 mismatch: aborting OTA",
-		})
+		failOTA("sha256 mismatch: aborting OTA")
 		return
 	}
 	if err := os.Chmod(tmpPath, 0755); err != nil {
 		_ = os.Remove(tmpPath)
-		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "chmod temp binary failed: " + err.Error(),
-		})
+		failOTA("chmod temp binary failed: " + err.Error())
 		return
 	}
 	if err := os.Rename(tmpPath, exePath); err != nil {
 		_ = os.Remove(tmpPath)
-		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "atomic replace failed: " + err.Error(),
-		})
+		failOTA("atomic replace failed: " + err.Error())
 		return
 	}
 
