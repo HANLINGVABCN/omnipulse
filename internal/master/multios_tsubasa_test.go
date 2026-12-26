@@ -64,6 +64,9 @@ func TestDeviceRoleAutoResolutionAndOfflineAlertSuppression(t *testing.T) {
 	if !phone.ModuleSupport["shellpilot"].Supported || !phone.ModuleSupport["drive"].Supported {
 		t.Fatalf("expected Termux shellpilot & drive supported")
 	}
+	if srv.hub.isPendingFirstTakeover("phone-termux") {
+		t.Fatalf("device/Termux node must never trigger pending first-time firewall takeover")
+	}
 
 	// 3. Simulate offline timeout for both nodes (neither is connected over WS).
 	srv.hub.checkOfflineNodes(-1 * time.Second)

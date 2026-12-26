@@ -89,9 +89,10 @@ type Hub struct {
 	extractClientIPFn func(r *http.Request) string
 	secretDecryptFn   func(stored string) string
 
-	spSyncMu      sync.Mutex
-	spSyncLocks   map[string]*sync.Mutex
-	spEmbedMu     sync.RWMutex
+	spSyncMu        sync.Mutex
+	spSyncLocks     map[string]*sync.Mutex
+	shellPilotMCPMu sync.Mutex
+	spEmbedMu       sync.RWMutex
 	spEmbedSock   string
 	spEmbedSecret string
 

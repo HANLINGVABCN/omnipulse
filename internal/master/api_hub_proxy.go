@@ -182,18 +182,45 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(parts) == 3 && parts[1] == "tsubasa" && parts[2] == "uninstall" && r.Method == http.MethodPost {
+		if _, ok := s.checkProtectedLock(w, nodeID); !ok {
+			return
+		}
+		if inbs, err := s.store.ListProxyInbounds(nodeID); err == nil {
+			for _, inb := range inbs {
+				if inb.Protocol == "tsubasa" && inb.Enabled {
+					inb.Enabled = false
+					_ = s.store.UpsertProxyInbound(inb)
+				}
+			}
+		}
+		s.syncProxyFirewallPorts(nodeID)
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if _, err := s.callNodeJSONRPC(ctx, nodeID, "proxy", "tsubasa_uninstall", nil); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		if fp, err := s.store.GetFirewallPolicy(nodeID); err == nil && fp != nil && fp.TakeoverEnabled {
+			go func() { _ = s.hub.PushFirewallNode(nodeID, false) }()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+
 	if len(parts) == 2 && parts[1] == "uninstall" && r.Method == http.MethodPost {
 		if _, ok := s.checkProtectedLock(w, nodeID); !ok {
 			return
 		}
 		if inbs, err := s.store.ListProxyInbounds(nodeID); err == nil {
 			for _, inb := range inbs {
-				if inb.Enabled {
+				if inb.Protocol != "tsubasa" && inb.Enabled {
 					inb.Enabled = false
 					_ = s.store.UpsertProxyInbound(inb)
 				}
 			}
 		}
+		s.syncProxyFirewallPorts(nodeID)
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		if _, err := s.callNodeJSONRPC(ctx, nodeID, "proxy", "uninstall", nil); err != nil {

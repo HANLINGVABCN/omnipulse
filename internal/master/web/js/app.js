@@ -6,7 +6,7 @@ import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=87';
 import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=109';
 import { setSecurityTab } from './views/security.js?v=105';
-import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=96';
+import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=97';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=104';
 import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=105';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=114';

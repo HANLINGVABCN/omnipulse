@@ -170,7 +170,19 @@ func (s *Server) TriggerAgentsSelfUpdate(nodeID string) (sent int, failed []stri
 		if arch == "" {
 			arch = "amd64"
 		}
-		targetSHA := strings.TrimSpace(cmd.Params["sha256_"+arch])
+		targetOS := "linux"
+		if n.SysMetrics != nil {
+			switch strings.ToLower(strings.TrimSpace(n.SysMetrics.PlatformEnv)) {
+			case "darwin":
+				targetOS = "darwin"
+			case "termux":
+				targetOS = "android"
+			}
+		}
+		targetSHA := strings.TrimSpace(cmd.Params["sha256_"+targetOS+"_"+arch])
+		if targetSHA == "" && targetOS == "linux" {
+			targetSHA = strings.TrimSpace(cmd.Params["sha256_"+arch])
+		}
 		if targetSHA != "" {
 			if liveSHA == "" || !strings.EqualFold(liveSHA, targetSHA) {
 				outdatedNodes = append(outdatedNodes, n)

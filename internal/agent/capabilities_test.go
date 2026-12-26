@@ -99,3 +99,24 @@ func TestEvaluateNodeModulesMatrix(t *testing.T) {
 		t.Fatalf("Termux should support shellpilot, drive, and ip_care")
 	}
 }
+
+func TestIsAndroidSystemLinker(t *testing.T) {
+	for _, p := range []string{
+		"/apex/com.android.runtime/bin/linker64",
+		"/system/bin/linker64",
+		"/system/bin/linker",
+	} {
+		if !isAndroidSystemLinker(p) {
+			t.Fatalf("expected %q to be detected as Android system linker", p)
+		}
+	}
+	for _, p := range []string{
+		"/data/data/com.termux/files/home/.omnipulse/omnipulse",
+		"/var/lib/omnipulse/omnipulse",
+		"/usr/local/bin/omnipulse",
+	} {
+		if isAndroidSystemLinker(p) {
+			t.Fatalf("did not expect %q to be detected as Android system linker", p)
+		}
+	}
+}

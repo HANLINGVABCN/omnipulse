@@ -163,3 +163,93 @@ func TestSyncNodeToShellPilotPassesMigrateFromIDsAndRebindsByManagedNodeID(t *te
 		t.Fatalf("expected CreateHost migrateFromIds=[h_o74kg0j5], got %+v", lastCreateMigrate)
 	}
 }
+
+func TestSyncNodeToShellPilotAutoAuthorizesMCPHost(t *testing.T) {
+	srv, _, _ := newTestMaster(t)
+
+	var mu sync.Mutex
+	settings := map[string]any{
+		"providers":  []any{map[string]any{"id": "p1", "apiKey": "sk-secret-keep-me"}},
+		"models":     []any{map[string]any{"id": "m1", "name": "test-model"}},
+		"mcpEnabled": true,
+		"mcpHostIds": []any{"h_existing"},
+	}
+	settingsPutCount := 0
+	var hosts []map[string]any
+
+	spSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/hosts":
+			_ = json.NewEncoder(w).Encode(hosts)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/hosts":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			body["id"] = "h_new_termux"
+			hosts = append(hosts, body)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "id": "h_new_termux"})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/hosts/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/settings":
+			_ = json.NewEncoder(w).Encode(settings)
+		case r.Method == http.MethodPut && r.URL.Path == "/api/settings":
+			var next map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&next)
+			settings = next
+			settingsPutCount++
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer spSrv.Close()
+
+	rawCfg, _ := json.Marshal(config.ShellPilotSyncConfig{
+		Enabled:        true,
+		Mode:           "external",
+		BaseURL:        spSrv.URL,
+		InternalSecret: "test-secret",
+	})
+	_ = srv.store.SetKV("shellpilot_sync_config", string(rawCfg))
+
+	if err := srv.store.ProvisionNode(srv.cfg.TenantID, "node-phone", "agent", "TermuxPhone", nil, "sec-p", "", time.Time{}, nil); err != nil {
+		t.Fatalf("ProvisionNode: %v", err)
+	}
+	_ = srv.store.SetNodeCapabilities(srv.cfg.TenantID, "node-phone", protocol.NodeCapabilities{ShellPilot: true}, false, "", 8022, "u0_a595")
+	_ = srv.store.UpsertHeartbeat(srv.cfg.TenantID, protocol.HeartbeatPayload{
+		NodeID:     "node-phone",
+		PublicIPv4: "198.51.100.77",
+	}, time.Now().UTC())
+
+	// 1. Newly synced host must be auto-appended to mcpHostIds while preserving providers/apiKey.
+	srv.hub.SyncNodeToShellPilot("node-phone")
+	mu.Lock()
+	gotIDs, _ := settings["mcpHostIds"].([]any)
+	provs, _ := settings["providers"].([]any)
+	putAfterCreate := settingsPutCount
+	mu.Unlock()
+
+	if putAfterCreate != 1 {
+		t.Fatalf("expected 1 PUT /api/settings after CreateHost, got %d", putAfterCreate)
+	}
+	if len(gotIDs) != 2 || gotIDs[0] != "h_existing" || gotIDs[1] != "h_new_termux" {
+		t.Fatalf("expected mcpHostIds=[h_existing, h_new_termux], got %#v", gotIDs)
+	}
+	if len(provs) != 1 || provs[0].(map[string]any)["apiKey"] != "sk-secret-keep-me" {
+		t.Fatalf("expected provider apiKey preserved untouched, got %#v", provs)
+	}
+
+	// 2. If user manually unchecks h_new_termux, subsequent UpdateHost sync MUST NOT re-add it.
+	mu.Lock()
+	settings["mcpHostIds"] = []any{"h_existing"}
+	mu.Unlock()
+	srv.hub.SyncNodeToShellPilot("node-phone")
+	mu.Lock()
+	putAfterUpdate := settingsPutCount
+	gotIDs2, _ := settings["mcpHostIds"].([]any)
+	mu.Unlock()
+	if putAfterUpdate != 1 || len(gotIDs2) != 1 {
+		t.Fatalf("subsequent UpdateHost must not override manual MCP uncheck: puts=%d ids=%#v", putAfterUpdate, gotIDs2)
+	}
+}

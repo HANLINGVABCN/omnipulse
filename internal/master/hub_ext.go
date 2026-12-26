@@ -664,6 +664,7 @@ func (h *Hub) BroadcastMeshWhitelist() {
 func (h *Hub) enrichConfigSync(nodeID string, p *protocol.ConfigSyncPayload) {
 	node, err := h.store.GetNodeByID(h.cfg.TenantID, nodeID)
 	fwAllowed := true
+	meshAllowed := true
 	if err == nil {
 		p.NodeRole = protocol.NormalizeNodeRole(node.NodeRole)
 		p.ProtectedLock = node.ProtectedLock
@@ -672,12 +673,17 @@ func (h *Hub) enrichConfigSync(nodeID string, p *protocol.ConfigSyncPayload) {
 		if sup, ok := node.ModuleSupport["firewall"]; ok && !sup.Supported {
 			fwAllowed = false
 		}
+		if sup, ok := node.ModuleSupport["mesh"]; ok && !sup.Supported {
+			meshAllowed = false
+		}
 	}
 	if kp := h.SSHKeyPair(); kp != nil && (node == nil || node.Capabilities.ShellPilot) {
 		p.SSHPublicKeys = []string{kp.PublicAuth}
 	}
-	if mc := h.buildMeshAgentConfig(nodeID); mc != nil {
-		p.MeshConfig = mc
+	if meshAllowed {
+		if mc := h.buildMeshAgentConfig(nodeID); mc != nil {
+			p.MeshConfig = mc
+		}
 	}
 	if fwAllowed && !h.isPendingFirstTakeover(nodeID) {
 		if fc := h.buildFirewallAgentConfig(nodeID, false); fc != nil {
@@ -1196,6 +1202,11 @@ func (h *Hub) buildProxyAgentConfig(nodeID string) *protocol.ProxyAgentConfig {
 }
 
 func (h *Hub) PushMeshNode(nodeID string) error {
+	if node, nErr := h.store.GetNodeByID(h.cfg.TenantID, nodeID); nErr == nil && node != nil {
+		if sup, ok := node.ModuleSupport["mesh"]; ok && !sup.Supported {
+			return nil
+		}
+	}
 	cfg := h.buildMeshAgentConfig(nodeID)
 	if cfg == nil {
 		cfg = &protocol.MeshAgentConfig{Enabled: false}
@@ -1208,6 +1219,14 @@ func (h *Hub) PushMeshNode(nodeID string) error {
 }
 
 func (h *Hub) PushFirewallNode(nodeID string, requireConfirm bool) error {
+	if node, nErr := h.store.GetNodeByID(h.cfg.TenantID, nodeID); nErr == nil && node != nil {
+		if protocol.NormalizeNodeRole(node.NodeRole) == protocol.NodeRoleDevice {
+			return nil
+		}
+		if sup, ok := node.ModuleSupport["firewall"]; ok && !sup.Supported {
+			return nil
+		}
+	}
 	if h.isPendingFirstTakeover(nodeID) {
 		if h.logger != nil {
 			h.logger.Info("deferring firewall push while first-time port auto-import is pending", "node_id", nodeID)
@@ -1699,6 +1718,13 @@ func (h *Hub) SyncNodeToShellPilot(nodeID string) {
 		_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
 			NodeID: nodeID, Target: "shellpilot", ExternalID: extID, SyncedAddr: syncedLabel,
 		})
+		h.shellPilotMCPMu.Lock()
+		mcpErr := cl.EnsureMCPHostAuthorized(ctx, extID)
+		h.shellPilotMCPMu.Unlock()
+		if mcpErr != nil && h.logger != nil {
+			h.logger.Warn("auto-enable shellpilot mcp host authorization failed",
+				"node_id", nodeID, "ext_id", extID, "error", mcpErr)
+		}
 	}
 }
 

@@ -318,12 +318,16 @@ func (m *Manager) Uninstall() error {
 	m.lastErr = ""
 	m.lastHash = ""
 	m.mu.Unlock()
-	if m.tsubasa != nil {
-		_ = m.tsubasa.Uninstall()
-	}
 	_ = os.Remove(filepath.Join(m.dataDir, "bin", "sing-box"))
 	_ = os.Remove(filepath.Join(m.dataDir, "singbox", "config.json"))
 	return nil
+}
+
+func (m *Manager) UninstallTsubasa() error {
+	if m.tsubasa == nil {
+		return nil
+	}
+	return m.tsubasa.Uninstall()
 }
 
 func (m *Manager) stopLocked() {

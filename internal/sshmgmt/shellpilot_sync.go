@@ -179,6 +179,47 @@ func (c *ShellPilotClient) DeleteHost(ctx context.Context, extID string) error {
 	return c.doJSON(ctx, http.MethodDelete, "/api/hosts/"+url.PathEscape(extID), nil, nil)
 }
 
+// EnsureMCPHostAuthorized adds hostID to ShellPilot's settings.mcpHostIds allowlist when
+// ShellPilot is configured with an explicit allowlist array (leaving null/"all hosts" untouched).
+// Intended to be called right after creating a brand-new synced host so newly enrolled nodes
+// are immediately ticked for MCP access without overriding later manual unchecks.
+func (c *ShellPilotClient) EnsureMCPHostAuthorized(ctx context.Context, hostID string) error {
+	hostID = strings.TrimSpace(hostID)
+	if hostID == "" {
+		return nil
+	}
+	var settings map[string]any
+	if err := c.doJSON(ctx, http.MethodGet, "/api/settings", nil, &settings); err != nil {
+		return err
+	}
+	if len(settings) == 0 {
+		return nil
+	}
+	// Safety check: ShellPilot's PUT /api/settings validates providers & models as arrays.
+	if _, ok := settings["providers"].([]any); !ok {
+		return nil
+	}
+	if _, ok := settings["models"].([]any); !ok {
+		return nil
+	}
+	rawIDs, exists := settings["mcpHostIds"]
+	if !exists || rawIDs == nil {
+		// null means "all hosts authorized" — preserve that behavior.
+		return nil
+	}
+	arr, ok := rawIDs.([]any)
+	if !ok {
+		return nil
+	}
+	for _, item := range arr {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) == hostID {
+			return nil
+		}
+	}
+	settings["mcpHostIds"] = append(arr, hostID)
+	return c.doJSON(ctx, http.MethodPut, "/api/settings", settings, nil)
+}
+
 func (c *ShellPilotClient) doJSON(ctx context.Context, method, path string, in any, out any) error {
 	var bodyReader io.Reader
 	if in != nil {

@@ -232,6 +232,14 @@ func (h *Hub) AutoImportListeningPorts(ctx context.Context, nodeID string) ([]pr
 // with zero saved public ports and inactive state (meaning we must scan & import its live
 // public ports BEFORE pushing nftables, so existing proxies/services are never cut off!).
 func (h *Hub) isPendingFirstTakeover(nodeID string) bool {
+	if node, nErr := h.store.GetNodeByID(h.cfg.TenantID, nodeID); nErr == nil && node != nil {
+		if protocol.NormalizeNodeRole(node.NodeRole) == protocol.NodeRoleDevice {
+			return false
+		}
+		if sup, ok := node.ModuleSupport["firewall"]; ok && !sup.Supported {
+			return false
+		}
+	}
 	fp, err := h.store.GetFirewallPolicy(nodeID)
 	if err != nil || fp == nil {
 		return false

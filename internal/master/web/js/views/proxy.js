@@ -131,8 +131,10 @@ function renderEnvBadges(sm, natRange, natCfg = null, publicIPv6 = '') {
       badges.push(`<span class="badge">sing-box 未安装 (0占用)</span>`);
     }
     if (sm.has_tsubasa) {
-      const tLabel = sm.tsubasa_version ? `Tsubasa v${sm.tsubasa_version}${sm.tsubasa_fec ? ' · ' + sm.tsubasa_fec : ''}` : 'Tsubasa 已安装';
-      badges.push(`<span class="badge accent mono" title="wire protocol v${sm.tsubasa_wire_proto || '?'}">${esc(tLabel)}</span>`);
+      const tVer = sm.tsubasa_version ? ` (v${sm.tsubasa_version}${sm.tsubasa_fec ? ' · ' + sm.tsubasa_fec : ''})` : '';
+      badges.push(`<span class="badge ok mono" title="wire protocol v${sm.tsubasa_wire_proto || '?'}">Tsubasa 已安装${esc(tVer)}</span>`);
+    } else {
+      badges.push(`<span class="badge">Tsubasa 未安装 (0占用)</span>`);
     }
   } else {
     if (natSum.short) {
@@ -1277,7 +1279,8 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       <span class="badge ok" title="sing-box 已内置拦截内网/EasyTier(10.66.0.0/16)/云元数据与 BitTorrent 流量">🛡️ 内网隔离 + 防 BT 路由</span>
       ${sm && sm.mem_total ? `<span class="muted mono">内存 ${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} · ${sm.cpu_cores || 1} 核</span>` : ''}
       <div class="btn-row" style="margin-left:auto">
-        ${sm?.has_singbox && !locked ? `<button id="btnUninstallSingbox" class="btn sm danger" title="停止代理并删除 sing-box 程序文件释放约 79MB 硬盘">🗑 卸载 sing-box</button>` : ''}
+        ${sm?.has_singbox && !locked ? `<button id="btnUninstallSingbox" class="btn sm danger" title="停止 sing-box 代理并删除程序文件释放约 79MB 硬盘">🗑 卸载 sing-box</button>` : ''}
+        ${sm?.has_tsubasa && !locked ? `<button id="btnUninstallTsubasa" class="btn sm danger" title="停止 Tsubasa 隧道并删除 tsubasa-tun 程序与备份文件，同步撤销防火墙 UDP 端口段">🗑 卸载 Tsubasa</button>` : ''}
         <button id="btnEditNatRange" class="btn sm">⚙️ NAT 入口与端口映射</button>
       </div>
     </div>
@@ -1595,7 +1598,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   const btnUninstSB = document.getElementById('btnUninstallSingbox');
   if (btnUninstSB) {
     btnUninstSB.onclick = async () => {
-      if (!confirm('确定停止该节点全部代理协议并删除 sing-box 程序文件（释放约 79MB 硬盘）吗？以后启用协议时可随时按需重新下载。')) return;
+      if (!confirm('确定停止该节点 sing-box 代理协议并删除 sing-box 程序文件（释放约 79MB 硬盘，不影响 Tsubasa）吗？以后启用协议时可随时按需重新下载。')) return;
       btnUninstSB.disabled = true; btnUninstSB.textContent = '卸载中...';
       try {
         await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/uninstall`, { method: 'POST' });
@@ -1603,6 +1606,22 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
         setTimeout(() => renderProxyView(container, ctx), 400);
       } catch (err) {
         btnUninstSB.disabled = false; btnUninstSB.textContent = '🗑 卸载 sing-box';
+        toast(err.message, 'err');
+      }
+    };
+  }
+
+  const btnUninstTsub = document.getElementById('btnUninstallTsubasa');
+  if (btnUninstTsub) {
+    btnUninstTsub.onclick = async () => {
+      if (!confirm('确定停止该节点的 Tsubasa 隧道并删除 tsubasa-tun 程序及备份文件吗？对应防火墙 UDP 端口段也将自动撤回，以后启用时可随时按需重新下载。')) return;
+      btnUninstTsub.disabled = true; btnUninstTsub.textContent = '卸载中...';
+      try {
+        await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/tsubasa/uninstall`, { method: 'POST' });
+        toast('Tsubasa 已停止并卸载清理', 'ok');
+        setTimeout(() => renderProxyView(container, ctx), 500);
+      } catch (err) {
+        btnUninstTsub.disabled = false; btnUninstTsub.textContent = '🗑 卸载 Tsubasa';
         toast(err.message, 'err');
       }
     };

@@ -1269,15 +1269,12 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 		},
 	}
 
-	exePath, err := os.Executable()
+	exePath, err := resolveSelfExecutablePath(a.cfg.Storage.DataDir)
 	if err != nil {
 		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
 			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "cannot resolve executable: " + err.Error(),
 		})
 		return
-	}
-	if realPath, rErr := filepath.EvalSymlinks(exePath); rErr == nil {
-		exePath = realPath
 	}
 
 	// Stream OTA binary directly to a unique temp path on disk (with Range resume) instead of buffering 20-40MB in RAM,
@@ -1391,11 +1388,35 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 	a.stopAllProfiles()
 	a.DetachSubsystemsForOTA()
 
+	execArgs := make([]string, 0, len(os.Args)+1)
+	execArgs = append(execArgs, exePath)
+	if len(os.Args) > 1 {
+		rest := os.Args[1:]
+		if len(rest) > 0 && rest[0] == exePath {
+			rest = rest[1:]
+		}
+		execArgs = append(execArgs, rest...)
+	}
+
 	var execErr error
 	for try := 0; try < 3; try++ {
-		execErr = syscall.Exec(exePath, os.Args, os.Environ())
+		execErr = syscall.Exec(exePath, execArgs, os.Environ())
 		if execErr == nil {
 			return
+		}
+		// Google Play Termux enforces Android W^X SELinux (EACCES on direct execve in app data dir);
+		// re-execute through Android's dynamic linker64 exactly as termux-exec does.
+		if errors.Is(execErr, syscall.EACCES) && (runtime.GOOS == "android" || DetectPlatformEnv() == "termux") {
+			for _, linker := range []string{"/system/bin/linker64", "/apex/com.android.runtime/bin/linker64"} {
+				if _, sErr := os.Stat(linker); sErr == nil {
+					linkerArgs := append([]string{exePath, exePath}, execArgs[1:]...)
+					if lErr := syscall.Exec(linker, linkerArgs, os.Environ()); lErr == nil {
+						return
+					} else {
+						execErr = lErr
+					}
+				}
+			}
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
@@ -1435,19 +1456,19 @@ func (a *Agent) handleSelfUninstall(cmdID string) {
 	}
 
 	// Non-root user install (or legacy root install without path trigger)
-	exePath, _ := os.Executable()
-	if realPath, err := filepath.EvalSymlinks(exePath); err == nil {
-		exePath = realPath
-	}
+	exePath, _ := resolveSelfExecutablePath(dataDir)
 	homeDir, _ := os.UserHomeDir()
 	// Termux self-uninstall
 	if DetectPlatformEnv() == "termux" && homeDir != "" {
 		termuxBase := filepath.Join(homeDir, ".omnipulse")
 		cleanCmd := fmt.Sprintf("sleep 1; rm -rf %q", termuxBase)
-		shellBin := "/bin/sh"
-		if p := strings.TrimSpace(os.Getenv("PREFIX")); p != "" {
-			if _, err := os.Stat(filepath.Join(p, "bin", "sh")); err == nil {
-				shellBin = filepath.Join(p, "bin", "sh")
+		shellBin := "/system/bin/sh"
+		if _, err := os.Stat(shellBin); err != nil {
+			shellBin = "/bin/sh"
+			if p := strings.TrimSpace(os.Getenv("PREFIX")); p != "" {
+				if _, err := os.Stat(filepath.Join(p, "bin", "sh")); err == nil {
+					shellBin = filepath.Join(p, "bin", "sh")
+				}
 			}
 		}
 		c := exec.Command(shellBin, "-c", cleanCmd)
@@ -1526,6 +1547,77 @@ func VerifyReleaseArtifact(ctx context.Context, url, expectedSHA256, destPath st
 	return os.Rename(tmp, destPath)
 }
 
+func isAndroidSystemLinker(p string) bool {
+	if p == "" {
+		return false
+	}
+	base := filepath.Base(p)
+	if base == "linker" || base == "linker64" {
+		return true
+	}
+	return strings.HasPrefix(p, "/apex/") || strings.HasPrefix(p, "/system/bin/linker")
+}
+
+// resolveSelfExecutablePath returns the real writable binary path of the running Agent.
+// On Android/Termux (especially Google Play Termux under Android W^X), os.Executable() can
+// resolve /proc/self/exe to /apex/com.android.runtime/bin/linker64 on a read-only partition.
+func resolveSelfExecutablePath(dataDir string) (string, error) {
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		resolved := exe
+		if r, rErr := filepath.EvalSymlinks(exe); rErr == nil && r != "" {
+			resolved = r
+		}
+		if !isAndroidSystemLinker(resolved) {
+			return resolved, nil
+		}
+	}
+	if len(os.Args) > 0 {
+		arg0 := strings.TrimSpace(os.Args[0])
+		var cand string
+		switch {
+		case arg0 == "":
+		case filepath.IsAbs(arg0):
+			cand = arg0
+		case strings.Contains(arg0, string(os.PathSeparator)):
+			if abs, err := filepath.Abs(arg0); err == nil {
+				cand = abs
+			}
+		default:
+			if looked, err := exec.LookPath(arg0); err == nil {
+				cand = looked
+			}
+		}
+		if cand != "" {
+			if r, err := filepath.EvalSymlinks(cand); err == nil && r != "" {
+				cand = r
+			}
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() && !isAndroidSystemLinker(cand) {
+				return cand, nil
+			}
+		}
+	}
+	var cands []string
+	if strings.TrimSpace(dataDir) != "" {
+		cleaned := strings.TrimRight(strings.TrimSpace(dataDir), "/")
+		cands = append(cands,
+			filepath.Join(filepath.Dir(cleaned), "omnipulse"),
+			filepath.Join(cleaned, "omnipulse"),
+		)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cands = append(cands,
+			filepath.Join(home, ".omnipulse", "omnipulse"),
+			filepath.Join(home, ".local", "bin", "omnipulse"),
+		)
+	}
+	for _, c := range cands {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() && !isAndroidSystemLinker(c) {
+			return c, nil
+		}
+	}
+	return os.Executable()
+}
+
 func (a *Agent) selfBinarySHA256() string {
 	a.hbSlowMu.Lock()
 	cached := a.binarySHA256
@@ -1533,12 +1625,9 @@ func (a *Agent) selfBinarySHA256() string {
 	if cached != "" {
 		return cached
 	}
-	exe, err := os.Executable()
+	exe, err := resolveSelfExecutablePath(a.cfg.Storage.DataDir)
 	if err != nil {
 		return ""
-	}
-	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = resolved
 	}
 	raw, err := os.ReadFile(exe)
 	if err != nil {

@@ -246,7 +246,46 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 					if err := a.proxyMgr.Uninstall(); err != nil {
 						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: err.Error()}
 					} else {
-						a.updateCachedHubConfig(func(c *cachedHubConfig) { c.ProxyConfig = nil })
+						a.updateCachedHubConfig(func(c *cachedHubConfig) {
+							if c.ProxyConfig == nil {
+								return
+							}
+							var kept []protocol.ProxyAgentInbound
+							for _, inb := range c.ProxyConfig.Inbounds {
+								if inb.Protocol == "tsubasa" {
+									kept = append(kept, inb)
+								}
+							}
+							c.ProxyConfig.Inbounds = kept
+							if len(kept) == 0 {
+								c.ProxyConfig = nil
+							}
+						})
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, OK: true, BodyBase64: base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`))}
+						go func() { _ = a.sendHeartbeat() }()
+					}
+				} else if req.Method == "tsubasa_uninstall" && a.proxyMgr != nil {
+					if a.isProtectedLocked() {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "节点已开启高敏保护锁，拒绝卸载 Tsubasa"}
+					} else if err := a.proxyMgr.UninstallTsubasa(); err != nil {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: err.Error()}
+					} else {
+						a.updateCachedHubConfig(func(c *cachedHubConfig) {
+							if c.ProxyConfig == nil {
+								return
+							}
+							var kept []protocol.ProxyAgentInbound
+							for _, inb := range c.ProxyConfig.Inbounds {
+								if inb.Protocol == "tsubasa" {
+									continue
+								}
+								kept = append(kept, inb)
+							}
+							c.ProxyConfig.Inbounds = kept
+							if len(kept) == 0 {
+								c.ProxyConfig = nil
+							}
+						})
 						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, OK: true, BodyBase64: base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`))}
 						go func() { _ = a.sendHeartbeat() }()
 					}

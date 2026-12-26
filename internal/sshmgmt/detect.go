@@ -3,6 +3,7 @@ package sshmgmt
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -125,6 +126,25 @@ func pickPrimarySSHPort(listeners []protocol.SSHListener) int {
 }
 
 func detectSSHUser() string {
+	if isTermuxEnv() {
+		if env := strings.TrimSpace(os.Getenv("USER")); env != "" && env != "android" {
+			return env
+		}
+		for _, idBin := range []string{"/system/bin/id", "id"} {
+			if out, err := exec.Command(idBin, "-un").Output(); err == nil {
+				if n := strings.TrimSpace(string(out)); n != "" && n != "android" {
+					return n
+				}
+			}
+		}
+		if uid := os.Getuid(); uid >= 10000 {
+			userNum := uid / 100000
+			appID := (uid % 100000) - 10000
+			if appID >= 0 {
+				return fmt.Sprintf("u%d_a%d", userNum, appID)
+			}
+		}
+	}
 	name := ""
 	if u, err := user.Current(); err == nil {
 		name = strings.TrimSpace(u.Username)
