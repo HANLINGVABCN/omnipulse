@@ -136,7 +136,7 @@ async function ensureAuthAlive(maxAgeMs = 15000) {
   try {
     const st = await api('/api/auth/status', { skipAuth: true, skipNavAbort: true, timeoutMs: 5000 });
     if (st && st.authenticated) {
-      if (st.token) { setToken(st.token); syncEmbedSession(); }
+      if (st.token) { setToken(st.token); }
       lastAuthCheckAt = Date.now();
       return true;
     }
@@ -358,7 +358,6 @@ async function doLogin() {
     setToken(res.token);
     markAuthenticated();
     lastAuthCheckAt = Date.now();
-    syncEmbedSession();
     hideLogin();
     await bootAfterAuth();
   } catch (err) {
@@ -1011,7 +1010,6 @@ async function bootAfterAuth() {
   markAuthenticated();
   lastAuthCheckAt = Date.now();
   booted = true;
-  syncEmbedSession();
 
   // Sync saved server theme, work mode & header stats in parallel without blocking initial route render
   api('/api/ui/prefs').then(async prefs => {
@@ -1251,25 +1249,25 @@ async function main() {
   document.getElementById('btnLogout').onclick = async () => {
     await api('/api/logout', { method: 'POST', skipAuth: true }).catch(() => {});
     markUnauthenticated();
-    syncEmbedSession();
     resetEmbedPanes();
     showLogin(false, '');
   };
 
   const probeAuthAndBoot = async (attempt = 0) => {
+    let st = null;
     try {
-      const st = await api('/api/auth/status', { skipAuth: true, skipNavAbort: true, timeoutMs: 4500 });
-      if (st && st.authenticated) {
-        if (st.token) { setToken(st.token); syncEmbedSession(); }
-        await bootAfterAuth();
-        return;
-      }
-      if (st && st.authenticated === false) {
-        showLogin(false, '');
-        return;
-      }
+      st = await api('/api/auth/status', { skipAuth: true, skipNavAbort: true, timeoutMs: 4500 });
     } catch {
       // Transient 502/503/network error (e.g. Master restarting right after OTA upgrade)
+    }
+    if (st && st.authenticated) {
+      if (st.token) setToken(st.token);
+      await bootAfterAuth();
+      return;
+    }
+    if (st && st.authenticated === false) {
+      showLogin(false, '');
+      return;
     }
     const maxRetries = 15;
     if (paneDynamic) {

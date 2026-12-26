@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ type webAssetBundle struct {
 	appCSS        []byte
 	hashes        map[string]string // "/js/app.js" -> "a1b2c3d4"
 	importMapHTML string            // <script type="importmap">...</script>
+	importMapHash string            // base64 sha256 hash for CSP script-src
 }
 
 var (
@@ -110,6 +112,8 @@ func getWebAssetBundle() *webAssetBundle {
 			if err == nil {
 				safe := strings.ReplaceAll(string(payload), "</", `<\/`)
 				b.importMapHTML = `<script type="importmap">` + safe + `</script>`
+				hSum := sha256.Sum256([]byte(safe))
+				b.importMapHash = base64.StdEncoding.EncodeToString(hSum[:])
 			}
 		}
 		webBundle = b
@@ -599,9 +603,6 @@ func (s *Server) renderIndexHTML(raw []byte, urlPath string) []byte {
 	html = strings.Replace(html, swatchNeedle, swatchRepl, 1)
 
 	bundle := getWebAssetBundle()
-	if bundle.importMapHTML != "" {
-		html = strings.Replace(html, `<!--OMNIPULSE_IMPORTMAP-->`, bundle.importMapHTML, 1)
-	}
 	for _, assetPath := range []string{
 		"/favicon.ico",
 		"/icons/icon.svg",
@@ -617,6 +618,9 @@ func (s *Server) renderIndexHTML(raw []byte, urlPath string) []byte {
 		if verURL != assetPath {
 			html = strings.ReplaceAll(html, `"`+assetPath+`"`, `"`+verURL+`"`)
 		}
+	}
+	if bundle.importMapHTML != "" {
+		html = strings.Replace(html, `<!--OMNIPULSE_IMPORTMAP-->`, bundle.importMapHTML, 1)
 	}
 
 	return []byte(html)

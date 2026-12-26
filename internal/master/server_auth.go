@@ -16,7 +16,16 @@ import (
 )
 
 // Strict Zero-Leak CSP: completely blocks external fonts, Google telemetry, or CDN scripts.
-const strictCSP = "default-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self';"
+// The inline <script type="importmap"> is explicitly allowlisted by its exact SHA-256 hash.
+func strictCSPHeader() string {
+	b := getWebAssetBundle()
+	scriptSrc := "'self'"
+	if b != nil && b.importMapHash != "" {
+		scriptSrc = "'self' 'sha256-" + b.importMapHash + "'"
+	}
+	return "default-src 'self'; script-src " + scriptSrc + "; worker-src 'self'; manifest-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self';"
+}
+
 const embedCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'self'; base-uri 'self';"
 const oauthCSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; form-action 'self' https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; base-uri 'self';"
 
@@ -117,7 +126,7 @@ func (s *Server) Handler() http.Handler {
 		} else if isMCPOAuthAuthorizePath(r.URL.Path) {
 			w.Header().Set("Content-Security-Policy", oauthCSP)
 		} else {
-			w.Header().Set("Content-Security-Policy", strictCSP)
+			w.Header().Set("Content-Security-Policy", strictCSPHeader())
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")

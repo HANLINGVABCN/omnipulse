@@ -133,8 +133,12 @@ func TestWebAssetImportMapAndBundledCSS(t *testing.T) {
 	if !strings.Contains(body, `<script type="importmap">`) {
 		t.Fatalf("index.html missing injected importmap")
 	}
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "'sha256-") {
+		t.Fatalf("expected CSP script-src sha256 hash for inline importmap, got %q", csp)
+	}
 	for _, want := range []string{
 		`"/js/api.js":"/js/api.js?v=`,
+		`"/js/app.js":"/js/app.js?v=`,
 		`"/js/views/nodes.js":"/js/views/nodes.js?v=`,
 		`href="/css/app.css?v=`,
 		`href="/css/themes.css?v=`,
