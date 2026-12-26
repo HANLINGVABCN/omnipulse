@@ -1,8 +1,8 @@
-import { api, closeModal, esc, navigateTo, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, toast } from '../../api.js?v=81';
-import { fwState, fwStateBadge, setCountdownTimer, stopCountdown } from './state.js?v=108';
-import { bindInlineRemarkEditors, openAddWhitelistModal, openEditWhitelistExpiryModal, renderEditableRemarkCell, wlEntryKindTags, wlExpiryBadge, wlOriginBadge } from './whitelist.js?v=108';
-import { openAddBlacklistModal, renderBLPoolPane } from './blacklist.js?v=108';
-import { bindThreatQuickActions, renderThreatEventsWorkbench } from './blacklist_events.js?v=108';
+import { api, closeModal, esc, navigateTo, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, toast } from '../../api.js';
+import { fwState, fwStateBadge, setCountdownTimer, stopCountdown } from './state.js';
+import { bindInlineRemarkEditors, openAddWhitelistModal, openEditWhitelistExpiryModal, renderEditableRemarkCell, wlEntryKindTags, wlExpiryBadge, wlOriginBadge } from './whitelist.js';
+import { openAddBlacklistModal, renderBLPoolPane } from './blacklist.js';
+import { bindThreatQuickActions, renderThreatEventsWorkbench } from './blacklist_events.js';
 
 let fwRulesSubTab = 'events'; // 'events' | 'policy' | 'blacklist'
 

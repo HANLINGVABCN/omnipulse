@@ -1,9 +1,9 @@
-import { syncHashRoute, toast } from '../api.js?v=81';
-import { fwState, stopCountdown } from './firewall/state.js?v=108';
-import { renderBanPolicyPage, renderFirewallOverviewPage } from './firewall/overview.js?v=110';
-import { renderGlobalWhitelistPage } from './firewall/whitelist.js?v=108';
-import { renderBlacklistPage } from './firewall/blacklist.js?v=108';
-import { renderFirewallNodePage } from './firewall/node_detail.js?v=108';
+import { syncHashRoute, toast } from '../api.js';
+import { fwState, stopCountdown } from './firewall/state.js';
+import { renderBanPolicyPage, renderFirewallOverviewPage } from './firewall/overview.js';
+import { renderGlobalWhitelistPage } from './firewall/whitelist.js';
+import { renderBlacklistPage } from './firewall/blacklist.js';
+import { renderFirewallNodePage } from './firewall/node_detail.js';
 
 export function openFirewallSubView(mode = 'overview') {
   stopCountdown();

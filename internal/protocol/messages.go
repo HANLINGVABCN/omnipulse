@@ -15,12 +15,6 @@ const (
 	HeaderTimestamp = "X-OmniPulse-Timestamp"
 	HeaderNonce     = "X-OmniPulse-Nonce"
 	HeaderSignature = "X-OmniPulse-Signature"
-
-	// Legacy GeoPulse header fallbacks for smooth interoperability.
-	LegacyHeaderNodeID    = "X-GeoPulse-Node-ID"
-	LegacyHeaderTimestamp = "X-GeoPulse-Timestamp"
-	LegacyHeaderNonce     = "X-GeoPulse-Nonce"
-	LegacyHeaderSignature = "X-GeoPulse-Signature"
 )
 
 type MessageType string
@@ -138,7 +132,7 @@ func EvaluateNodeModules(role string, sm *SysMetrics) map[string]ModuleSupport {
 		"docker":       {Supported: true},
 		"drive":        {Supported: true},
 		"ip_care":      {Supported: true},
-		"shellpilot":   {Supported: true},
+		"ssh":          {Supported: true},
 	}
 
 	// 1. Role-based baseline rules (personal terminal "device" vs production "server")
@@ -175,7 +169,7 @@ func EvaluateNodeModules(role string, sm *SysMetrics) map[string]ModuleSupport {
 		out["sites"] = ModuleSupport{Supported: false, Reason: "Android Termux 移动端不支持 Caddy 网站托管"}
 		out["docker"] = ModuleSupport{Supported: false, Reason: "Android Termux 环境不支持 Docker 守护进程"}
 		out["drive"] = ModuleSupport{Supported: true, Detail: "仅限 Termux 用户目录 ($HOME)"}
-		out["shellpilot"] = ModuleSupport{Supported: true, Detail: "通过 WSS 反向隧道连接本地 Termux sshd (默认 8022)"}
+		out["ssh"] = ModuleSupport{Supported: true, Detail: "通过 WSS 反向隧道连接本地 Termux sshd (默认 8022)"}
 		return out
 
 	case "wsl":
@@ -238,31 +232,43 @@ type NodeCapabilities struct {
 	ProxyDeploy bool `json:"proxy_deploy"`
 	Sites       bool `json:"sites"`
 	Docker      bool `json:"docker"`
-	ShellPilot  bool `json:"shellpilot"`
+	SSH         bool `json:"ssh"`
 }
 
 // UnmarshalJSON defaults Sites and Docker to true for legacy records created before
-// those two fields existed in NodeCapabilities JSON.
+// those two fields existed in NodeCapabilities JSON, and silently reads legacy SSH keys.
 func (c *NodeCapabilities) UnmarshalJSON(data []byte) error {
 	type alias NodeCapabilities
-	aux := alias{
-		Sites:  true,
-		Docker: true,
+	aux := struct {
+		alias
+		SSH    *bool `json:"ssh"`
+		Legacy *bool `json:"shellpilot"`
+	}{
+		alias: alias{
+			Sites:  true,
+			Docker: true,
+		},
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	*c = NodeCapabilities(aux)
+	res := NodeCapabilities(aux.alias)
+	if aux.SSH != nil {
+		res.SSH = *aux.SSH
+	} else if aux.Legacy != nil {
+		res.SSH = *aux.Legacy
+	}
+	*c = res
 	return nil
 }
 
 // RequiresManagedPrivilege reports whether any enabled capability needs host-level
 // managed privileges (root when installed via sudo) instead of the locked-down
 // unprivileged `omnipulse` service account (ProtectHome=yes, no home directory).
-// ShellPilot is included because automatic authorized_keys injection needs write
+// SSH is included because automatic authorized_keys injection needs write
 // access to the login user's ~/.ssh directory.
 func (c NodeCapabilities) RequiresManagedPrivilege() bool {
-	return c.Mesh || c.Firewall || c.Drive || c.ProxyDeploy || c.ShellPilot
+	return c.Mesh || c.Firewall || c.Drive || c.ProxyDeploy || c.SSH
 }
 
 // PrivilegeTier returns "managed" when any enabled capability requires host-level
@@ -1082,7 +1088,7 @@ type CommandAckPayload struct {
 
 // TunnelFramePayload multiplexes full-duplex loopback TCP streams (e.g. SSH to 127.0.0.1:<port>)
 // over the existing outbound Agent <-> Master WSS connection so all control-plane features
-// (monitoring, firewall, drive, WebDAV, Web SSH & ShellPilot) share one unified encrypted tunnel.
+// (monitoring, firewall, drive, WebDAV & Web SSH) share one unified encrypted tunnel.
 type TunnelFramePayload struct {
 	StreamID   string `json:"stream_id"`
 	Kind       string `json:"kind"` // "open" | "open_ok" | "data" | "close"

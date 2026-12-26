@@ -1,7 +1,7 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=81';
-import { renderPlatformRoleBadges } from '../capabilities.js?v=2';
-import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=104';
-import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js?v=2';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js';
+import { renderPlatformRoleBadges } from '../capabilities.js';
+import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js';
+import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js';
 
 let selectedNodeDetailID = '';
 let nodeDetailTab = 'status'; // 'status' | 'overview' | 'config'
@@ -93,7 +93,7 @@ function isNodeAlert(n, ipHealth, ssh, fw, ota, m) {
   if (ipHealth?.cn_locked || ipHealth?.high_risk) return true;
   if (fw.state === 'rolled_back' || fw.state === 'pending_confirm') return true;
   if (ota && ota.update_available && n.status === 'online') return true;
-  if (n.capabilities?.shellpilot && ssh.state && !['online', 'connecting', 'pending', 'disabled'].includes(ssh.state)) return true;
+  if (n.capabilities?.ssh && ssh.state && !['online', 'connecting', 'pending', 'disabled'].includes(ssh.state)) return true;
   if (n.status === 'online' && (m.cpuPct >= 85 || m.memPct >= 85 || m.diskPct >= 85)) return true;
   return false;
 }
@@ -309,8 +309,8 @@ async function renderNodeListPage(container, ctx) {
             }, [2000, 5000, 9000, 14000, 20000]);
           } catch (err) { toast(err.message, 'err'); }
         } else if (act === 'resync-ssh') {
-          await api('/api/integrations/shellpilot/sync', { method: 'POST' });
-          toast('已重新下发公钥并同步至 SSH 终端', 'ok');
+          await api(`/api/nodes/${encodeURIComponent(id)}/capability-toggle`, { method: 'POST', json: { module: 'ssh', enabled: true } });
+          toast('已重新下发免密公钥并刷新 SSH 连接状态', 'ok');
           scheduleFollowUpRefresh('nodes-ssh', () => renderNodesView(container, ctx), [1500, 4500]);
         } else if (act === 'del') {
           await confirmAndDeleteNode(id, async () => {
@@ -463,7 +463,7 @@ async function renderNodeListPage(container, ctx) {
           const sshPort = ssh.ssh_port || n.ssh_port || 0;
           const linkKind = sshViaTunnel ? sshTunnelLabel : (ssh.via_mesh ? '私网' : '公网');
           let sshStrip = '';
-          if (ssh.state === 'disabled' || (!n.capabilities?.shellpilot)) {
+          if (ssh.state === 'disabled' || (!n.capabilities?.ssh)) {
             sshStrip = `<span class="muted">SSH 自动托管未开启</span>`;
           } else if (ssh.auto_pending && !ssh.host_id) {
             sshStrip = `<span>⏳ SSH 等待上线自动探测端口与用户</span>`;
@@ -809,7 +809,7 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
           <label class="check-item"><input type="checkbox" id="capProxy" ${caps.proxy_deploy ? 'checked' : ''}> 🚀 一键代理协议部署</label>
           <label class="check-item"><input type="checkbox" id="capSites" ${caps.sites !== false ? 'checked' : ''}> 🌐 多机网站托管</label>
           <label class="check-item"><input type="checkbox" id="capDocker" ${caps.docker !== false ? 'checked' : ''}> 🐳 Docker 容器管理</label>
-          <label class="check-item"><input type="checkbox" id="capSSH" ${caps.shellpilot ? 'checked' : ''}> 💻 自动同步至内置 SSH 终端</label>
+          <label class="check-item"><input type="checkbox" id="capSSH" ${caps.ssh ? 'checked' : ''}> 💻 内置 SSH 终端免密托管</label>
         </div>
         <label class="check-item" style="margin-top:10px;border-color:var(--ui-warn)">
           <input type="checkbox" id="capLock" ${n.protected_lock ? 'checked' : ''}> 🔒 高敏保护锁（硬锁定禁止改写组网 / 防火墙 / 代理协议）
@@ -969,7 +969,7 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
             proxy_deploy: document.getElementById('capProxy').checked,
             sites: document.getElementById('capSites').checked,
             docker: document.getElementById('capDocker').checked,
-            shellpilot: document.getElementById('capSSH').checked,
+            ssh: document.getElementById('capSSH').checked,
           },
         },
       });
@@ -1133,7 +1133,7 @@ async function openProvisionModal(container, ctx) {
           proxy_deploy: card.querySelector('#cProxy').checked,
           sites: card.querySelector('#cSites').checked,
           docker: card.querySelector('#cDocker').checked,
-          shellpilot: card.querySelector('#cSSH').checked,
+          ssh: card.querySelector('#cSSH').checked,
         },
       },
     });

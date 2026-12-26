@@ -24,7 +24,7 @@ make build-all
 # 4. Frontend JS strict syntax check
 for f in internal/master/web/js/*.js internal/master/web/js/views/*.js; do
   case "$f" in
-    *preboot.js|*embed-drive-bridge.js|*embed-shellpilot-bridge.js)
+    *preboot.js|*embed-drive-bridge.js)
       node --check "$f"
       ;;
     *)
@@ -36,7 +36,7 @@ done
 
 ## Conventions
 
-- **Cache busting**: Versioned static assets under `internal/master/web/` are served with `Cache-Control: public, max-age=31536000, immutable`. Whenever you edit any CSS/JS asset under `internal/master/web/`, bump the `?v=NN` query version consistently across `internal/master/web/`.
+- **Cache busting**: Static assets under `internal/master/web/` are automatically SHA256-versioned by `server_web.go` (via native `<script type="importmap">` and HTML asset rewriting) with `Cache-Control: public, max-age=31536000, immutable`. Do not add manual `?v=` stamps to ES module imports.
 - **WebDAV stability**: Keep existing WebDAV authentication and mount workflows intact; rely on IP/device ban policies rather than breaking WebDAV client compatibility.
 - **Mesh relay policy**: Mesh nodes connect only to manually designated `relay` peers.
 - **Commit style**: Use clear Conventional Commit prefixes (`feat:`, `fix:`, `perf:`, `ui:`, `docs:`, `chore:`).

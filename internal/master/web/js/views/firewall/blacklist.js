@@ -1,7 +1,7 @@
-import { api, closeModal, esc, showModal, toast } from '../../api.js?v=81';
-import { fmtBLReasonShort, fmtExpiryShort, fwState } from './state.js?v=108';
-import { renderBLArchivePane } from './blacklist_archive.js?v=108';
-import { renderBLEventsPane } from './blacklist_events.js?v=108';
+import { api, closeModal, esc, showModal, toast } from '../../api.js';
+import { fmtBLReasonShort, fmtExpiryShort, fwState } from './state.js';
+import { renderBLArchivePane } from './blacklist_archive.js';
+import { renderBLEventsPane } from './blacklist_events.js';
 
 let blPage = 1;
 let blQuery = '';

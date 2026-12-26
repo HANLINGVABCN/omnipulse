@@ -750,7 +750,7 @@ func matchPerDriveWebDAVRoute(reqPath string) (byID bool, key string, prefix str
 		return true, parts[1], "/drive-id/" + parts[1] + "/webdav", true
 	}
 	if len(parts) >= 2 && parts[0] != "" && parts[1] == "webdav" {
-		if parts[0] == "api" || parts[0] == "embed" || parts[0] == "shellpilot" || parts[0] == "ws" || parts[0] == "dl" || parts[0] == "install" {
+		if parts[0] == "api" || parts[0] == "embed" || parts[0] == "mcp" || parts[0] == "ws" || parts[0] == "dl" || parts[0] == "install" {
 			return false, "", "", false
 		}
 		return false, parts[0], "/" + parts[0] + "/webdav", true

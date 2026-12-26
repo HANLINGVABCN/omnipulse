@@ -49,11 +49,6 @@ function syncRenewedTokenFromResponse(res) {
   if (getToken() !== renewed) {
     setToken(renewed);
   }
-  try {
-    if (localStorage.getItem("geopulse_session") !== renewed) {
-      localStorage.setItem("geopulse_session", renewed);
-    }
-  } catch {}
 }
 
 function make401Error() {

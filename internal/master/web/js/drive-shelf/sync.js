@@ -1,4 +1,4 @@
-import { api, toast } from '../api.js?v=81';
+import { api, toast } from '../api.js';
 import {
   BOOKMARKS_KEY,
   RECENT_KEY,
@@ -15,13 +15,13 @@ import {
   saveJSON,
   shelfHooks,
   shelfState,
-} from './state.js?v=113';
+} from './state.js';
 import {
   broadcastCrossTransfersToEmbed,
   broadcastShelfSync,
   fetchArchiveJobs,
   fetchTransferJobs,
-} from './jobs.js?v=113';
+} from './jobs.js';
 
 export function applyExternalShelfState(nextItems, nextBookmarks, nextUpdatedAt, persistLocal = false) {
   const prevSig = JSON.stringify({ items: shelfState.items, bookmarks: shelfState.bookmarks });

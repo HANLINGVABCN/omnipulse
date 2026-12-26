@@ -11,10 +11,10 @@ import (
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
 
-func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
+func TestSSHCapabilityPrivilegeTier(t *testing.T) {
 	srv, ts, tok := newTestMaster(t)
 
-	// 1. Protected node with ONLY IPCare + ShellPilot (no mesh/firewall/drive/proxy)
+	// 1. Protected node with ONLY IPCare + SSH (no mesh/firewall/drive/proxy)
 	// must be provisioned as "managed" so root/sudo installs do not drop to the locked
 	// `omnipulse` user (ProtectHome=yes) and break automatic authorized_keys injection.
 	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/nodes/provision", map[string]any{
@@ -27,7 +27,7 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 			"drive":        false,
 			"ip_care":      true,
 			"proxy_deploy": false,
-			"shellpilot":   true,
+			"ssh":          true,
 		},
 	})
 	if code != http.StatusCreated {
@@ -38,7 +38,7 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 		t.Fatalf("unmarshal provision: %v", err)
 	}
 	if prov.PrivilegeTier != "managed" {
-		t.Fatalf("expected PrivilegeTier=managed when shellpilot=true, got %q", prov.PrivilegeTier)
+		t.Fatalf("expected PrivilegeTier=managed when ssh=true, got %q", prov.PrivilegeTier)
 	}
 	resp, err := http.Get(prov.InstallURL)
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -53,7 +53,7 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 		t.Fatalf("expected managed install script to include automatic nftables dependency check/install")
 	}
 
-	// 2. Pure IPCare/probe node without ShellPilot or other managed caps stays "nonroot".
+	// 2. Pure IPCare/probe node without SSH or other managed caps stays "nonroot".
 	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/nodes/provision", map[string]any{
 		"node_id":        "probe-only-node",
 		"alias":          "Probe-Only",
@@ -64,7 +64,7 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 			"drive":        false,
 			"ip_care":      true,
 			"proxy_deploy": false,
-			"shellpilot":   false,
+			"ssh":          false,
 		},
 	})
 	if code != http.StatusCreated {
@@ -87,7 +87,7 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 		t.Fatalf("expected PRIV_TIER=\"nonroot\" in probe-only install script")
 	}
 
-	// 3. Enabling ShellPilot later via capabilities API upgrades stored privilege_tier to "managed".
+	// 3. Enabling SSH later via capabilities API upgrades stored privilege_tier to "managed".
 	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/nodes/probe-only-node/capabilities", map[string]any{
 		"capabilities": map[string]bool{
 			"mesh":         false,
@@ -95,7 +95,7 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 			"drive":        false,
 			"ip_care":      true,
 			"proxy_deploy": false,
-			"shellpilot":   true,
+			"ssh":          true,
 		},
 	})
 	if code != http.StatusOK {
@@ -106,15 +106,15 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 		t.Fatalf("GetNodeByID: %v", err)
 	}
 	if updated.PrivilegeTier != "managed" {
-		t.Fatalf("expected updated PrivilegeTier=managed after enabling shellpilot, got %q", updated.PrivilegeTier)
+		t.Fatalf("expected updated PrivilegeTier=managed after enabling ssh, got %q", updated.PrivilegeTier)
 	}
 
-	// 4. Legacy node stored with privilege_tier="nonroot" + shellpilot=true still gets PRIV_TIER="managed" on install script fetch.
+	// 4. Legacy node stored with privilege_tier="nonroot" + ssh=true still gets PRIV_TIER="managed" on install script fetch.
 	legacyToken := "99a27dfe6d397733a1759d834771c691b7e5da3f0865ef1e"
-	if err := srv.store.ProvisionNode(srv.cfg.TenantID, "legacy-sp-node", "agent", "Legacy-SP", nil, "secret-legacy", hashInstallToken(legacyToken), time.Now().UTC().Add(30*time.Minute), nil); err != nil {
+	if err := srv.store.ProvisionNode(srv.cfg.TenantID, "legacy-ssh-node", "agent", "Legacy-SSH", nil, "secret-legacy", hashInstallToken(legacyToken), time.Now().UTC().Add(30*time.Minute), nil); err != nil {
 		t.Fatalf("ProvisionNode legacy: %v", err)
 	}
-	if err := srv.store.SetNodeCapabilities(srv.cfg.TenantID, "legacy-sp-node", protocol.NodeCapabilities{IPCare: true, ShellPilot: true}, true, "nonroot", 0, ""); err != nil {
+	if err := srv.store.SetNodeCapabilities(srv.cfg.TenantID, "legacy-ssh-node", protocol.NodeCapabilities{IPCare: true, SSH: true}, true, "nonroot", 0, ""); err != nil {
 		t.Fatalf("SetNodeCapabilities legacy: %v", err)
 	}
 	resp3, err := http.Get(ts.URL + "/install/" + legacyToken)
@@ -124,6 +124,6 @@ func TestShellPilotCapabilityPrivilegeTier(t *testing.T) {
 	scriptBytes3, _ := io.ReadAll(resp3.Body)
 	_ = resp3.Body.Close()
 	if !strings.Contains(string(scriptBytes3), `PRIV_TIER="managed"`) {
-		t.Fatalf("expected legacy shellpilot node install script to upgrade to PRIV_TIER=\"managed\"")
+		t.Fatalf("expected legacy ssh node install script to upgrade to PRIV_TIER=\"managed\"")
 	}
 }

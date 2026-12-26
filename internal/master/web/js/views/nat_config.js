@@ -1,4 +1,4 @@
-import { api, closeModal, esc, showModal, toast } from '../api.js?v=81';
+import { api, closeModal, esc, showModal, toast } from '../api.js';
 
 function normProto(raw) {
   const s = String(raw || '').trim().toLowerCase();

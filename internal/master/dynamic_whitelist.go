@@ -79,7 +79,7 @@ var reservedKnockSlugs = map[string]bool{
 	"firewall": true, "security": true, "sites": true, "drive": true,
 	"mesh": true, "proxy": true, "settings": true, "events": true,
 	"health": true, "status": true, "summary": true, "reports": true,
-	"alerts": true, "totp": true, "mcp": true, "shellpilot": true,
+	"alerts": true, "totp": true, "mcp": true, "ssh": true,
 	"ws": true, "dl": true, "install": true, "embed": true,
 	"overview": true, "system": true, "ota": true, "version": true,
 }

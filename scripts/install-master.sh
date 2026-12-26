@@ -134,7 +134,7 @@ if [ -n "$LOCAL_DIST" ]; then
     (cd "$LOCAL_DIST" && grep "omnipulse-linux-${ARCH}" checksums.sha256 | sha256sum -c -)
   fi
   if [ "$LOCAL_DIST" != "${BASE_DIR}/dist" ]; then
-    for f in omnipulse-linux-amd64 omnipulse-linux-arm64 shellpilot-linux-amd64 shellpilot-linux-arm64; do
+    for f in omnipulse-linux-amd64 omnipulse-linux-arm64; do
       if [ -f "${LOCAL_DIST}/${f}" ]; then
         install -m 0755 "${LOCAL_DIST}/${f}" "${BASE_DIR}/dist/${f}.new"
         mv -f "${BASE_DIR}/dist/${f}.new" "${BASE_DIR}/dist/${f}"
@@ -168,15 +168,6 @@ else
       exit 1
     fi
   done
-
-  if grep -q "shellpilot-linux-${ARCH}" "${TMP_DIR}/checksums.sha256" 2>/dev/null; then
-    echo "   ↓ shellpilot-linux-${ARCH}"
-    if curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${TMP_DIR}/shellpilot-linux-${ARCH}" "${DL_BASE}/shellpilot-linux-${ARCH}"; then
-      (cd "$TMP_DIR" && grep "shellpilot-linux-${ARCH}" checksums.sha256 | sha256sum -c -)
-      install -m 0755 "${TMP_DIR}/shellpilot-linux-${ARCH}" "${BASE_DIR}/dist/shellpilot-linux-${ARCH}.new"
-      mv -f "${BASE_DIR}/dist/shellpilot-linux-${ARCH}.new" "${BASE_DIR}/dist/shellpilot-linux-${ARCH}"
-    fi
-  fi
 
   echo "🔐 正在校验 SHA256..."
   (cd "$TMP_DIR" && grep -E "omnipulse-linux-(amd64|arm64)" checksums.sha256 | sha256sum -c -)

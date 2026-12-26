@@ -74,10 +74,10 @@ sudo bash scripts/install-master.sh
 | **🕸️ 私有组网 (`EasyTier`) 与内网转发** | 全局自定义私网 CIDR（含一键事务迁移）、固定 IP（可手写）与动态 DHCP、手动指定 Relay 中继；强制开启 `--private-mode true` 与 `--relay-network-whitelist` 防蹭网；内置 **单机内网端口转发**（硬限制仅绑私网 IP `10.66.0.x`，把 `127.0.0.1` / Docker 服务暴露给组网与跨机建站反代，热生效不断网）。 |
 | **🌐 网站托管 (`Caddy`) 与集群证书库** | 安装前可视化端口向导；支持反向代理、静态目录、域名跳转、Basic Auth 与跨机组网反代一键下拉；每站独立编辑页支持 **表单 ↔ 独立 Caddyfile 双向同步**；内置 5 项健康诊断、本地时区访问日志、**共享集群证书库**（纯 Go Cloudflare API Token ACME DNS-01 泛域名自动签发与 6 小时自动续签 + 手动 PEM）。 |
 | **🐳 Docker 全能管理** | 容器启停/重启/日志/一键更新、**容器详情弹窗**（挂载卷、敏感环境变量自动脱敏、Host 网络识别、在线改重启策略、一键复制 AI 排错上下文）；自动发现并纳管宿主机外部 Compose 项目（含 `.omnipulse.bak` 自动备份与防误删保护）；镜像拉取与占用追踪。 |
-| **💻 内置 Web SSH 终端与 AI MCP** | 通过本机 Unix Domain Socket 零独立端口内置托管；节点全走 **Agent 加密专线** 免密直连本机 SSH；主机增删改自动同步，统一 ED25519 免密公钥，并共用端口提供 `/shellpilot/<随机路径>/mcp` 供 AI 助手调用。 |
+| **💻 原生 Web SSH 工作台与 AI MCP** | 纯 Go 内置在单二进制中枢内（零子进程、零独立端口）；托管节点经 **Agent 加密专线** 自动 ED25519 免密直连，支持多标签拖拽/固定、tmux 会话保活、在线文件管理与**网盘中转站双向流式互传**、AI 运维助手及同端口 `/mcp/<随机路径>`（服务名 `omnipulse-ssh`，支持 HTTP / SSE / OAuth 2.1 / CLI）。 |
 | **📁 多机文件与网盘** | 内嵌文件管理器并完整保留原生 WebDAV 认证与多云存储挂载流程，经 WSS 隧道透传访问，不暴露公网端口。 |
 | **🚀 代理协议部署 (`sing-box`)** | 单机多协议生成、托管与订阅输出；支持自选端口与 SNI、NAT 端口段校验、启动前端口占用检测与防火墙联动放行确认。 |
-| **🌍 IP 养护与送中修复 (`GeoPulse`)** | 多地域/多账号出口质量探测、浏览器指纹会话模拟、Google 送中检测与自动修复、差异告警、每日简报与 Telegram Bot 推送。 |
+| **🌍 IP 养护与送中修复** | 多地域/多账号出口质量探测、浏览器指纹会话模拟、Google 送中检测与自动修复、差异告警、每日简报与 Telegram Bot 推送。 |
 | **🔐 面板安全与前端体验** | 登录 + TOTP 二次验证、设备/IP 风控封禁（与集群 `nftables` 双向联动）、CC 限流、凭据加密存储与 SSRF 防护；全站 History API 路由、5 套主题明暗同步、静态资源 `immutable + gzip` 缓存、SPA 切页顶部进度条与闲置 GET 自动重试。 |
 
 ---
@@ -89,7 +89,7 @@ sudo bash scripts/install-master.sh
   Browser / AI MCP ──▶│            OmniPulse Master             │
   (HTTPS / Tunnel)    │  • Web UI (SPA) + Auth/TOTP + Security  │
                       │  • SQLite (WAL) + Cert Library (DNS-01) │
-                      │  • Embedded Web SSH (Unix Socket + MCP) │
+                      │  • Native Go SSH Workbench + MCP/OAuth  │
                       │  • Binary & OTA Distribution (/dl/)     │
                       └───────────────────▲─────────────────────┘
                                           │ Outbound WSS (Zero Inbound Ports on Agents)
@@ -143,14 +143,14 @@ make build-all
 ├── internal/
 │   ├── agent/                  # Agent 主循环、5s 实时指标、WSS 隧道与子系统协调
 │   ├── binfetch/               # 从中枢 /dl/ 按架构拉取运行时二进制与 SHA256 校验
-│   ├── browserfp/              # [GeoPulse] 浏览器指纹与会话模拟
+│   ├── browserfp/              # 浏览器指纹与会话模拟
 │   ├── config/                 # 配置加载、校验与默认值
-│   ├── diffalert/              # [GeoPulse] 出口差异告警引擎
+│   ├── diffalert/              # 出口差异告警引擎
 │   ├── docker/                 # Docker 容器/镜像/Compose 管理与外部项目自动发现
 │   ├── drive/                  # 内嵌文件管理器、WebDAV 与多云挂载
 │   ├── egress/                 # 多出口拨号器
 │   ├── firewall/               # nftables 规则渲染、自动扫描导入、十万级黑名单、传感器与看门狗
-│   ├── maintainer/             # [GeoPulse] IP 养护与送中修复
+│   ├── maintainer/             # IP 养护与送中修复
 │   ├── master/                 # HTTP/WSS 控制面、API、证书库/ACME、内置 Web UI (SPA)
 │   ├── mesh/                   # EasyTier 托管、IPAM/DHCP 与单机私网 TCP/UDP 端口转发器
 │   ├── metrics/                # Prometheus /metrics 指标导出

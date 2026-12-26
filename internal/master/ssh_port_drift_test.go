@@ -18,7 +18,7 @@ func TestHeartbeatAutoFollowsSSHPortDriftAndPreservesManualChoices(t *testing.T)
 		if err := srv.store.ProvisionNode(srv.cfg.TenantID, id, "agent", id, nil, "sec-"+id, "", time.Time{}, nil); err != nil {
 			t.Fatalf("ProvisionNode(%s): %v", id, err)
 		}
-		if err := srv.store.SetNodeCapabilities(srv.cfg.TenantID, id, protocol.NodeCapabilities{ShellPilot: true}, false, "managed", sshPort, "root"); err != nil {
+		if err := srv.store.SetNodeCapabilities(srv.cfg.TenantID, id, protocol.NodeCapabilities{SSH: true}, false, "managed", sshPort, "root"); err != nil {
 			t.Fatalf("SetNodeCapabilities(%s): %v", id, err)
 		}
 	}

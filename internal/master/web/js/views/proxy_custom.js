@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, showModal, syncHashRoute, toast } from '../api.js?v=81';
+import { api, closeModal, copyText, esc, showModal, syncHashRoute, toast } from '../api.js';
 
 const TESTER_STORAGE_KEY = 'op_proxy_tester_node_id';
 const MIN_BLANK_ROWS = 10;

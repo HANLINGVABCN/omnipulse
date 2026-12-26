@@ -14,7 +14,7 @@ func hashInstallToken(rawToken string) string {
 
 // renderInstallScript generates a SHA256-verified one-click installer script.
 // privilegeTier == "nonroot" installs under locked unprivileged user `omnipulse` (for probe / ip_care only).
-// privilegeTier == "managed" installs with host/service permissions (for mesh / firewall / drive / proxy_deploy / shellpilot).
+// privilegeTier == "managed" installs with host/service permissions (for mesh / firewall / drive / proxy_deploy / ssh).
 func renderInstallScript(publicBaseURL, wsURL, nodeID, nodeSecret, certSHA256, privilegeTier, pinnedAMD64SHA, pinnedARM64SHA, installToken string) string {
 	base := strings.TrimRight(publicBaseURL, "/")
 	certLine := ""

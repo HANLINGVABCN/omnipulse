@@ -1,4 +1,4 @@
-import { api } from './api.js?v=81';
+import { api } from './api.js';
 
 export const WORK_MODES = [
   {
@@ -66,13 +66,7 @@ export function broadcastFocusToEmbeds(targetWin = null) {
   };
   if (targetWin && typeof targetWin.postMessage === 'function') {
     try { targetWin.postMessage(msg, window.location.origin); } catch {}
-    return;
   }
-  document.querySelectorAll('iframe[data-embed-frame="geopulse"]').forEach(fr => {
-    try {
-      if (fr.contentWindow) fr.contentWindow.postMessage(msg, window.location.origin);
-    } catch {}
-  });
 }
 
 export function setWorkMode(mode, { persistServer = true, silent = false } = {}) {

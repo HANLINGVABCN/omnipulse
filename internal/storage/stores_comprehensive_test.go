@@ -476,19 +476,19 @@ func TestSitesDriveMountsSharesCustomProxySecurityAndWALConcurrency(t *testing.T
 	if pis, err := st.ListProxyInbounds("n1"); err != nil || len(pis) != 1 {
 		t.Fatalf("ListProxyInbounds: %d %v", len(pis), err)
 	}
-	if err := st.UpsertExternalBinding(ExternalSyncBinding{NodeID: "n1", Target: "shellpilot", ExternalID: "h_1", SyncedAddr: "1.2.3.4:22"}); err != nil {
+	if err := st.UpsertExternalBinding(ExternalSyncBinding{NodeID: "n1", Target: "ext-sync", ExternalID: "h_1", SyncedAddr: "1.2.3.4:22"}); err != nil {
 		t.Fatal(err)
 	}
-	if b, err := st.GetExternalBinding("n1", "shellpilot"); err != nil || b.ExternalID != "h_1" {
+	if b, err := st.GetExternalBinding("n1", "ext-sync"); err != nil || b.ExternalID != "h_1" {
 		t.Fatalf("GetExternalBinding: %+v %v", b, err)
 	}
-	if b2, err := st.GetExternalBindingByExternalID("shellpilot", "h_1"); err != nil || b2.NodeID != "n1" {
+	if b2, err := st.GetExternalBindingByExternalID("ext-sync", "h_1"); err != nil || b2.NodeID != "n1" {
 		t.Fatalf("GetExternalBindingByExternalID: %+v %v", b2, err)
 	}
-	if bs, err := st.ListExternalBindings("shellpilot"); err != nil || len(bs) != 1 {
+	if bs, err := st.ListExternalBindings("ext-sync"); err != nil || len(bs) != 1 {
 		t.Fatalf("ListExternalBindings: %d %v", len(bs), err)
 	}
-	_ = st.DeleteExternalBinding("n1", "shellpilot")
+	_ = st.DeleteExternalBinding("n1", "ext-sync")
 
 	if err := st.UpsertCustomProxyNode(CustomProxyNodeRecord{ID: "cp1", Name: "HK", Protocol: "vless", Server: "1.2.3.4", Port: 443, Fingerprint: "fp1", ConfigJSON: `{}`}); err != nil {
 		t.Fatal(err)

@@ -61,8 +61,8 @@ func TestDeviceRoleAutoResolutionAndOfflineAlertSuppression(t *testing.T) {
 	if phone.ModuleSupport["firewall"].Supported || phone.ModuleSupport["mesh"].Supported || phone.ModuleSupport["tsubasa"].Supported {
 		t.Fatalf("expected Termux firewall/mesh/tsubasa unsupported, got %+v", phone.ModuleSupport)
 	}
-	if !phone.ModuleSupport["shellpilot"].Supported || !phone.ModuleSupport["drive"].Supported {
-		t.Fatalf("expected Termux shellpilot & drive supported")
+	if !phone.ModuleSupport["ssh"].Supported || !phone.ModuleSupport["drive"].Supported {
+		t.Fatalf("expected Termux ssh & drive supported")
 	}
 	if srv.hub.isPendingFirstTakeover("phone-termux") {
 		t.Fatalf("device/Termux node must never trigger pending first-time firewall takeover")
@@ -113,7 +113,7 @@ func TestTsubasaFirewallRangeSyncAndSubscription(t *testing.T) {
 		"capabilities": map[string]bool{
 			"firewall":     true,
 			"proxy_deploy": true,
-			"shellpilot":   true,
+			"ssh":          true,
 		},
 	})
 	if code != http.StatusCreated {

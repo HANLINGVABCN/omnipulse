@@ -1,5 +1,5 @@
-import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=81';
-import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js?v=2';
+import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js';
+import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js';
 
 let sitesNodeID = '';
 let sitesViewTab = 'list'; // 'list' | 'caddyfile' | 'certs' | 'settings' | 'logs'
@@ -949,7 +949,7 @@ function renderSingleSiteEditorPage(container, nv, onReloadAll) {
         <div class="crumb-trail">
           <a class="crumb-link" data-nav href="/sites">网站托管</a>
           <span class="muted">/</span>
-          <a class="crumb-link" id="seCrumbNode" href="javascript:void(0)">${esc(nv.alias || nv.node_id)}</a>
+          <a class="crumb-link" id="seCrumbNode" href="/sites/${encodeURIComponent(nv.node_id)}">${esc(nv.alias || nv.node_id)}</a>
           <span class="muted">/</span>
           <span class="mono">${esc(titleName)}</span>
         </div>
@@ -983,7 +983,7 @@ function renderSingleSiteEditorPage(container, nv, onReloadAll) {
     renderSitesNodeDetail(container, nv);
   };
   container.querySelector('#seBack').onclick = goBack;
-  container.querySelector('#seCrumbNode').onclick = goBack;
+  container.querySelector('#seCrumbNode').onclick = (e) => { e.preventDefault(); goBack(); };
   const diagBtn = container.querySelector('#seDiag');
   if (diagBtn) diagBtn.onclick = () => openSiteDiagnoseModal(nv, s);
   const logBtn = container.querySelector('#seLogs');

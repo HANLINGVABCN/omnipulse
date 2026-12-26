@@ -1,4 +1,4 @@
-import { toast } from '../api.js?v=81';
+import { toast } from '../api.js';
 import {
   SPEED_UNIT_KEY,
   hideGhost,
@@ -8,7 +8,7 @@ import {
   shelfHooks,
   shelfState,
   showGhost,
-} from './state.js?v=113';
+} from './state.js';
 import {
   broadcastCrossTransfersToEmbed,
   broadcastShelfSync,
@@ -18,9 +18,9 @@ import {
   scheduleArchivePoll,
   scheduleTransferPoll,
   startCrossDriveTransfer,
-} from './jobs.js?v=113';
-import { addItemsToShelf, recordRecentDir } from './sync.js?v=113';
-import { openTransferCenterModal, renderTransferModal } from './transfer-modal.js?v=113';
+} from './jobs.js';
+import { addItemsToShelf, recordRecentDir } from './sync.js';
+import { openTransferCenterModal, renderTransferModal } from './transfer-modal.js';
 
 export function isPointOverShelf(x, y, pad = 16) {
   if (!shelfState.shelfEl || shelfState.shelfEl.classList.contains('hidden')) return false;
@@ -48,7 +48,7 @@ export function updateOutboundHover(px, py, count, allowOverShelf = false, mode 
     return;
   }
 
-  // Case A: Quick-Switcher Drive Tab OR Root directory drive tile/row
+  // Case A: Quick-Switcher Drive Tab, Root directory drive tile/row, OR Native SSH File Manager drop zone / folder row
   if (shelfState.captureEl) shelfState.captureEl.classList.add('hidden');
   const hit = document.elementFromPoint(px, py);
   if (shelfState.captureEl) shelfState.captureEl.classList.remove('hidden');
@@ -63,11 +63,12 @@ export function updateOutboundHover(px, py, count, allowOverShelf = false, mode 
     }
     shelfState.lastHotRootEl = mountEl;
     mountEl.classList.add('drive-drop-hot');
+    const destDir = mountEl.dataset.destDir || '/';
     shelfState.outboundDropTarget = {
       mountId: mountEl.dataset.mountId,
       mountName: mountEl.dataset.mountName || mountEl.dataset.mountId,
-      destDir: '/',
-      isRootTile: true,
+      destDir,
+      isRootTile: !mountEl.dataset.destDir,
     };
     return;
   }

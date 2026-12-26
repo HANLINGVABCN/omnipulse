@@ -1,5 +1,5 @@
-import { api, esc, toast } from '../../api.js?v=81';
-import { fmtShortTime, fmtThreatAction, fmtThreatCat, ipv4ToCBlock } from './state.js?v=108';
+import { api, esc, toast } from '../../api.js';
+import { fmtShortTime, fmtThreatAction, fmtThreatCat, ipv4ToCBlock } from './state.js';
 
 let fwEvState = { page: 1, pageSize: 50, cats: new Set(), q: '' };
 

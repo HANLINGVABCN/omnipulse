@@ -40,10 +40,10 @@ func TestHandlerEmptyStoreAndHeaders(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		"# TYPE geopulse_node_online gauge",
-		`geopulse_alerts_total{tenant="default"} 0`,
-		`geopulse_maintenance_actions_total{tenant="default",result="ok"} 0`,
-		`geopulse_maintenance_actions_total{tenant="default",result="blocked"} 0`,
+		"# TYPE omnipulse_node_online gauge",
+		`omnipulse_alerts_total{tenant="default"} 0`,
+		`omnipulse_maintenance_actions_total{tenant="default",result="ok"} 0`,
+		`omnipulse_maintenance_actions_total{tenant="default",result="blocked"} 0`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("expected metrics output to contain %q:\n%s", want, body)
@@ -104,32 +104,32 @@ func TestHandlerMetricsValuesGroupingAndLabelEscaping(t *testing.T) {
 	body := rec.Body.String()
 
 	// 1. Verify Prometheus 0.0.4 label escaping (valid \\, \", \n, raw UTF-8, NO Go %q \r/\t/\u escapes!)
-	wantNode1 := `geopulse_node_online{node_id="n1",alias="牛马云\"Tokyo\\1\nline2` + "\t" + `",version="1.9.0"} 1`
+	wantNode1 := `omnipulse_node_online{node_id="n1",alias="牛马云\"Tokyo\\1\nline2` + "\t" + `",version="1.9.0"} 1`
 	if !strings.Contains(body, wantNode1) {
 		t.Fatalf("missing/improperly escaped node1 metric.\nwant: %s\ngot:\n%s", wantNode1, body)
 	}
 	if strings.Contains(body, `\t`) || strings.Contains(body, `\r`) {
 		t.Fatalf("Prometheus exposition output must NOT contain Go %%q \\t or \\r escapes:\n%s", body)
 	}
-	if !strings.Contains(body, `geopulse_node_online{node_id="n2",alias="OfflineNode",version="1.8.0"} 0`) {
+	if !strings.Contains(body, `omnipulse_node_online{node_id="n2",alias="OfflineNode",version="1.8.0"} 0`) {
 		t.Fatalf("expected offline node2 value 0:\n%s", body)
 	}
 
 	// 2. Verify profile values and all stateCode mappings
 	for _, want := range []string{
-		`geopulse_profile_risk_score{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 78`,
-		`geopulse_profile_google_cn{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 1`,
-		`geopulse_profile_google_captcha{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 1`,
-		`geopulse_profile_dns_aligned{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 0`,
-		`geopulse_profile_state{node_id="n1",profile_id="p-healthy",region="US",ip="1.1.1.1",egress="direct"} 0`,
-		`geopulse_profile_state{node_id="n2",profile_id="p-drift",region="SG",ip="3.3.3.3",egress="direct"} 1`,
-		`geopulse_profile_state{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 2`,
-		`geopulse_profile_state{node_id="n2",profile_id="p-bo",region="GB",ip="4.4.4.4",egress="direct"} 3`,
-		`geopulse_profile_state{node_id="n2",profile_id="p-mon",region="TW",ip="5.5.5.5",egress="direct"} 4`,
-		`geopulse_profile_state{node_id="n2",profile_id="p-unk",region="DE",ip="6.6.6.6",egress="direct"} -1`,
-		`geopulse_alerts_total{tenant="tenant\"1\\a\nb"} 1`,
-		`geopulse_maintenance_actions_total{tenant="tenant\"1\\a\nb",result="ok"} 5`,
-		`geopulse_maintenance_actions_total{tenant="tenant\"1\\a\nb",result="blocked"} 2`,
+		`omnipulse_profile_risk_score{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 78`,
+		`omnipulse_profile_google_cn{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 1`,
+		`omnipulse_profile_google_captcha{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 1`,
+		`omnipulse_profile_dns_aligned{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 0`,
+		`omnipulse_profile_state{node_id="n1",profile_id="p-healthy",region="US",ip="1.1.1.1",egress="direct"} 0`,
+		`omnipulse_profile_state{node_id="n2",profile_id="p-drift",region="SG",ip="3.3.3.3",egress="direct"} 1`,
+		`omnipulse_profile_state{node_id="n1",profile_id="p-cn",region="JP",ip="2.2.2.2",egress="proxy"} 2`,
+		`omnipulse_profile_state{node_id="n2",profile_id="p-bo",region="GB",ip="4.4.4.4",egress="direct"} 3`,
+		`omnipulse_profile_state{node_id="n2",profile_id="p-mon",region="TW",ip="5.5.5.5",egress="direct"} 4`,
+		`omnipulse_profile_state{node_id="n2",profile_id="p-unk",region="DE",ip="6.6.6.6",egress="direct"} -1`,
+		`omnipulse_alerts_total{tenant="tenant\"1\\a\nb"} 1`,
+		`omnipulse_maintenance_actions_total{tenant="tenant\"1\\a\nb",result="ok"} 5`,
+		`omnipulse_maintenance_actions_total{tenant="tenant\"1\\a\nb",result="blocked"} 2`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing expected metric line: %s", want)

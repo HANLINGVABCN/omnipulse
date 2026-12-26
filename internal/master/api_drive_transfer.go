@@ -346,6 +346,16 @@ func (s *Server) openCrossDriveFS(mount *storage.DriveMountRecord) (crossDriveFS
 	if mount == nil {
 		return nil, fmt.Errorf("驱动器不存在")
 	}
+	if mount.Kind == "ssh" {
+		if s.sshEngine == nil {
+			return nil, fmt.Errorf("内置 SSH 引擎未就绪")
+		}
+		sfs, _, err := s.sshEngine.OpenCrossDriveFS(mount.NodeID)
+		if err != nil {
+			return nil, err
+		}
+		return sfs, nil
+	}
 	if mount.Kind == "node" {
 		inst, err := s.store.GetDriveInstance(mount.NodeID)
 		if err != nil || inst == nil || !inst.Enabled {
@@ -885,6 +895,22 @@ func (s *Server) resolveDriveMountAny(key string) *storage.DriveMountRecord {
 	key = strings.TrimSpace(key)
 	if key == "" {
 		return nil
+	}
+	if strings.HasPrefix(key, "ssh:") && s.sshEngine != nil {
+		hostID := strings.TrimPrefix(key, "ssh:")
+		if h, ok := s.sshEngine.GetHost(hostID); ok {
+			name := h.Name
+			if name == "" {
+				name = h.ID
+			}
+			return &storage.DriveMountRecord{
+				ID:        "ssh:" + h.ID,
+				Kind:      "ssh",
+				MountName: "SSH:" + name,
+				NodeID:    h.ID,
+				Enabled:   true,
+			}
+		}
 	}
 	if m, err := s.store.GetDriveMountByID(key); err == nil && m != nil {
 		return m

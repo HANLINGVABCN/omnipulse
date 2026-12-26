@@ -1,4 +1,4 @@
-import { esc, fmtBytes } from '../api.js?v=81';
+import { esc, fmtBytes } from '../api.js';
 import {
   clampDockSize,
   fmtDuration,
@@ -10,7 +10,7 @@ import {
   jobStatusMeta,
   shelfHooks,
   shelfState,
-} from './state.js?v=113';
+} from './state.js';
 
 export function updateShelfTabBadges() {
   if (!shelfState.shelfEl) return;
@@ -70,19 +70,20 @@ export function renderDockBasketTabHTML() {
       </div>
     </div>
     <div class="shelf-tip">
-      拖拽文件进/出篮子跨盘传输；清空中转篮<strong>不会</strong>中断后台传输队列${totalStagedSize > 0 ? ` · 共 ${fmtBytes(totalStagedSize)}` : ''}。
+      支持网盘、节点磁盘与 SSH 远程主机互传；清空中转篮<strong>不会</strong>中断后台队列${totalStagedSize > 0 ? ` · 共 ${fmtBytes(totalStagedSize)}` : ''}。
     </div>
     <div class="shelf-body" id="shelfBody">
       ${shelfState.items.length === 0 ? `
         <div class="shelf-empty">
           <div style="font-size:28px;opacity:0.45">🧺</div>
           <div style="font-weight:600;color:var(--ui-text-2)">中转篮为空</div>
-          <div>把任意机器或云盘的文件/文件夹拖进来暂存，切盘后拖出即跨盘传输</div>
+          <div>把任意网盘、节点或 SSH 主机的文件/文件夹放入暂存，切换目录后一键复制或拖拽传输</div>
         </div>
       ` : shelfState.items.map((it, idx) => {
         const k = itemKey(it);
         const sel = shelfState.selectedKeys.has(k) ? ' selected' : '';
         const icon = it.is_dir ? '📁' : '📄';
+        const isSSH = String(it.mount_id || '').startsWith('ssh:');
         const metaText = `${it.path}${!it.is_dir && it.size > 0 ? ' · ' + fmtBytes(it.size) : ''}`;
         return `
           <div class="shelf-item${sel}" data-key="${esc(k)}" data-idx="${idx}" title="${esc(it.mount_name + ':' + it.path)}">
@@ -91,7 +92,7 @@ export function renderDockBasketTabHTML() {
             <div class="shelf-item-info">
               <div class="shelf-item-name">${esc(it.name)}</div>
               <div class="shelf-item-meta">
-                <span class="shelf-source-chip" data-jump-mount="${esc(it.mount_id)}" title="点击跳转到来源盘">${esc(it.mount_name)}</span>
+                <span class="shelf-source-chip" data-jump-mount="${esc(it.mount_id)}" data-jump-dir="${esc(it.is_dir ? it.path : (it.path.slice(0, it.path.lastIndexOf('/')) || '/'))}" title="点击跳转到来源目录">${isSSH ? '💻 ' : ''}${esc(it.mount_name)}</span>
                 <span class="shelf-item-path">${esc(metaText)}</span>
               </div>
             </div>
@@ -101,7 +102,7 @@ export function renderDockBasketTabHTML() {
       }).join('')}
     </div>
     <div class="shelf-foot-actions">
-      <button type="button" class="shelf-foot-btn" id="shelfCollectSelected" title="收入当前网盘已选中的项目">＋ 收入选中</button>
+      <button type="button" class="shelf-foot-btn" id="shelfCollectSelected" title="收入当前网盘或 SSH 文件管理中已选中的项目">＋ 收入选中</button>
       <button type="button" class="shelf-foot-btn primary" id="shelfPasteHere" ${shelfState.items.length === 0 ? 'disabled' : ''}>${shelfState.selectedKeys.size > 0 ? `📥 ${verb}已选 (${shelfState.selectedKeys.size})` : `📥 ${verb}到此目录`}</button>
     </div>
   `;
@@ -265,12 +266,18 @@ export function renderDockProgressTabHTML() {
 
 export function renderDockToolsTabHTML() {
   const curMount = shelfState.mountsCache.find((m) => m.id === shelfState.activeDriveContext.mountId || m.node_id === shelfState.activeDriveContext.mountId);
+  const sshCtx = shelfState.sshContext;
+  const locText = shelfState.activeDriveContext.mountName
+    ? `💽 ${esc(shelfState.activeDriveContext.mountName)}:${esc(shelfState.activeDriveContext.curPath || '/')}`
+    : (sshCtx && sshCtx.hostId
+      ? `💻 SSH · ${esc(sshCtx.hostName || sshCtx.hostId)}:${esc(sshCtx.curPath || '/')}`
+      : '🏠 网盘根目录（请打开任意驱动器或 SSH 文件管理）');
   return `
     <div class="shelf-body dock-tools-body">
       <div class="dock-cur-ctx-card">
         <div style="font-size:11px;color:var(--ui-muted)">当前所在位置</div>
         <div style="font-size:12.5px;font-weight:700;color:var(--ui-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-          ${shelfState.activeDriveContext.mountName ? `💽 ${esc(shelfState.activeDriveContext.mountName)}:${esc(shelfState.activeDriveContext.curPath || '/')}` : '🏠 网盘根目录（请打开任意驱动器使用目录工具）'}
+          ${locText}
         </div>
       </div>
       <div class="dock-tools-grid">

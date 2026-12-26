@@ -1,4 +1,4 @@
-import { api, closeModal, esc, showModal, syncRoutePath, toast } from '../api.js?v=81';
+import { api, closeModal, esc, showModal, syncRoutePath, toast } from '../api.js';
 
 let activeTab = 'policy';
 let secContainer = null;
@@ -210,7 +210,7 @@ function paintSecurityView(container, data) {
     if (!confirm('确认立即吊销其他所有浏览器和设备上的登录会话？当前页面会自动保持登录。')) return;
     try {
       const res = await api('/api/security/sessions/revoke', { method: 'POST' });
-      if (res.token) { try { localStorage.setItem('omnipulse_token', res.token); localStorage.setItem('geopulse_session', res.token); } catch {} }
+      if (res.token) { try { localStorage.setItem('omnipulse_token', res.token); } catch {} }
       toast('已强制吊销全部旧会话令牌', 'ok');
       renderSecurityView(container);
     } catch (e) { toast(e.message, 'err'); }

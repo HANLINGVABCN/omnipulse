@@ -88,7 +88,7 @@ func TestAllChannelsDeliveryAndFormatting(t *testing.T) {
 			tgChats[p.ChatID] = p.Text
 			w.WriteHeader(http.StatusOK)
 		case r.URL.Path == "/webhook":
-			webhookSig = r.Header.Get("X-GeoPulse-Signature")
+			webhookSig = r.Header.Get("X-OmniPulse-Signature")
 			webhookBody = append([]byte(nil), body...)
 			w.WriteHeader(http.StatusNoContent)
 		case strings.HasPrefix(r.URL.Path, "/bark/"):

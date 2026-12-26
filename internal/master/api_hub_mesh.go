@@ -235,7 +235,7 @@ func (s *Server) handleMeshConfig(w http.ResponseWriter, r *http.Request) {
 		if m.Enabled {
 			_ = s.hub.PushMeshNode(m.NodeID)
 			_ = s.hub.PushDriveNode(m.NodeID)
-			go s.hub.SyncNodeToShellPilot(m.NodeID)
+			go s.hub.NotifySSHNodesChanged(m.NodeID)
 		}
 	}
 	curSub, _ := s.hub.meshConfigSnapshot()
@@ -423,7 +423,7 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		go s.hub.BroadcastMeshWhitelist()
-		go s.hub.SyncNodeToShellPilot(nodeID)
+		go s.hub.NotifySSHNodesChanged(nodeID)
 		writeJSON(w, http.StatusOK, mn)
 
 	case "forwards":

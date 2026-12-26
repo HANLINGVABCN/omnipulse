@@ -158,15 +158,15 @@ func EnsureSelfSignedCert(certPath, keyPath, publicIP string) (string, error) {
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			Organization: []string{"GeoPulse"},
-			CommonName:   "geopulse-master",
+			Organization: []string{"OmniPulse"},
+			CommonName:   "omnipulse-master",
 		},
 		NotBefore:             time.Now().UTC().Add(-time.Hour),
 		NotAfter:              time.Now().UTC().Add(10 * 365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		DNSNames:              []string{"localhost", "geopulse-master"},
+		DNSNames:              []string{"localhost", "omnipulse-master"},
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 	}
 	if ip := net.ParseIP(strings.Trim(strings.TrimSpace(publicIP), "[]")); ip != nil {

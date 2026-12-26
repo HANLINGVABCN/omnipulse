@@ -363,16 +363,6 @@ func (s *Server) handleOTAMasterUpgrade(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	spName := "shellpilot-linux-" + runtime.GOARCH
-	var spBin []byte
-	if _, hasSP := sums[spName]; hasSP {
-		if data, spErr := downloadVerified(spName); spErr == nil {
-			spBin = data
-		} else if s.logger != nil {
-			s.logger.Warn("optional shellpilot upgrade download failed, keeping existing binary", "file", spName, "error", spErr)
-		}
-	}
-
 	// Best-effort download of optional multi-platform agent binaries (macOS / Android Termux)
 	optionalAgents := make(map[string][]byte)
 	for _, optName := range []string{"omnipulse-darwin-amd64", "omnipulse-darwin-arm64", "omnipulse-android-arm64"} {
@@ -400,11 +390,6 @@ func (s *Server) handleOTAMasterUpgrade(w http.ResponseWriter, r *http.Request) 
 	for optName, optData := range optionalAgents {
 		if err := writeExecutableAtomic(filepath.Join(relDir, optName), optData); err != nil && s.logger != nil {
 			s.logger.Warn("write optional agent binary failed", "file", optName, "error", err)
-		}
-	}
-	if len(spBin) > 0 {
-		if err := writeExecutableAtomic(filepath.Join(relDir, spName), spBin); err != nil && s.logger != nil {
-			s.logger.Warn("write upgraded shellpilot binary failed", "file", spName, "error", err)
 		}
 	}
 	if err := mergeChecksumsFile(filepath.Join(relDir, "checksums.sha256"), checksumRaw); err != nil && s.logger != nil {

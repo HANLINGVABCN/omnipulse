@@ -18,7 +18,7 @@ from playwright.sync_api import sync_playwright
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WEB_JS_ROOT = REPO_ROOT / "internal" / "master" / "web" / "js"
 E2E_PASSWORD = "e2e-test-password-2026"
-CLASSIC_SCRIPTS = {"preboot.js", "embed-drive-bridge.js", "embed-shellpilot-bridge.js"}
+CLASSIC_SCRIPTS = {"preboot.js", "embed-drive-bridge.js"}
 
 
 def _find_go_bin() -> str:

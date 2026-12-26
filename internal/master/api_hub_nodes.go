@@ -33,7 +33,6 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		_ = s.store.DeleteExternalBinding(nodeID, "shellpilot")
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": nodeID, "uninstall_sent": sent, "cleaned_site_refs": cleanedRefs})
 		return
 	}
@@ -114,7 +113,7 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.hub.PushConfigSync(nodeID)
-		go s.hub.SyncNodeToShellPilot(nodeID)
+		go s.hub.NotifySSHNodesChanged(nodeID)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ip_care": req.Capabilities.IPCare})
 		return
 	}
@@ -135,7 +134,7 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		mod := strings.ToLower(strings.TrimSpace(req.Module))
 		switch mod {
-		case "mesh", "firewall", "proxy_deploy", "drive", "sites", "docker", "ip_care", "shellpilot":
+		case "mesh", "firewall", "proxy_deploy", "drive", "sites", "docker", "ip_care", "ssh":
 		default:
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的模块标识: " + mod})
 			return
@@ -160,8 +159,8 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 			caps.Docker = req.Enabled
 		case "ip_care":
 			caps.IPCare = req.Enabled
-		case "shellpilot":
-			caps.ShellPilot = req.Enabled
+		case "ssh":
+			caps.SSH = req.Enabled
 		}
 		if err := s.store.SetNodeCapabilities(s.cfg.TenantID, nodeID, caps, node.ProtectedLock, "", node.SSHPort, node.SSHUser); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -174,8 +173,8 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_ = s.hub.PushConfigSync(nodeID)
-		if mod == "shellpilot" {
-			go s.hub.SyncNodeToShellPilot(nodeID)
+		if mod == "ssh" {
+			go s.hub.NotifySSHNodesChanged(nodeID)
 		}
 		supported := true
 		reason := ""
@@ -311,7 +310,7 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.hub.PushConfigSync(nodeID)
 		_ = s.hub.PushDriveNode(nodeID)
-		go s.hub.SyncNodeToShellPilot(nodeID)
+		go s.hub.NotifySSHNodesChanged(nodeID)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ssh_port": sshPort, "ssh_user": sshUser})
 		return
 	}

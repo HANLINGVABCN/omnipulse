@@ -1,4 +1,4 @@
-import { copyText, toast } from '../api.js?v=81';
+import { copyText, toast } from '../api.js';
 import {
   DEFAULT_DOCK_HEIGHT,
   DEFAULT_DOCK_WIDTH,
@@ -10,6 +10,7 @@ import {
   hideGhost,
   itemKey,
   jumpToDriveLocation,
+  notifyShelfSubscribers,
   saveDockSize,
   saveJSON,
   savePosition,
@@ -17,7 +18,7 @@ import {
   shelfHooks,
   shelfState,
   showGhost,
-} from './state.js?v=113';
+} from './state.js';
 import {
   broadcastCrossTransfersToEmbed,
   fetchArchiveJobs,
@@ -26,16 +27,17 @@ import {
   runTransferAction,
   scheduleArchivePoll,
   startCrossDriveTransfer,
-} from './jobs.js?v=113';
+} from './jobs.js';
 import {
+  addItemsToShelf,
   clearAllItems,
   pullShelfFromServer,
   removeItemByKey,
   scheduleShelfRemotePoll,
-} from './sync.js?v=113';
-import { openTransferCenterModal } from './transfer-modal.js?v=113';
-import { clearOutboundHover, isPointOverShelf, updateOutboundHover } from './drag-bridge.js?v=113';
-import { buildCollapsedDockHTML, buildExpandedDockHTML, syncShelfSelectionDOM } from './dock-render.js?v=113';
+} from './sync.js';
+import { openTransferCenterModal } from './transfer-modal.js';
+import { clearOutboundHover, isPointOverShelf, updateOutboundHover } from './drag-bridge.js';
+import { buildCollapsedDockHTML, buildExpandedDockHTML, syncShelfSelectionDOM } from './dock-render.js';
 
 export function attachWindowRepositionDrag(handleEl, onPureClick) {
   if (!handleEl) return;
@@ -409,44 +411,68 @@ function bindBasketTabEvents() {
   if (collectBtn) {
     collectBtn.onclick = () => {
       const fr = document.querySelector('iframe[data-embed-frame="drive"]');
-      if (!fr || !fr.contentWindow) {
-        toast('请先打开一台机器或云盘，再点击「收入选中」', 'info');
+      const frVisible = fr && fr.contentWindow && !fr.closest('.hidden');
+      if (frVisible) {
+        try {
+          fr.contentWindow.postMessage({ type: 'omnipulse-shelf-collect-selected' }, window.location.origin);
+        } catch {}
         return;
       }
-      try {
-        fr.contentWindow.postMessage({ type: 'omnipulse-shelf-collect-selected' }, window.location.origin);
-      } catch {}
+      if (shelfState.sshContext && typeof shelfState.sshContext.getSelectedItems === 'function') {
+        const items = shelfState.sshContext.getSelectedItems() || [];
+        if (!items.length) {
+          toast('当前 SSH 文件管理未选中任何文件或文件夹', 'info');
+          return;
+        }
+        const added = addItemsToShelf(items);
+        if (added > 0) toast(`已收入中转篮（+${added} 项）`, 'ok');
+        else toast('所选项目已在中转篮中', 'info');
+        return;
+      }
+      toast('请先打开网盘或 SSH 文件管理并选中文件', 'info');
     };
   }
   const pasteHereBtn = shelfState.shelfEl.querySelector('#shelfPasteHere');
   if (pasteHereBtn) {
     pasteHereBtn.onclick = () => {
       if (!shelfState.items.length) return;
-      const fr = document.querySelector('iframe[data-embed-frame="drive"]');
-      if (!fr || !fr.contentWindow) {
-        toast('请先打开目标机器或云盘，再点「复制到此目录」（或直接拖到驱动器标签/卡片上）', 'info');
-        return;
-      }
       const chosen = shelfState.selectedKeys.size > 0
         ? shelfState.items.filter((it) => shelfState.selectedKeys.has(itemKey(it)))
         : [...shelfState.items];
       if (!chosen.length) return;
-      shelfState.pendingPasteReqId = `p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      shelfState.pendingPasteItems = chosen;
-      shelfState.pendingPasteMode = shelfState.transferMode;
-      try {
-        fr.contentWindow.postMessage({
-          type: 'omnipulse-shelf-query-current-dir',
-          reqId: shelfState.pendingPasteReqId,
-        }, window.location.origin);
-      } catch {}
+
+      const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+      const frVisible = fr && fr.contentWindow && !fr.closest('.hidden');
+      if (frVisible) {
+        shelfState.pendingPasteReqId = `p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        shelfState.pendingPasteItems = chosen;
+        shelfState.pendingPasteMode = shelfState.transferMode;
+        try {
+          fr.contentWindow.postMessage({
+            type: 'omnipulse-shelf-query-current-dir',
+            reqId: shelfState.pendingPasteReqId,
+          }, window.location.origin);
+        } catch {}
+        return;
+      }
+
+      if (shelfState.sshContext && shelfState.sshContext.hostId) {
+        startCrossDriveTransfer(chosen, {
+          mountId: `ssh:${shelfState.sshContext.hostId}`,
+          mountName: `SSH:${shelfState.sshContext.hostName || shelfState.sshContext.hostId}`,
+          destDir: shelfState.sshContext.curPath || '/',
+        }, shelfState.transferMode);
+        return;
+      }
+
+      toast('请先打开目标网盘或 SSH 文件管理目录，再点「复制到此目录」', 'info');
     };
   }
 
   shelfState.shelfEl.querySelectorAll('.shelf-source-chip[data-jump-mount]').forEach((chip) => {
     chip.onclick = (e) => {
       e.stopPropagation();
-      jumpToDriveLocation(chip.dataset.jumpMount, '/');
+      jumpToDriveLocation(chip.dataset.jumpMount, chip.dataset.jumpDir || '/');
     };
   });
 
@@ -805,12 +831,14 @@ export function renderShelf() {
     shelfState.shelfEl.innerHTML = buildCollapsedDockHTML();
     bindCollapsedEvents();
     clampShelfIntoViewport();
+    notifyShelfSubscribers();
     return;
   }
 
   shelfState.shelfEl.innerHTML = buildExpandedDockHTML();
   bindExpandedEvents();
   clampShelfIntoViewport();
+  notifyShelfSubscribers();
 }
 
 shelfHooks.renderShelf = renderShelf;

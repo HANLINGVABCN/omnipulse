@@ -363,7 +363,7 @@ func (h *Hub) DialNodeLoopback(ctx context.Context, nodeID string, targetPort in
 	}
 }
 
-// ==================== Loopback SSH Bridge for Embedded ShellPilot ====================
+// ==================== Loopback SSH Bridge ====================
 
 type sshTunnelBridge struct {
 	nodeID     string
@@ -386,7 +386,7 @@ func stableTunnelPortHint(nodeID string) int {
 }
 
 // EnsureSSHTunnelBridge ensures a localhost-only TCP forwarder (127.0.0.1:<localPort>)
-// is listening for Embedded ShellPilot and transparently forwards every connection over
+// is listening and transparently forwards every connection over
 // the node's unified Agent WSS tunnel to 127.0.0.1:<sshPort>.
 func (h *Hub) EnsureSSHTunnelBridge(nodeID string, sshPort int) (int, error) {
 	if sshPort <= 0 || sshPort > 65535 {
@@ -403,7 +403,7 @@ func (h *Hub) EnsureSSHTunnelBridge(nodeID string, sshPort int) (int, error) {
 
 	var ln net.Listener
 	var err error
-	// 1. Try previously persisted stable port for this node so ShellPilot host_key never churns across restarts
+	// 1. Try previously persisted stable port for this node so SSH host_key never churns across restarts
 	if saved, ok, _ := h.store.GetKV("ssh_tunnel_port:" + nodeID); ok && saved != "" {
 		if p, pErr := strconv.Atoi(strings.TrimSpace(saved)); pErr == nil && p >= 1024 && p <= 65535 {
 			ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
@@ -539,39 +539,6 @@ func (h *Hub) CloseAllSSHTunnelBridges() {
 	}
 	for _, c := range tunnels {
 		c.finish(false, "hub shutting down")
-	}
-}
-
-// WarmupSSHTunnelBridges restores saved localhost SSH tunnel listeners on Master startup
-// before Embedded ShellPilot starts probing managed hosts.
-func (h *Hub) WarmupSSHTunnelBridges() {
-	spCfg := h.loadShellPilotConfig()
-	if !strings.EqualFold(strings.TrimSpace(spCfg.Mode), "embedded") || strings.TrimSpace(spCfg.UnixSocket) == "" {
-		return
-	}
-	nodes, err := h.store.ListNodes(h.cfg.TenantID, "")
-	if err != nil {
-		return
-	}
-	for _, n := range nodes {
-		if n.NodeType == "proxy" || !n.Capabilities.ShellPilot {
-			continue
-		}
-		needBridge := n.SysMetrics != nil && n.SysMetrics.TunnelSupported
-		if !needBridge {
-			if b, bErr := h.store.GetExternalBinding(n.ID, "shellpilot"); bErr == nil && b != nil && b.SyncedAddr == "agent-tunnel" {
-				needBridge = true
-			}
-		}
-		if needBridge {
-			port := n.SSHPort
-			if port <= 0 {
-				port = 22
-			}
-			if _, bErr := h.EnsureSSHTunnelBridge(n.ID, port); bErr != nil && h.logger != nil {
-				h.logger.Warn("warmup ssh tunnel bridge failed", "node_id", n.ID, "error", bErr)
-			}
-		}
 	}
 }
 

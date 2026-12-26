@@ -238,7 +238,7 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 	}
 	var caps protocol.NodeCapabilities
 	if nodeTypeNorm != "proxy" {
-		caps = protocol.NodeCapabilities{IPCare: true, ShellPilot: true, Sites: true, Docker: true}
+		caps = protocol.NodeCapabilities{IPCare: true, SSH: true, Sites: true, Docker: true}
 		if req.Capabilities != nil {
 			caps = *req.Capabilities
 		} else if reqRole == protocol.NodeRoleDevice {
@@ -606,7 +606,7 @@ func (s *Server) handleNodeConfig(w http.ResponseWriter, r *http.Request) {
 			syncMsg = err.Error()
 		}
 		if nodeType != "proxy" {
-			go s.hub.SyncNodeToShellPilot(req.NodeID)
+			go s.hub.NotifySSHNodesChanged(req.NodeID)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
@@ -693,11 +693,12 @@ func (s *Server) DeleteNodeWithUninstall(nodeID string, uninstall bool) (uninsta
 		}
 	}
 	s.localRunner.RemoveNode(nodeID)
-	s.hub.DeleteNodeFromShellPilot(nodeID)
+	s.hub.CloseSSHTunnelBridge(nodeID)
 	_ = s.store.DeleteDriveMountByNodeID(nodeID)
 	if err := s.store.DeleteNode(s.cfg.TenantID, nodeID); err != nil {
 		return uninstallSent, err
 	}
+	go s.hub.NotifySSHNodesChanged("")
 	return uninstallSent, nil
 }
 
@@ -847,7 +848,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="geopulse-fleet.csv"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="omnipulse-fleet.csv"`)
 		cw := csv.NewWriter(w)
 		_ = cw.Write([]string{"node_id", "node_type", "alias", "status", "profile_id", "egress_mode", "current_ip", "region", "state", "risk_score", "google_region", "captcha", "dns_aligned"})
 		for _, n := range nodes {
@@ -862,6 +863,6 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		cw.Flush()
 		return
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="geopulse-fleet.json"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="omnipulse-fleet.json"`)
 	writeJSON(w, http.StatusOK, nodes)
 }

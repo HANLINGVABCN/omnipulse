@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -156,7 +155,7 @@ func TestOmniPulseMasterAgentFullE2E(t *testing.T) {
 			"drive":        true,
 			"ip_care":      true,
 			"proxy_deploy": true,
-			"shellpilot":   true,
+			"ssh":   true,
 		},
 	})
 	if code != http.StatusCreated {
@@ -409,53 +408,54 @@ func TestRoadmapFeaturesE2E(t *testing.T) {
 		t.Fatalf("clean subscription should exclude CN_LOCKED mig-a and keep healthy mig-b, got (%d): %s", c, raw)
 	}
 
-	// 4. ShellPilot managed host protection & managed-ids endpoint
-	_ = srv.store.UpsertExternalBinding(storage.ExternalSyncBinding{NodeID: "mig-a", Target: "shellpilot", ExternalID: "h_managed1", SyncedAddr: "10.188.0.2"})
-	c, raw = apiDo(t, ts, tok, http.MethodGet, "/api/integrations/shellpilot/managed-ids", nil)
-	if c != http.StatusOK || !strings.Contains(string(raw), "h_managed1") {
-		t.Fatalf("managed-ids missing h_managed1 (%d): %s", c, raw)
+	// 4. Native SSH managed host auto-listing & delete protection
+	_ = srv.store.SetNodeCapabilities("default", "mig-a", protocol.NodeCapabilities{SSH: true}, false, "managed", 22, "root")
+	c, raw = apiDo(t, ts, tok, http.MethodGet, "/api/ssh/hosts", nil)
+	if c != http.StatusOK || !strings.Contains(string(raw), "mig-a") {
+		t.Fatalf("GET /api/ssh/hosts missing managed node mig-a (%d): %s", c, raw)
 	}
-	c, _ = apiDo(t, ts, tok, http.MethodDelete, "/embed/shellpilot/api/hosts/h_managed1", nil)
+	c, _ = apiDo(t, ts, tok, http.MethodDelete, "/api/ssh/hosts/mig-a", nil)
 	if c != http.StatusForbidden {
-		t.Fatalf("expected 403 blocking delete of OmniPulse-managed ShellPilot host, got %d", c)
-	}
-	c, _ = apiDo(t, ts, tok, http.MethodPost, "/embed/shellpilot/api/auth/logout", nil)
-	if c != http.StatusForbidden {
-		t.Fatalf("expected 403 blocking embedded ShellPilot logout, got %d", c)
+		t.Fatalf("expected 403 blocking delete of OmniPulse-managed SSH host, got %d", c)
 	}
 }
 
 
 func TestSharedPortMCPProxyAndCleanSPARoutes(t *testing.T) {
-	// 1. Strict path allowlist for /shellpilot/<prefix>/mcp*
+	// 1. Strict path allowlist for /mcp/<prefix>* and /.well-known/oauth-*/mcp/<prefix>*
+	validPrefix := "AbCdEf1234567890AbCdEf123456"
 	valid := []string{
-		"/shellpilot/testprefix01/mcp",
-		"/shellpilot/testprefix01/mcp/sse",
-		"/shellpilot/testprefix01/mcp/messages",
+		"/mcp/" + validPrefix,
+		"/mcp/" + validPrefix + "/sse",
+		"/mcp/" + validPrefix + "/messages",
+		"/mcp/" + validPrefix + "/oauth/authorize",
+		"/mcp/" + validPrefix + "/cli/hosts",
+		"/.well-known/oauth-protected-resource/mcp/" + validPrefix,
+		"/.well-known/oauth-authorization-server/mcp/" + validPrefix,
 	}
 	for _, p := range valid {
-		if !isValidShellPilotMCPPath(p) {
+		if !isPublicMCPPath(p) {
 			t.Fatalf("expected valid MCP path: %s", p)
 		}
 	}
 	invalid := []string{
-		"/shellpilot/",
-		"/shellpilot/mcp",
-		"/shellpilot/api/mcp",
-		"/shellpilot/abc/api/hosts",
-		"/shellpilot/abc/mcp/extra",
-		"/shellpilot/../mcp",
+		"/mcp/",
+		"/mcp/short",
+		"/mcp/api/hosts",
+		"/mcp/" + validPrefix + "/api/hosts",
+		"/mcp/" + validPrefix + "/extra/unknown",
+		"/mcp/../etc",
 	}
 	for _, p := range invalid {
-		if isValidShellPilotMCPPath(p) {
+		if isPublicMCPPath(p) {
 			t.Fatalf("expected rejected MCP path: %s", p)
 		}
 	}
 
-	srv, ts, _ := newTestMaster(t)
+	srv, ts, tok := newTestMaster(t)
 
 	// 2. Clean SPA path fallback returns index.html (200) and missing assets return 404
-	for _, route := range []string{"/nodes", "/nodes/seattle/config", "/mesh/seattle", "/firewall/blacklist", "/proxy/seattle", "/drive/seattle", "/ipcare", "/terminal", "/settings/shellpilot"} {
+	for _, route := range []string{"/nodes", "/nodes/seattle/config", "/mesh/seattle", "/firewall/blacklist", "/proxy/seattle", "/drive/seattle", "/ipcare", "/terminal", "/settings/ssh"} {
 		resp, err := http.Get(ts.URL + route)
 		if err != nil {
 			t.Fatalf("GET %s failed: %v", route, err)
@@ -475,59 +475,42 @@ func TestSharedPortMCPProxyAndCleanSPARoutes(t *testing.T) {
 		t.Fatalf("expected 404 for missing static asset, got %d", resp404.StatusCode)
 	}
 
-	// 3. Shared-port /shellpilot/<slug>/mcp proxies cleanly over Unix Domain Socket without leaking internal secret
-	sockPath := filepath.Join(t.TempDir(), "sp.sock")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Skipf("unix socket not supported in this test env: %v", err)
+	// 3. Native MCP endpoint at /mcp/<prefix> responds directly without OmniPulse web auth cookie
+	prefix := srv.sshEngine.MCPPrefix()
+	if prefix == "" {
+		t.Fatalf("expected non-empty MCP prefix")
 	}
-	defer func() { _ = ln.Close() }()
-
-	var gotPath, gotHost, gotAuth, gotSecret string
-	mockSP := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotHost = r.Host
-		gotAuth = r.Header.Get("Authorization")
-		gotSecret = r.Header.Get("X-OmniPulse-Secret")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
-	})}
-	go func() { _ = mockSP.Serve(ln) }()
-	defer func() { _ = mockSP.Close() }()
-
-	srv.shellPilotEngine.binPath = "/mock/shellpilot"
-	srv.shellPilotEngine.sockPath = sockPath
-	srv.shellPilotEngine.transport = &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "unix", sockPath)
-		},
+	_, tokRaw := apiDo(t, ts, tok, http.MethodPost, "/api/ssh/mcp/rotate", map[string]any{"target": "token"})
+	var tokResp struct {
+		Token string `json:"token"`
 	}
+	_ = json.Unmarshal(tokRaw, &tokResp)
+	if tokResp.Token == "" {
+		t.Fatalf("expected rotated mcp token, got: %s", tokRaw)
+	}
+	_, _ = apiDo(t, ts, tok, http.MethodPut, "/api/ssh/settings", map[string]any{"mcpEnabled": true})
 
-	// Valid MCP path proxies without OmniPulse web auth cookie and strips spoofed X-OmniPulse-Secret
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/shellpilot/AbCdEf123456/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-	req.Header.Set("Authorization", "Bearer test-mcp-token")
-	req.Header.Set("X-OmniPulse-Secret", "forged-secret")
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp/"+prefix, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatalf("POST shared MCP failed: %v", err)
+		t.Fatalf("POST native MCP failed: %v", err)
 	}
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ok":true`) {
-		t.Fatalf("unexpected MCP response (%d): %s", resp.StatusCode, body)
-	}
-	if gotPath != "/shellpilot/AbCdEf123456/mcp" || gotAuth != "Bearer test-mcp-token" || gotSecret != "" || gotHost == "" {
-		t.Fatalf("unexpected upstream headers: path=%q host=%q auth=%q secret=%q", gotPath, gotHost, gotAuth, gotSecret)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"name":"omnipulse-ssh"`) {
+		t.Fatalf("unexpected MCP initialize response (%d): %s", resp.StatusCode, body)
 	}
 
-	// Non-MCP path under /shellpilot/ must return 404 without hitting upstream
-	badResp, err := http.Get(ts.URL + "/shellpilot/api/hosts")
+	// Wrong prefix under /mcp/ must return 404
+	badResp, err := http.Get(ts.URL + "/mcp/wrong-prefix-123")
 	if err != nil {
-		t.Fatalf("GET /shellpilot/api/hosts: %v", err)
+		t.Fatalf("GET /mcp/wrong-prefix-123: %v", err)
 	}
 	_ = badResp.Body.Close()
 	if badResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("expected 404 for /shellpilot/api/hosts, got %d", badResp.StatusCode)
+		t.Fatalf("expected 404 for wrong MCP prefix, got %d", badResp.StatusCode)
 	}
 }
 

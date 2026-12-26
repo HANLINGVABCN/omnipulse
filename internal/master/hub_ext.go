@@ -13,10 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/HANLINGVABCN/omnipulse/internal/config"
 	"github.com/HANLINGVABCN/omnipulse/internal/drive"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 	"github.com/HANLINGVABCN/omnipulse/internal/proxydeploy"
@@ -100,16 +98,19 @@ func (h *Hub) PatchNodeMeshUninstalled(nodeID string) {
 	}
 }
 
-func (h *Hub) lockShellPilotSync(nodeID string) func() {
-	h.spSyncMu.Lock()
-	mu, ok := h.spSyncLocks[nodeID]
-	if !ok {
-		mu = &sync.Mutex{}
-		h.spSyncLocks[nodeID] = mu
+func (h *Hub) SetSSHNodesChangedFunc(fn func(addedNodeID string)) {
+	h.mu.Lock()
+	h.onSSHNodesChangedFn = fn
+	h.mu.Unlock()
+}
+
+func (h *Hub) NotifySSHNodesChanged(addedNodeID string) {
+	h.mu.RLock()
+	fn := h.onSSHNodesChangedFn
+	h.mu.RUnlock()
+	if fn != nil {
+		fn(addedNodeID)
 	}
-	h.spSyncMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
 }
 
 // SendRPC sends a synchronous RPC request to a connected Edge Agent over WSS and waits for its response.
@@ -386,14 +387,6 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 	}
 
 	tunnelTransitioned := !prevTunnelSupported && tunnelSupportedNow
-	if !tunnelTransitioned && tunnelSupportedNow {
-		spCfg := h.loadShellPilotConfig()
-		if strings.EqualFold(strings.TrimSpace(spCfg.Mode), "embedded") && strings.TrimSpace(spCfg.UnixSocket) != "" {
-			if b, bErr := h.store.GetExternalBinding(hb.NodeID, "shellpilot"); bErr == nil && b != nil && b.SyncedAddr != "agent-tunnel" {
-				tunnelTransitioned = true
-			}
-		}
-	}
 
 	ipChanged := prevNode == nil ||
 		(hb.PublicIPv4 != "" && prevNode.PublicIPv4 != hb.PublicIPv4) ||
@@ -407,7 +400,7 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 				}
 			}
 		}
-		go h.SyncNodeToShellPilot(hb.NodeID)
+		go h.NotifySSHNodesChanged(hb.NodeID)
 	}
 }
 
@@ -677,7 +670,7 @@ func (h *Hub) enrichConfigSync(nodeID string, p *protocol.ConfigSyncPayload) {
 			meshAllowed = false
 		}
 	}
-	if kp := h.SSHKeyPair(); kp != nil && (node == nil || node.Capabilities.ShellPilot) {
+	if kp := h.SSHKeyPair(); kp != nil && (node == nil || node.Capabilities.SSH) {
 		p.SSHPublicKeys = []string{kp.PublicAuth}
 	}
 	if meshAllowed {
@@ -1459,273 +1452,6 @@ func (h *Hub) SyncSiteAndFirewall(nodeID string) error {
 		return h.PushSitesNode(nodeID)
 	}
 	return nil
-}
-
-func (h *Hub) SetShellPilotEmbedded(sockPath, secret string) {
-	h.spEmbedMu.Lock()
-	h.spEmbedSock = strings.TrimSpace(sockPath)
-	h.spEmbedSecret = strings.TrimSpace(secret)
-	h.spEmbedMu.Unlock()
-}
-
-func (h *Hub) loadShellPilotConfig() config.ShellPilotSyncConfig {
-	spCfg := h.cfg.ShellPilotSync
-	if rawCfg, ok, _ := h.store.GetKV("shellpilot_sync_config"); ok && rawCfg != "" {
-		_ = json.Unmarshal([]byte(h.decryptSecret(rawCfg)), &spCfg)
-	}
-	h.spEmbedMu.RLock()
-	sock, sec := h.spEmbedSock, h.spEmbedSecret
-	h.spEmbedMu.RUnlock()
-	if strings.ToLower(strings.TrimSpace(spCfg.Mode)) != "external" && sock != "" && sec != "" {
-		spCfg.Mode = "embedded"
-		spCfg.Enabled = true
-		spCfg.UnixSocket = sock
-		spCfg.BaseURL = "unix://" + sock
-		spCfg.InternalSecret = sec
-	}
-	return spCfg
-}
-
-// DeleteNodeFromShellPilot deletes ONLY the exact bound ShellPilot host belonging to nodeID
-// (never touching user-added non-Agent hosts) and clears external_sync_bindings.
-func (h *Hub) DeleteNodeFromShellPilot(nodeID string) {
-	unlock := h.lockShellPilotSync(nodeID)
-	defer unlock()
-	h.CloseSSHTunnelBridge(nodeID)
-
-	binding, err := h.store.GetExternalBinding(nodeID, "shellpilot")
-	if err != nil || binding == nil || strings.TrimSpace(binding.ExternalID) == "" {
-		_ = h.store.DeleteExternalBinding(nodeID, "shellpilot")
-		return
-	}
-	spCfg := h.loadShellPilotConfig()
-	if spCfg.Enabled && strings.TrimSpace(spCfg.BaseURL) != "" {
-		if cl, cErr := sshmgmt.NewShellPilotClient(spCfg); cErr == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_ = cl.DeleteHost(ctx, binding.ExternalID)
-			cancel()
-		}
-	}
-	_ = h.store.DeleteExternalBinding(nodeID, "shellpilot")
-}
-
-func (h *Hub) SyncNodeToShellPilot(nodeID string) {
-	unlock := h.lockShellPilotSync(nodeID)
-	defer unlock()
-
-	spCfg := h.loadShellPilotConfig()
-	if !spCfg.Enabled || strings.TrimSpace(spCfg.BaseURL) == "" {
-		return
-	}
-	node, err := h.store.GetNodeByID(h.cfg.TenantID, nodeID)
-	if err != nil {
-		return
-	}
-	if !node.Capabilities.ShellPilot {
-		h.CloseSSHTunnelBridge(nodeID)
-		if binding, bErr := h.store.GetExternalBinding(nodeID, "shellpilot"); bErr == nil && binding != nil && binding.ExternalID != "" {
-			if cl, cErr := sshmgmt.NewShellPilotClient(spCfg); cErr == nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				_ = cl.DeleteHost(ctx, binding.ExternalID)
-				cancel()
-			}
-			_ = h.store.DeleteExternalBinding(nodeID, "shellpilot")
-		}
-		return
-	}
-
-	port := node.SSHPort
-	if port <= 0 {
-		port = 22
-	}
-	user := strings.TrimSpace(node.SSHUser)
-	if user == "" {
-		user = "root"
-	}
-
-	meshIP := ""
-	meshRunning := false
-	if mn, mErr := h.store.GetMeshNode(nodeID); mErr == nil && mn != nil {
-		meshIP = strings.TrimSpace(mn.MeshIP)
-		meshRunning = mn.Enabled && mn.Status == "running" && meshIP != ""
-	}
-
-	targetHost := ""
-	targetPort := port
-	syncedLabel := ""
-
-	// Unified Agent Tunnel: Embedded UDS ShellPilot connects via Master's localhost loopback
-	// bridge directly into the node's Agent WSS connection — zero dependency on EasyTier or public SSH ports!
-	isEmbedded := strings.EqualFold(strings.TrimSpace(spCfg.Mode), "embedded") && strings.TrimSpace(spCfg.UnixSocket) != ""
-	hasTunnel := h.NodeSupportsTunnel(nodeID) || (node.SysMetrics != nil && node.SysMetrics.TunnelSupported)
-	if isEmbedded && hasTunnel {
-		if bridgePort, bErr := h.EnsureSSHTunnelBridge(nodeID, port); bErr == nil && bridgePort > 0 {
-			targetHost = "127.0.0.1"
-			targetPort = bridgePort
-			syncedLabel = "agent-tunnel"
-		}
-	}
-
-	if targetHost == "" {
-		targetHost = node.PublicIPv4
-		if spCfg.PreferMeshIP && meshRunning {
-			targetHost = meshIP
-		}
-		if targetHost == "" {
-			targetHost = node.PublicIPv6
-		}
-		syncedLabel = targetHost
-	}
-	if targetHost == "" {
-		return
-	}
-
-	cl, err := sshmgmt.NewShellPilotClient(spCfg)
-	if err != nil {
-		return
-	}
-	privKey := ""
-	if kp := h.SSHKeyPair(); kp != nil {
-		privKey = kp.PrivatePEM
-	}
-	payload := sshmgmt.ShellPilotHostPayload{
-		Name:          node.Alias,
-		Host:          targetHost,
-		Port:          targetPort,
-		Username:      user,
-		AuthType:      "key",
-		PrivateKey:    privKey,
-		Group:         "OmniPulse",
-		ManagedBy:     "omnipulse",
-		ManagedNodeID: nodeID,
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	staleExtID := ""
-	if binding, bErr := h.store.GetExternalBinding(nodeID, "shellpilot"); bErr == nil && binding != nil && binding.ExternalID != "" {
-		uErr := cl.UpdateHost(ctx, binding.ExternalID, payload)
-		if uErr == nil {
-			_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
-				NodeID: nodeID, Target: "shellpilot", ExternalID: binding.ExternalID, SyncedAddr: syncedLabel,
-			})
-			return
-		}
-		if !sshmgmt.IsShellPilotNotFound(uErr) {
-			return
-		}
-		staleExtID = strings.TrimSpace(binding.ExternalID)
-	}
-
-	var natEntryHost string
-	if rawNat, ok, _ := h.store.GetKV("node_nat_config:" + nodeID); ok && strings.TrimSpace(rawNat) != "" {
-		var nc NATConfig
-		if json.Unmarshal([]byte(rawNat), &nc) == nil && nc.EntryMode == NATEntryModeCustom {
-			natEntryHost = strings.TrimSpace(nc.EntryHost)
-		}
-	}
-
-	var hosts []sshmgmt.ShellPilotHostRecord
-	bound := make(map[string]bool)
-	if listed, lErr := cl.ListHosts(ctx); lErr == nil && len(listed) > 0 {
-		hosts = listed
-		if allB, bErr := h.store.ListExternalBindings("shellpilot"); bErr == nil {
-			for _, b := range allB {
-				if b.NodeID != nodeID {
-					bound[b.ExternalID] = true
-				}
-			}
-		}
-
-		// Pass 1: Rebind in-place by exact OmniPulse managedNodeId (survives alias/IP changes without ID churn)
-		for _, rh := range hosts {
-			if bound[rh.ID] || rh.ManagedBy != "omnipulse" || rh.ManagedNodeID != nodeID {
-				continue
-			}
-			updPayload := payload
-			if staleExtID != "" && staleExtID != rh.ID {
-				updPayload.MigrateFromIDs = []string{staleExtID}
-			}
-			if cl.UpdateHost(ctx, rh.ID, updPayload) == nil {
-				_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
-					NodeID: nodeID, Target: "shellpilot", ExternalID: rh.ID, SyncedAddr: syncedLabel,
-				})
-				return
-			}
-		}
-
-		// Pass 2: Legacy OmniPulse-group name + address match
-		for _, rh := range hosts {
-			if bound[rh.ID] || rh.Group != "OmniPulse" {
-				continue
-			}
-			addrMatch := rh.Host == targetHost || rh.Host == "127.0.0.1" || (node.PublicIPv4 != "" && rh.Host == node.PublicIPv4) || (meshIP != "" && rh.Host == meshIP)
-			if rh.Name == node.Alias && addrMatch {
-				updPayload := payload
-				if staleExtID != "" && staleExtID != rh.ID {
-					updPayload.MigrateFromIDs = []string{staleExtID}
-				}
-				if cl.UpdateHost(ctx, rh.ID, updPayload) == nil {
-					_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
-						NodeID: nodeID, Target: "shellpilot", ExternalID: rh.ID, SyncedAddr: syncedLabel,
-					})
-					return
-				}
-			}
-		}
-	}
-
-	// Pass 3: Creating a new ShellPilot host — collect replaced stale ID and any matching manual host IDs
-	// so ShellPilot migrates/inherits MCP & CLI authorization cleanly instead of dropping the host out of scope.
-	var migrateIDs []string
-	addMigrateID := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return
-		}
-		for _, existing := range migrateIDs {
-			if existing == id {
-				return
-			}
-		}
-		migrateIDs = append(migrateIDs, id)
-	}
-	if staleExtID != "" {
-		addMigrateID(staleExtID)
-	}
-	normAlias := strings.TrimSpace(node.Alias)
-	for _, rh := range hosts {
-		if bound[rh.ID] || rh.ManagedBy == "omnipulse" {
-			continue
-		}
-		nameMatch := normAlias != "" && strings.EqualFold(strings.TrimSpace(rh.Name), normAlias)
-		rhHost := strings.TrimSpace(rh.Host)
-		ipMatch := rhHost != "" && rhHost != "127.0.0.1" && (
-			(node.PublicIPv4 != "" && strings.EqualFold(rhHost, strings.TrimSpace(node.PublicIPv4))) ||
-				(node.PublicIPv6 != "" && strings.EqualFold(rhHost, strings.TrimSpace(node.PublicIPv6))) ||
-				(natEntryHost != "" && strings.EqualFold(rhHost, natEntryHost)) ||
-				(meshIP != "" && strings.EqualFold(rhHost, meshIP)))
-		if nameMatch || ipMatch {
-			addMigrateID(rh.ID)
-		}
-	}
-	if len(migrateIDs) > 0 {
-		payload.MigrateFromIDs = migrateIDs
-	}
-
-	if extID, cErr := cl.CreateHost(ctx, payload); cErr == nil && extID != "" {
-		_ = h.store.UpsertExternalBinding(storage.ExternalSyncBinding{
-			NodeID: nodeID, Target: "shellpilot", ExternalID: extID, SyncedAddr: syncedLabel,
-		})
-		h.shellPilotMCPMu.Lock()
-		mcpErr := cl.EnsureMCPHostAuthorized(ctx, extID)
-		h.shellPilotMCPMu.Unlock()
-		if mcpErr != nil && h.logger != nil {
-			h.logger.Warn("auto-enable shellpilot mcp host authorization failed",
-				"node_id", nodeID, "ext_id", extID, "error", mcpErr)
-		}
-	}
 }
 
 // CanReachDriveViaMesh checks whether nodeID's EasyTier private mesh Drive listener

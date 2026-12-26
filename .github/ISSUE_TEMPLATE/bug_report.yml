@@ -20,7 +20,7 @@ body:
         - Web SSH Terminal
         - Drive / WebDAV
         - Proxy Deployment (sing-box)
-        - IP Care (GeoPulse)
+        - IP Care
         - Master Panel / Security / Settings
     validations:
       required: true

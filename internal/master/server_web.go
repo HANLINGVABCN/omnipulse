@@ -1,10 +1,12 @@
 package master
 
 import (
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +15,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
@@ -24,11 +28,111 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
+type webAssetBundle struct {
+	appCSS        []byte
+	hashes        map[string]string // "/js/app.js" -> "a1b2c3d4"
+	importMapHTML string            // <script type="importmap">...</script>
+}
+
+var (
+	webBundleOnce sync.Once
+	webBundle     *webAssetBundle
+)
+
+func getWebAssetBundle() *webAssetBundle {
+	webBundleOnce.Do(func() {
+		b := &webAssetBundle{
+			hashes: make(map[string]string),
+		}
+		sub, err := fs.Sub(webFS, "web")
+		if err != nil {
+			webBundle = b
+			return
+		}
+
+		// 1. Concatenate modular stylesheets under css/app/*.css in deterministic order as virtual /css/app.css
+		if entries, err := fs.ReadDir(sub, "css/app"); err == nil {
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(e.Name(), ".css") {
+					names = append(names, e.Name())
+				}
+			}
+			sort.Strings(names)
+			var cssBuf bytes.Buffer
+			for i, name := range names {
+				raw, rErr := fs.ReadFile(sub, path.Join("css/app", name))
+				if rErr != nil {
+					continue
+				}
+				if i > 0 {
+					cssBuf.WriteString("\n\n")
+				}
+				cssBuf.Write(raw)
+			}
+			b.appCSS = cssBuf.Bytes()
+			sum := sha256.Sum256(b.appCSS)
+			b.hashes["/css/app.css"] = hex.EncodeToString(sum[:4])
+		}
+
+		// 2. Hash all embedded static assets and build native ESM import map for /js/**/*.js
+		classicScripts := map[string]bool{
+			"/js/preboot.js":            true,
+			"/js/embed-drive-bridge.js": true,
+		}
+		imports := make(map[string]string)
+		_ = fs.WalkDir(sub, ".", func(p string, d fs.DirEntry, wErr error) error {
+			if wErr != nil || d.IsDir() {
+				return nil
+			}
+			ext := strings.ToLower(path.Ext(p))
+			switch ext {
+			case ".js", ".css", ".svg", ".png", ".ico", ".woff2":
+			default:
+				return nil
+			}
+			raw, rErr := fs.ReadFile(sub, p)
+			if rErr != nil {
+				return nil
+			}
+			webPath := "/" + strings.TrimPrefix(p, "/")
+			sum := sha256.Sum256(raw)
+			h := hex.EncodeToString(sum[:4])
+			b.hashes[webPath] = h
+			if (strings.HasPrefix(webPath, "/js/") || webPath == "/terminal/workbench.js") && ext == ".js" && !classicScripts[webPath] {
+				imports[webPath] = webPath + "?v=" + h
+			}
+			return nil
+		})
+
+		if len(imports) > 0 {
+			payload, err := json.Marshal(map[string]any{"imports": imports})
+			if err == nil {
+				safe := strings.ReplaceAll(string(payload), "</", `<\/`)
+				b.importMapHTML = `<script type="importmap">` + safe + `</script>`
+			}
+		}
+		webBundle = b
+	})
+	return webBundle
+}
+
+func (b *webAssetBundle) versionedURL(webPath string) string {
+	if b == nil {
+		return webPath
+	}
+	if h, ok := b.hashes[webPath]; ok && h != "" {
+		return webPath + "?v=" + h
+	}
+	return webPath
+}
+
 func (s *Server) registerWebRoutes() {
 	sub, err := fs.Sub(webFS, "web")
 	if err != nil {
 		return
 	}
+	bundle := getWebAssetBundle()
 	fileSrv := http.FileServer(http.FS(sub))
 	indexHTML, _ := fs.ReadFile(sub, "index.html")
 	serveIndex := func(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +152,17 @@ func (s *Server) registerWebRoutes() {
 		clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 		if (clean == "" || clean == "index.html") && (r.Method == http.MethodGet || r.Method == http.MethodHead) && len(indexHTML) > 0 {
 			serveIndex(w, r)
+			return
+		}
+		if clean == "css/app.css" && len(bundle.appCSS) > 0 && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			if strings.TrimSpace(r.URL.Query().Get("v")) != "" {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else {
+				w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+				w.Header().Set("Pragma", "no-cache")
+			}
+			setStaticContentType(w, ".css")
+			writeMaybeGzip(w, r, bundle.appCSS)
 			return
 		}
 		if st, statErr := fs.Stat(sub, clean); statErr == nil && !st.IsDir() {
@@ -84,7 +199,7 @@ func (s *Server) registerWebRoutes() {
 			!strings.HasPrefix(clean, "api/") &&
 			!strings.HasPrefix(clean, "ws/") &&
 			!strings.HasPrefix(clean, "embed/") &&
-			!strings.HasPrefix(clean, "shellpilot/") &&
+			!strings.HasPrefix(clean, "mcp/") &&
 			!strings.HasPrefix(clean, ".well-known/") &&
 			len(indexHTML) > 0 {
 			serveIndex(w, r)
@@ -341,8 +456,6 @@ func (s *Server) handleDownloadBinary(w http.ResponseWriter, r *http.Request) {
 		"tsubasa-tun-linux-arm64",
 		"caddy-linux-amd64",
 		"caddy-linux-arm64",
-		"shellpilot-linux-amd64",
-		"shellpilot-linux-arm64",
 	}
 	allowed := map[string]bool{"checksums.sha256": true}
 	for _, a := range artifacts {
@@ -416,7 +529,7 @@ func resolveInitialWebView(urlPath string) (view string, title string) {
 		return "settings", titles["settings"]
 	case "settings":
 		switch p1 {
-		case "shellpilot":
+		case "ssh":
 			return "terminal", titles["terminal"]
 		case "notifications", "telegram":
 			return "ipcare", titles["ipcare"]
@@ -484,6 +597,27 @@ func (s *Server) renderIndexHTML(raw []byte, urlPath string) []byte {
 	swatchNeedle := fmt.Sprintf(`<button class="swatch" data-theme-pick="%s"`, theme)
 	swatchRepl := fmt.Sprintf(`<button class="swatch active" data-theme-pick="%s"`, theme)
 	html = strings.Replace(html, swatchNeedle, swatchRepl, 1)
+
+	bundle := getWebAssetBundle()
+	if bundle.importMapHTML != "" {
+		html = strings.Replace(html, `<!--OMNIPULSE_IMPORTMAP-->`, bundle.importMapHTML, 1)
+	}
+	for _, assetPath := range []string{
+		"/favicon.ico",
+		"/icons/icon.svg",
+		"/icons/icon-192.png",
+		"/icons/apple-touch-icon.png",
+		"/css/themes.css",
+		"/css/app.css",
+		"/terminal/workbench.css",
+		"/js/preboot.js",
+		"/js/app.js",
+	} {
+		verURL := bundle.versionedURL(assetPath)
+		if verURL != assetPath {
+			html = strings.ReplaceAll(html, `"`+assetPath+`"`, `"`+verURL+`"`)
+		}
+	}
 
 	return []byte(html)
 }

@@ -1,4 +1,4 @@
-.PHONY: test test-race vet build build-all build-darwin build-android clean
+.PHONY: test test-race vet build build-ui build-all build-darwin build-android clean
 
 GO ?= go
 BINARY := omnipulse
@@ -15,6 +15,9 @@ test-race:
 
 vet:
 	$(GO) vet ./...
+
+build-ui:
+	cd web-terminal && npm run build
 
 build:
 	mkdir -p dist

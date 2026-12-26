@@ -1,30 +1,33 @@
-import { toast } from './api.js?v=81';
+import { toast } from './api.js';
 import {
   clampShelfIntoViewport,
   getActiveTransferCount,
   hideGhost,
+  itemKey,
   loadPosition,
+  notifyShelfSubscribers,
   setUnderlyingHoverSuppressed,
   shelfHooks,
   shelfState,
   showGhost,
-} from './drive-shelf/state.js?v=113';
-import { fetchArchiveJobs, fetchTransferJobs } from './drive-shelf/jobs.js?v=113';
+} from './drive-shelf/state.js';
+import { fetchArchiveJobs, fetchTransferJobs, startCrossDriveTransfer } from './drive-shelf/jobs.js';
 import {
+  addBookmark,
   addItemsToShelf,
   bindCrossTabSyncListeners,
   pullShelfFromServer,
   reloadLocalShelfFromStorage,
   scheduleShelfRemotePoll,
-} from './drive-shelf/sync.js?v=113';
+} from './drive-shelf/sync.js';
 import {
   closeTransferCenterModal,
   openTransferCenterModal,
   renderTransferModal,
-} from './drive-shelf/transfer-modal.js?v=113';
-import { handleWindowMessage, isPointOverShelf } from './drive-shelf/drag-bridge.js?v=113';
-import { updateShelfTabBadges } from './drive-shelf/dock-render.js?v=113';
-import { renderShelf } from './drive-shelf/dock-events.js?v=113';
+} from './drive-shelf/transfer-modal.js';
+import { handleWindowMessage, isPointOverShelf } from './drive-shelf/drag-bridge.js';
+import { updateShelfTabBadges } from './drive-shelf/dock-render.js';
+import { renderShelf } from './drive-shelf/dock-events.js';
 
 shelfHooks.renderShelf = renderShelf;
 shelfHooks.updateShelfTabBadges = updateShelfTabBadges;
@@ -141,4 +144,99 @@ export function setDriveShelfVisible(show) {
     }
   }
   scheduleShelfRemotePoll();
+  notifyShelfSubscribers();
+}
+
+export function setSSHDriveContext(ctx) {
+  shelfState.sshContext = ctx && ctx.hostId ? ctx : null;
+  if (shelfState.expanded && shelfState.activeTab === 'tools') {
+    renderShelf();
+  }
+}
+
+export function clearSSHDriveContext() {
+  shelfState.sshContext = null;
+  if (shelfState.expanded && shelfState.activeTab === 'tools') {
+    renderShelf();
+  }
+}
+
+// Unified browser-level bridge so the native SSH Workbench (File Manager) can interact with Drive Shelf seamlessly
+if (typeof window !== 'undefined') {
+  window.__omnipulseDriveShelf = {
+    getState() {
+      return {
+        items: shelfState.items,
+        selectedKeys: [...shelfState.selectedKeys],
+        transferMode: shelfState.transferMode,
+        activeTransfers: getActiveTransferCount(),
+        visible: shelfState.visible,
+        expanded: shelfState.expanded,
+      };
+    },
+    subscribe(fn) {
+      if (typeof fn !== 'function') return () => {};
+      shelfState.subscribers.add(fn);
+      return () => shelfState.subscribers.delete(fn);
+    },
+    addItems(items) {
+      initDriveShelf();
+      const added = addItemsToShelf(items);
+      return added;
+    },
+    transferFromShelf(target, mode) {
+      initDriveShelf();
+      if (!shelfState.items.length) {
+        toast('中转篮为空，请先从网盘或 SSH 主机放入文件', 'info');
+        return Promise.resolve();
+      }
+      const chosen = shelfState.selectedKeys.size > 0
+        ? shelfState.items.filter((it) => shelfState.selectedKeys.has(itemKey(it)))
+        : [...shelfState.items];
+      if (!chosen.length) return Promise.resolve();
+      return startCrossDriveTransfer(chosen, target, mode || shelfState.transferMode);
+    },
+    transferItems(items, target, mode = 'copy') {
+      initDriveShelf();
+      return startCrossDriveTransfer(items, target, mode);
+    },
+    addBookmark(mountId, mountName, dirPath) {
+      initDriveShelf();
+      addBookmark(mountId, mountName, dirPath);
+    },
+    setSSHContext(ctx) {
+      setSSHDriveContext(ctx);
+    },
+    clearSSHContext() {
+      clearSSHDriveContext();
+    },
+    openShelf(tab = 'basket') {
+      initDriveShelf();
+      shelfState.visible = true;
+      shelfState.expanded = true;
+      shelfState.activeTab = tab;
+      if (tab === 'transfers') fetchTransferJobs(true);
+      else if (tab === 'progress') { fetchArchiveJobs(true); fetchTransferJobs(true); }
+      else pullShelfFromServer(false);
+      renderShelf();
+    },
+    openTransferCenter() {
+      initDriveShelf();
+      openTransferCenterModal();
+    },
+    beginNativeDragToShelf(items, px, py) {
+      initDriveShelf();
+      if (!Array.isArray(items) || !items.length) return;
+      shelfState.inboundDrag = { items, isTouch: false, native: true };
+      const overShelf = isPointOverShelf(px, py, 24);
+      const baseLbl = items.length === 1
+        ? `${items[0].is_dir ? '📁' : '📄'} ${items[0].name}`
+        : `📦 ${items.length} 个项目`;
+      showGhost(overShelf ? `🧺 放入中转篮 · ${baseLbl}` : baseLbl, px, py);
+      if (shelfState.shelfEl) {
+        shelfState.shelfEl.classList.add('shelf-drop-ready');
+        shelfState.shelfEl.classList.toggle('shelf-drop-hot', overShelf);
+      }
+    },
+  };
 }

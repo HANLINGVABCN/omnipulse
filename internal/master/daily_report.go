@@ -65,7 +65,7 @@ func FormatDailyReportHTML(r storage.DailyReportRecord, loc *time.Location) stri
 	}
 
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "📊 <b>GeoPulse 每日战绩</b> (<code>%s</code>)\n", tgEscape(r.ReportDate))
+	fmt.Fprintf(&sb, "📊 <b>OmniPulse 每日战绩</b> (<code>%s</code>)\n", tgEscape(r.ReportDate))
 	sb.WriteString("────────────────────\n")
 	fmt.Fprintf(&sb, "📍 节点: %s <b>%s</b>", typeIcon, tgEscape(r.NodeAlias))
 	if r.TargetRegion != "" {
@@ -310,7 +310,7 @@ func (s *Server) handleExportDailyReports(w http.ResponseWriter, r *http.Request
 
 	if format == "csv" {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="geopulse-daily-reports.csv"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="omnipulse-daily-reports.csv"`)
 		cw := csv.NewWriter(w)
 		_ = cw.Write([]string{
 			"report_date", "node_id", "node_alias", "node_type", "profile_id", "public_ip", "org", "ip_type", "target_region",
@@ -333,6 +333,6 @@ func (s *Server) handleExportDailyReports(w http.ResponseWriter, r *http.Request
 		cw.Flush()
 		return
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="geopulse-daily-reports.json"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="omnipulse-daily-reports.json"`)
 	writeJSON(w, http.StatusOK, reports)
 }

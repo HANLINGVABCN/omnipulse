@@ -29,7 +29,7 @@ func TestIPCareCapabilityLifecycleAndScopeIsolation(t *testing.T) {
 			"drive":        true,
 			"ip_care":      false,
 			"proxy_deploy": true,
-			"shellpilot":   true,
+			"ssh":          true,
 		},
 	})
 	if code != http.StatusCreated {
@@ -55,8 +55,8 @@ func TestIPCareCapabilityLifecycleAndScopeIsolation(t *testing.T) {
 		"alias":     "oracle-amd2",
 		"region_id": "JP-Tokyo",
 		"capabilities": map[string]bool{
-			"ip_care":    true,
-			"shellpilot": true,
+			"ip_care": true,
+			"ssh":     true,
 		},
 	})
 	if code != http.StatusCreated {
@@ -181,7 +181,7 @@ func TestIPCareCapabilityLifecycleAndScopeIsolation(t *testing.T) {
 	if !tamago.IsIPCareEnabled() {
 		t.Fatalf("expected tamago-hk IsIPCareEnabled=true after enroll")
 	}
-	if !tamago.Capabilities.Firewall || !tamago.Capabilities.Drive || !tamago.Capabilities.ProxyDeploy || !tamago.Capabilities.ShellPilot {
+	if !tamago.Capabilities.Firewall || !tamago.Capabilities.Drive || !tamago.Capabilities.ProxyDeploy || !tamago.Capabilities.SSH {
 		t.Fatalf("other capabilities must be preserved after ipcare enroll: %+v", tamago.Capabilities)
 	}
 	if tamago.SSHPort != 37756 || tamago.SSHUser != "root" {
@@ -194,7 +194,7 @@ func TestIPCareCapabilityLifecycleAndScopeIsolation(t *testing.T) {
 		t.Fatalf("expected feature toggles to apply on enroll: %+v", tamago.DesiredProfiles[0].Maintenance)
 	}
 
-	// 6. Safely remove oracle-jp from IP Care (must NOT delete node or touch ShellPilot/other caps!)
+	// 6. Safely remove oracle-jp from IP Care (must NOT delete node or touch SSH/other caps!)
 	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/nodes/oracle-jp/ipcare", map[string]any{
 		"enabled": false,
 	})
@@ -208,8 +208,8 @@ func TestIPCareCapabilityLifecycleAndScopeIsolation(t *testing.T) {
 	if oracle.IsIPCareEnabled() {
 		t.Fatalf("expected oracle-jp IsIPCareEnabled=false after removal")
 	}
-	if !oracle.Capabilities.ShellPilot {
-		t.Fatalf("expected oracle-jp ShellPilot capability preserved after ipcare removal")
+	if !oracle.Capabilities.SSH {
+		t.Fatalf("expected oracle-jp SSH capability preserved after ipcare removal")
 	}
 	if len(oracle.Profiles) != 0 {
 		t.Fatalf("expected oracle-jp runtime profiles cleared after ipcare removal, got %d", len(oracle.Profiles))

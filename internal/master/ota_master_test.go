@@ -34,7 +34,7 @@ func TestMergeChecksumsFilePreservesThirdPartyEntries(t *testing.T) {
 	if err := os.WriteFile(dst, []byte(existing), 0644); err != nil {
 		t.Fatalf("write existing: %v", err)
 	}
-	incoming := "new999  omnipulse-linux-amd64\nnew888  shellpilot-linux-amd64\n"
+	incoming := "new999  omnipulse-linux-amd64\nnew888  omnipulse-linux-arm64\n"
 	if err := mergeChecksumsFile(dst, []byte(incoming)); err != nil {
 		t.Fatalf("mergeChecksumsFile: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestMergeChecksumsFilePreservesThirdPartyEntries(t *testing.T) {
 	text := string(raw)
 	for _, want := range []string{
 		"new999  omnipulse-linux-amd64",
-		"new888  shellpilot-linux-amd64",
+		"new888  omnipulse-linux-arm64",
 		"keep222  easytier-linux-amd64",
 		"keep333  caddy-linux-arm64",
 	} {

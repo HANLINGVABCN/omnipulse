@@ -32,7 +32,6 @@ type MasterConfig struct {
 	Mesh            MeshConfig           `yaml:"mesh,omitempty"`
 	Firewall        FirewallConfig       `yaml:"firewall,omitempty"`
 	SSH             SSHConfig            `yaml:"ssh,omitempty"`
-	ShellPilotSync  ShellPilotSyncConfig `yaml:"shellpilot_sync,omitempty"`
 }
 
 const (
@@ -80,19 +79,7 @@ type FirewallConfig struct {
 
 type SSHConfig struct {
 	KeyPath string `yaml:"key_path" json:"key_path"`
-}
-
-type ShellPilotSyncConfig struct {
-	Enabled        bool   `yaml:"enabled" json:"enabled"`
-	Mode           string `yaml:"mode,omitempty" json:"mode,omitempty"`
-	BinaryPath     string `yaml:"binary_path,omitempty" json:"binary_path,omitempty"`
-	DataDir        string `yaml:"data_dir,omitempty" json:"data_dir,omitempty"`
-	UnixSocket     string `yaml:"unix_socket,omitempty" json:"unix_socket,omitempty"`
-	BaseURL        string `yaml:"base_url" json:"base_url"`
-	Username       string `yaml:"username" json:"username"`
-	Password       string `yaml:"password" json:"password,omitempty"`
-	PreferMeshIP   bool   `yaml:"prefer_mesh_ip" json:"prefer_mesh_ip"`
-	InternalSecret string `yaml:"-" json:"-"`
+	DataDir string `yaml:"data_dir,omitempty" json:"data_dir,omitempty"`
 }
 
 type DailyReportConfig struct {

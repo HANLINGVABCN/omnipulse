@@ -46,7 +46,7 @@ func TestUnifiedAgentTunnelAndSSHBridgeE2E(t *testing.T) {
 		}
 	}()
 
-	// 2. Start Master and provision a node with mesh=false & shellpilot=true
+	// 2. Start Master and provision a node with mesh=false & ssh=true
 	srv, ts, tok := newTestMaster(t)
 	defer func() { _ = srv.hub.CloseAll() }()
 
@@ -56,7 +56,7 @@ func TestUnifiedAgentTunnelAndSSHBridgeE2E(t *testing.T) {
 		"alias":   "NAT-Container-NoMesh",
 		"capabilities": map[string]bool{
 			"mesh":       false,
-			"shellpilot": true,
+			"ssh": true,
 		},
 	})
 	if code != http.StatusCreated {
@@ -138,7 +138,7 @@ func TestUnifiedAgentTunnelAndSSHBridgeE2E(t *testing.T) {
 	}
 	_ = tConn.Close()
 
-	// 5. Test localhost SSH bridge (used by Embedded ShellPilot) end-to-end
+	// 5. Test localhost SSH bridge end-to-end
 	bridgePort, err := srv.hub.EnsureSSHTunnelBridge(nodeID, echoPort)
 	if err != nil || bridgePort <= 0 {
 		t.Fatalf("EnsureSSHTunnelBridge failed: port=%d err=%v", bridgePort, err)
@@ -153,7 +153,7 @@ func TestUnifiedAgentTunnelAndSSHBridgeE2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial localhost bridge failed: %v", err)
 	}
-	msg := []byte("SSH-2.0-ShellPilot-Bridge-Test\r\n")
+	msg := []byte("SSH-2.0-OmniPulse-Bridge-Test\r\n")
 	if _, err := localConn.Write(msg); err != nil {
 		t.Fatalf("write to bridge: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestSSHBridgeFallbackWhenAgentOffline(t *testing.T) {
 		"alias":   "Fallback-Test",
 		"capabilities": map[string]bool{
 			"mesh":       true,
-			"shellpilot": true,
+			"ssh": true,
 		},
 	})
 	if code != http.StatusCreated {
@@ -223,7 +223,7 @@ func TestSSHBridgeFallbackWhenAgentOffline(t *testing.T) {
 	}
 	_ = conn.Close()
 
-	// Verify ShellPilot localhost bridge also works seamlessly via Mesh fallback when Agent is offline
+	// Verify localhost SSH bridge also works seamlessly via Mesh fallback when Agent is offline
 	brPort, err := srv.hub.EnsureSSHTunnelBridge(nodeID, echoPort)
 	if err != nil {
 		t.Fatalf("EnsureSSHTunnelBridge failed: %v", err)
@@ -392,7 +392,7 @@ func TestTransportPriorityMeshFirstSSHAndFallback(t *testing.T) {
 		"ssh_user": "root",
 		"capabilities": map[string]bool{
 			"mesh":       false, // keep Agent from spawning real easytier binary in test
-			"shellpilot": true,
+			"ssh": true,
 		},
 	})
 	if code != http.StatusCreated {

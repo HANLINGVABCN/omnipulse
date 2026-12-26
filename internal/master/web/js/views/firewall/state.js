@@ -1,4 +1,4 @@
-import { esc } from '../../api.js?v=81';
+import { esc } from '../../api.js';
 
 export const fwState = {
   viewMode: 'overview', // 'overview' | 'whitelist' | 'blacklist' | 'policy' | 'node'

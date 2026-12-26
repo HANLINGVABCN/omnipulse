@@ -1,8 +1,8 @@
-import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js?v=81';
-import { renderQRSvg } from '../qrcode.js?v=79';
-import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js?v=80';
-import { getWorkModeState, pickDefaultFocusNode, setFocusNode, setWorkMode, WORK_MODES } from '../workmode.js?v=104';
-import { renderSecurityView } from './security.js?v=105';
+import { api, closeModal, esc, scheduleFollowUpRefresh, showModal, syncRoutePath, toast } from '../api.js';
+import { renderQRSvg } from '../qrcode.js';
+import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js';
+import { getWorkModeState, pickDefaultFocusNode, setFocusNode, setWorkMode, WORK_MODES } from '../workmode.js';
+import { renderSecurityView } from './security.js';
 
 const VALID_TABS = ['theme', 'account', 'access', 'security'];
 let activeTab = 'theme';
@@ -503,7 +503,7 @@ function renderAccountTab(host, rootContainer, settings, authSt) {
         method: 'PUT',
         json: { web_username: host.querySelector('#setWebUser').value.trim(), web_password: host.querySelector('#setWebPass').value },
       });
-      if (res && res.token) { try { localStorage.setItem('omnipulse_token', res.token); localStorage.setItem('geopulse_session', res.token); } catch {} }
+      if (res && res.token) { try { localStorage.setItem('omnipulse_token', res.token); } catch {} }
       toast('管理员账号密码已保存', 'ok');
       renderSettingsView(rootContainer);
     } catch (err) { toast(err.message, 'err'); }
@@ -549,7 +549,7 @@ function renderAccountTab(host, rootContainer, settings, authSt) {
       card.querySelector('#disConfirm').onclick = async () => {
         try {
           const out = await api('/api/settings/2fa/disable', { method: 'POST', json: { password: card.querySelector('#dis2faPass').value, code: card.querySelector('#dis2faCode').value.trim() } });
-          if (out && out.token) { try { localStorage.setItem('omnipulse_token', out.token); localStorage.setItem('geopulse_session', out.token); } catch {} }
+          if (out && out.token) { try { localStorage.setItem('omnipulse_token', out.token); } catch {} }
           closeModal();
           toast('2FA 已关闭并刷新当前会话', 'ok');
           renderSettingsView(rootContainer);

@@ -30,10 +30,8 @@ Thumbs.db
 *.swo
 *.bak
 
-# Embedded terminal engine build artifacts
-/terminal-engine/node_modules/
-/terminal-engine/dist/
-/terminal-engine/server-rs/target/
+# Native SSH workbench frontend build dependencies
+/web-terminal/node_modules/
 
 # Python caches
 __pycache__/

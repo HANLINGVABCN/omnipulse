@@ -1,18 +1,19 @@
-import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, showModal, syncRoutePath, toast } from './api.js?v=81';
-import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js?v=80';
-import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js?v=104';
-import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js?v=117';
-import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js?v=103';
-import { openMeshNodeDetail, renderMeshView } from './views/mesh.js?v=88';
-import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js?v=110';
-import { setSecurityTab } from './views/security.js?v=105';
-import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js?v=98';
-import { renderDockerView, setDockerSelectedNode } from './views/docker.js?v=105';
-import { renderSitesView, setSitesSelectedNode } from './views/sites.js?v=106';
-import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js?v=114';
-import { setDriveShelfVisible } from './drive-shelf.js?v=113';
-import { renderSettingsView, setSettingsSection } from './views/settings.js?v=108';
-import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js?v=81';
+import { api, cancelAllFollowUpRefreshes, closeModal, esc, getToken, isNavAbortedError, markAuthenticated, markUnauthenticated, onAuthRequired, registerNavigator, resetNavAbort, setToken, showModal, syncRoutePath, toast } from './api.js';
+import { applyTheme, broadcastThemeToEmbeds, cycleMode, getThemeState, initThemeEngine, THEMES } from './themes.js';
+import { broadcastFocusToEmbeds, FOCUS_LINKED_VIEWS, getWorkModeState, onWorkModeChange, pickDefaultFocusNode, setFocusNode, setWorkMode, syncServerWorkPrefs } from './workmode.js';
+import { getNodeDetailTab, isNodeDetailOpen, openNodeDetail, renderNodesView, stopNodeStatusAutoRefresh } from './views/nodes.js';
+import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh } from './views/processes.js';
+import { openMeshNodeDetail, renderMeshView } from './views/mesh.js';
+import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js';
+import { setSecurityTab } from './views/security.js';
+import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js';
+import { renderDockerView, setDockerSelectedNode } from './views/docker.js';
+import { renderSitesView, setSitesSelectedNode } from './views/sites.js';
+import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js';
+import { setDriveShelfVisible } from './drive-shelf.js';
+import { renderSettingsView, setSettingsSection } from './views/settings.js';
+import { mountIPCareView, syncIPCareFocus, unmountIPCareView } from './views/ipcare.js';
+import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js';
 
 const VIEW_TITLES = {
   nodes: '节点',
@@ -35,7 +36,6 @@ let pollInFlight = false;
 let navBusy = false;
 let hiddenAt = 0;
 let driveInited = false;
-let ipCareMounted = false;
 let booted = false;
 let lastAuthCheckAt = 0;
 let navSeq = 0;
@@ -90,18 +90,9 @@ const paneDrive = document.getElementById('paneDrive');
 const paneIPCare = document.getElementById('paneIPCare');
 const paneTerminal = document.getElementById('paneTerminal');
 
-function syncEmbedSession() {
-  const tok = getToken();
-  if (tok) {
-    localStorage.setItem('geopulse_session', tok);
-  } else {
-    localStorage.removeItem('geopulse_session');
-  }
-}
-
 function resetEmbedPanes() {
   driveInited = false;
-  ipCareMounted = false;
+  unmountIPCareView();
   if (paneDrive) paneDrive.innerHTML = '';
   if (paneIPCare) paneIPCare.innerHTML = '';
   resetTerminalPane();
@@ -258,7 +249,7 @@ function parseRouteURL(rawInput) {
       opts.resetSub = true;
     }
   } else if (view === 'settings') {
-    if (parts[1] === 'shellpilot') {
+    if (parts[1] === 'ssh') {
       return { view: 'terminal', opts: { subTab: 'settings' } };
     }
     if (parts[1] === 'notifications' || parts[1] === 'telegram') {
@@ -465,7 +456,7 @@ async function applyFocusNodeSelection(node) {
   // Immediately follow the newly selected machine if currently on any focus-linked view
   if (FOCUS_LINKED_VIEWS.has(activeView)) {
     if (activeView === 'ipcare') {
-      broadcastFocusToEmbeds();
+      syncIPCareFocus();
       toast(`已聚焦机器：${node.alias || node.id}`, 'ok');
       return;
     }
@@ -703,7 +694,7 @@ export async function switchView(view, opts = null) {
   if (viewHost) viewHost.classList.toggle('embed-active', isEmbed);
   paneDynamic.classList.toggle('hidden', isEmbed);
   paneDrive.classList.toggle('hidden', view !== 'drive');
-  setDriveShelfVisible(view === 'drive');
+  setDriveShelfVisible(view === 'drive' || view === 'terminal');
   paneIPCare.classList.toggle('hidden', view !== 'ipcare');
   paneTerminal.classList.toggle('hidden', view !== 'terminal');
 
@@ -731,8 +722,6 @@ function mountEmbedIframe(container, moduleName, src) {
   fr.src = src;
   fr.onload = () => {
     broadcastThemeToEmbeds(fr.contentWindow);
-    if (moduleName === 'geopulse') broadcastFocusToEmbeds(fr.contentWindow);
-    if (moduleName === 'shellpilot') dispatchOpenSSHToFrame();
   };
   container.appendChild(fr);
 }
@@ -772,13 +761,7 @@ export async function renderCurrentView(expectedSeq = navSeq) {
         }
         break;
       case 'ipcare':
-        syncEmbedSession();
-        if (!ipCareMounted) {
-          ipCareMounted = true;
-          mountEmbedIframe(paneIPCare, 'geopulse', '/embed/geopulse/index.html?v=104');
-        } else {
-          broadcastFocusToEmbeds();
-        }
+        await mountIPCareView(paneIPCare);
         break;
       case 'terminal':
         await renderTerminalPane(paneTerminal);
@@ -835,9 +818,9 @@ function buildCommandItems(nodes) {
     { group: '导航页面', title: '防火墙 · 全局白名单', sub: '/firewall/whitelist', kw: 'whitelist 白名单 放行', run: () => navigatePath('/firewall/whitelist', true) },
     { group: '导航页面', title: '防火墙 · 联防策略', sub: '/firewall/policy', kw: 'policy 策略 扫描 诱饵', run: () => navigatePath('/firewall/policy', true) },
     { group: '导航页面', title: '代理协议 (sing-box)', sub: '/proxy', kw: 'proxy singbox 代理 订阅 节点', run: () => navigatePath('/proxy', true) },
-    { group: '导航页面', title: 'IP 养护 (GeoPulse)', sub: '/ipcare', kw: 'ipcare geopulse 送中 风险 ip', run: () => navigatePath('/ipcare', true) },
+    { group: '导航页面', title: 'IP 养护', sub: '/ipcare', kw: 'ipcare ip 养护 送中 风险', run: () => navigatePath('/ipcare', true) },
     { group: '导航页面', title: '多机网盘 (WebDAV)', sub: '/drive', kw: 'drive webdav 网盘 文件', run: () => navigatePath('/drive', true) },
-    { group: '导航页面', title: 'SSH 终端', sub: '/terminal', kw: 'ssh terminal shellpilot 终端', run: () => navigatePath('/terminal', true) },
+    { group: '导航页面', title: 'SSH 终端', sub: '/terminal', kw: 'ssh terminal 终端 控制台 文件管理', run: () => navigatePath('/terminal', true) },
     { group: '导航页面', title: 'SSH 引擎与密钥设置', sub: '/terminal/settings', kw: 'ssh key 密钥 设置', run: () => navigatePath('/terminal/settings', true) },
     { group: '导航页面', title: '系统设置 · 外观与 OTA', sub: '/settings', kw: 'settings theme ota 主题 更新', run: () => navigatePath('/settings', true) },
     { group: '导航页面', title: '系统设置 · 账号与 2FA', sub: '/settings/account', kw: 'account password 2fa totp 密码', run: () => navigatePath('/settings/account', true) },
@@ -1190,11 +1173,7 @@ async function main() {
 
   window.addEventListener('message', (e) => {
     if (e.origin !== window.location.origin || !e.data) return;
-    if (e.data.type === 'omnipulse-embed-ready' && e.data.module === 'shellpilot') {
-      dispatchOpenSSHToFrame();
-    } else if (e.data.type === 'omnipulse-embed-ready' && e.data.module === 'geopulse') {
-      broadcastFocusToEmbeds(e.source);
-    } else if (e.data.type === 'omnipulse-navigate' && e.data.view) {
+    if (e.data.type === 'omnipulse-navigate' && e.data.view) {
       switchView(e.data.view, { section: e.data.section || '', nodeId: e.data.nodeId || '' });
     } else if (e.data.type === 'omnipulse-drive-root') {
       navigatePath('/drive', true);

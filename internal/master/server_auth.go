@@ -114,7 +114,7 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/embed/") {
 			w.Header().Set("Content-Security-Policy", embedCSP)
-		} else if isShellPilotOAuthAuthorizePath(r.URL.Path) {
+		} else if isMCPOAuthAuthorizePath(r.URL.Path) {
 			w.Header().Set("Content-Security-Policy", oauthCSP)
 		} else {
 			w.Header().Set("Content-Security-Policy", strictCSP)
@@ -139,8 +139,8 @@ func (s *Server) Handler() http.Handler {
 			authed := s.isRequestAuthenticated(r)
 			if !authed && !s.guard.IsWhitelisted(client.IP) {
 				isWebDAV := isWebDAVPath(r.URL.Path)
-				isShellPilotPublic := isValidShellPilotMCPPath(r.URL.Path)
-				allowEmptyUA := isWebDAV || isShellPilotPublic || strings.HasPrefix(r.URL.Path, "/install/") || strings.HasPrefix(r.URL.Path, "/dl/")
+				isPublicMCP := isPublicMCPPath(r.URL.Path)
+				allowEmptyUA := isWebDAV || isPublicMCP || strings.HasPrefix(r.URL.Path, "/install/") || strings.HasPrefix(r.URL.Path, "/dl/")
 				if isBadUA, uaReason := s.guard.CheckBadUserAgent(client.UserAgent, allowEmptyUA); isBadUA {
 					s.guard.RecordFailure(client, "bad_ua", r.Method, r.URL.Path, uaReason)
 					s.rejectBlockedRequest(w, r)

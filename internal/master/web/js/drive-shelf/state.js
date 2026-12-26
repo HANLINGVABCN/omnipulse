@@ -1,4 +1,4 @@
-import { fmtBytes, navigateTo, toast } from '../api.js?v=81';
+import { fmtBytes, navigateTo, toast } from '../api.js';
 
 export const STORAGE_KEY = 'omnipulse_drive_shelf_v1';
 export const SHELF_META_KEY = 'omnipulse_drive_shelf_meta_v1';
@@ -165,7 +165,7 @@ export const shelfState = {
   archivePollIntervalMs: 0,
   prevRunningArchiveIds: new Set(),
 
-  // Live context reported by active drive view / iframe
+  // Live context reported by active drive view / iframe OR native SSH File Manager
   mountsCache: [],
   activeDriveContext: {
     mountId: '',
@@ -176,6 +176,8 @@ export const shelfState = {
     localBps: 0,
     localTasks: [],
   },
+  sshContext: null, // { hostId, hostName, curPath, getSelectedItems }
+  subscribers: new Set(),
   driveActionsHook: {
     openMountAtPath: null,
     openSettings: null,
@@ -425,6 +427,16 @@ export function hideGhost() {
 }
 
 export function jumpToDriveLocation(mountKey, dirPath = '/') {
+  if (typeof mountKey === 'string' && mountKey.startsWith('ssh:')) {
+    const hostId = mountKey.slice(4);
+    try {
+      window.dispatchEvent(new CustomEvent('omnipulse-open-ssh-files', {
+        detail: { hostId, dirPath: dirPath || '/' },
+      }));
+    } catch {}
+    navigateTo('terminal');
+    return;
+  }
   if (typeof shelfState.driveActionsHook.openMountAtPath === 'function') {
     shelfState.driveActionsHook.openMountAtPath(mountKey, dirPath);
     return;
@@ -433,6 +445,21 @@ export function jumpToDriveLocation(mountKey, dirPath = '/') {
   const base = `drive/${encodeURIComponent(m ? m.mount_name : mountKey)}`;
   const target = (dirPath && dirPath !== '/') ? `${base}?path=${encodeURIComponent(dirPath)}` : base;
   navigateTo(target);
+}
+
+export function notifyShelfSubscribers() {
+  if (!shelfState.subscribers || shelfState.subscribers.size === 0) return;
+  const snap = {
+    items: shelfState.items,
+    selectedKeys: [...shelfState.selectedKeys],
+    transferMode: shelfState.transferMode,
+    activeTransfers: getActiveTransferCount(),
+    visible: shelfState.visible,
+    expanded: shelfState.expanded,
+  };
+  for (const fn of shelfState.subscribers) {
+    try { fn(snap); } catch {}
+  }
 }
 
 export function sendDriveIframeAction(action, extra = {}) {

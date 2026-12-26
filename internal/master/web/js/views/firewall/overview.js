@@ -1,9 +1,9 @@
-import { api, esc, navigateTo, toast } from '../../api.js?v=81';
-import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../../capabilities.js?v=2';
-import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from '../firewall_policy.js?v=106';
-import { fwState, fwStateBadge } from './state.js?v=108';
-import { openAddWhitelistModal } from './whitelist.js?v=108';
-import { openAddBlacklistModal } from './blacklist.js?v=108';
+import { api, esc, navigateTo, toast } from '../../api.js';
+import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../../capabilities.js';
+import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from '../firewall_policy.js';
+import { fwState, fwStateBadge } from './state.js';
+import { openAddWhitelistModal } from './whitelist.js';
+import { openAddBlacklistModal } from './blacklist.js';
 
 export async function renderFirewallOverviewPage(container, onReload = null) {
   const reload = onReload || (() => renderFirewallOverviewPage(container));

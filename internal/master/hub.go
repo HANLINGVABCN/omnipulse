@@ -84,17 +84,11 @@ type Hub struct {
 	sshKeyPair       *sshmgmt.KeyPair
 	reportLocFn      func() *time.Location
 	protectedCIDRsFn func() []string
-	onClusterBanFn    func(entry protocol.BlacklistEntry)
-	onNodesChangedFn  func()
-	extractClientIPFn func(r *http.Request) string
-	secretDecryptFn   func(stored string) string
-
-	spSyncMu        sync.Mutex
-	spSyncLocks     map[string]*sync.Mutex
-	shellPilotMCPMu sync.Mutex
-	spEmbedMu       sync.RWMutex
-	spEmbedSock   string
-	spEmbedSecret string
+	onClusterBanFn     func(entry protocol.BlacklistEntry)
+	onNodesChangedFn   func()
+	onSSHNodesChangedFn func(addedNodeID string)
+	extractClientIPFn  func(r *http.Request) string
+	secretDecryptFn    func(stored string) string
 
 	tunnelMu    sync.Mutex
 	tunnels     map[string]*agentTunnelConn
@@ -173,8 +167,7 @@ func NewHub(cfg *config.MasterConfig, store *storage.Store, dispatcher *notifier
 		rpcWaiters:        make(map[string]chan protocol.RPCResponsePayload),
 		nodeRuntime:       make(map[string]*nodeRuntimeSnapshot),
 		metricsHistory:    make(map[string][]MetricsSample),
-		spSyncLocks:       make(map[string]*sync.Mutex),
-		tunnels:     make(map[string]*agentTunnelConn),
+		tunnels:           make(map[string]*agentTunnelConn),
 		nodeTunnels:       make(map[string]map[string]*agentTunnelConn),
 		sshBridges:        make(map[string]*sshTunnelBridge),
 		transportPriority: config.NormalizeTransportPriority(cfg.TransportPriority),
@@ -765,20 +758,13 @@ func (h *Hub) resolveNodeSecret(nodeID string) string {
 	return h.cfg.StaticSecretForNode(nodeID)
 }
 
-func headerWithFallback(r *http.Request, primary, fallback string) string {
-	if v := r.Header.Get(primary); v != "" {
-		return v
-	}
-	return r.Header.Get(fallback)
-}
-
 // HandleAgentWS authenticates an outbound-initiated Agent WSS connection via per-node HMAC-SHA256 + Nonce,
 // and immediately pushes the node's centrally-managed config via MsgConfigSync.
 func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
-	nodeID := headerWithFallback(r, protocol.HeaderNodeID, protocol.LegacyHeaderNodeID)
-	tsStr := headerWithFallback(r, protocol.HeaderTimestamp, protocol.LegacyHeaderTimestamp)
-	nonce := headerWithFallback(r, protocol.HeaderNonce, protocol.LegacyHeaderNonce)
-	sig := headerWithFallback(r, protocol.HeaderSignature, protocol.LegacyHeaderSignature)
+	nodeID := r.Header.Get(protocol.HeaderNodeID)
+	tsStr := r.Header.Get(protocol.HeaderTimestamp)
+	nonce := r.Header.Get(protocol.HeaderNonce)
+	sig := r.Header.Get(protocol.HeaderSignature)
 
 	secret := h.resolveNodeSecret(nodeID)
 	if err := h.nonceGuard.Verify(secret, nodeID, tsStr, nonce, sig); err != nil {

@@ -1,4 +1,4 @@
-import { esc, fmtBytes } from '../api.js?v=81';
+import { esc, fmtBytes } from '../api.js';
 import {
   SPEED_UNIT_KEY,
   fmtDuration,
@@ -9,8 +9,8 @@ import {
   saveJSON,
   shelfHooks,
   shelfState,
-} from './state.js?v=113';
-import { fetchTransferJobs, runTransferAction } from './jobs.js?v=113';
+} from './state.js';
+import { fetchTransferJobs, runTransferAction } from './jobs.js';
 
 export function ensureTransferModal() {
   if (shelfState.transferModalEl && shelfState.transferModalEl.isConnected) return shelfState.transferModalEl;

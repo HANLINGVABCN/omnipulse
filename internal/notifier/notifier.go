@@ -130,7 +130,7 @@ func (w *webhookNotifier) Send(ctx context.Context, alert diffalert.Alert) error
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if w.secret != "" {
-		req.Header.Set("X-GeoPulse-Signature", "sha256="+security.ComputePayloadHMAC(w.secret, body))
+		req.Header.Set("X-OmniPulse-Signature", "sha256="+security.ComputePayloadHMAC(w.secret, body))
 	}
 	resp, err := w.client.Do(req)
 	if err != nil {

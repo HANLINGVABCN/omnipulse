@@ -41,7 +41,7 @@ func (r DriveMountRecord) NormalizedWebDAVAuthMode() string {
 
 var reservedMountNames = map[string]bool{
 	"api": true, "ws": true, "dl": true, "install": true, "embed": true,
-	"shellpilot": true, "healthz": true, "metrics": true, "css": true, "js": true,
+	"mcp": true, "healthz": true, "metrics": true, "css": true, "js": true,
 	"nodes": true, "mesh": true, "firewall": true, "proxy": true, "drive": true,
 	"drive-id": true, "ipcare": true, "terminal": true, "settings": true, "webdav": true,
 	"assets": true, "favicon.ico": true,

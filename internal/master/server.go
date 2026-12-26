@@ -19,6 +19,7 @@ import (
 	"github.com/HANLINGVABCN/omnipulse/internal/notifier"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 	"github.com/HANLINGVABCN/omnipulse/internal/security"
+	"github.com/HANLINGVABCN/omnipulse/internal/sshengine"
 	"github.com/HANLINGVABCN/omnipulse/internal/sshmgmt"
 	"github.com/HANLINGVABCN/omnipulse/internal/storage"
 )
@@ -66,14 +67,11 @@ type Server struct {
 	certPin        string
 	buildVersion   string
 
-	shellPilotEngine *ShellPilotEngine
-	guard            *security.AccessGuard
+	sshEngine *sshengine.Engine
+	guard     *security.AccessGuard
 
 	usedTOTPMu sync.Mutex
 	usedTOTP   map[string]time.Time
-
-	spCookieMu sync.Mutex
-	spCookie   string
 
 	installDLMu  sync.Mutex
 	installDLIPs map[string]time.Time
@@ -153,24 +151,23 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 		sessSecret, _ = security.GenerateSecretHex(32)
 	}
 
-	spEngine := NewShellPilotEngine(cfg, logger)
 	guard := security.NewAccessGuard(store)
 	s := &Server{
-		cfg:              cfg,
-		store:            store,
-		hub:              hub,
-		ipam:             ipam,
-		localRunner:      localRunner,
-		logger:           logger,
-		mux:              http.NewServeMux(),
-		sessionSecret:    sessSecret,
-		subToken:         subTok,
-		certPin:          cfg.AgentCertSHA256,
-		shellPilotEngine: spEngine,
-		guard:            guard,
-		usedTOTP:         make(map[string]time.Time),
-		installDLIPs:     make(map[string]time.Time),
+		cfg:           cfg,
+		store:         store,
+		hub:           hub,
+		ipam:          ipam,
+		localRunner:   localRunner,
+		logger:        logger,
+		mux:           http.NewServeMux(),
+		sessionSecret: sessSecret,
+		subToken:      subTok,
+		certPin:       cfg.AgentCertSHA256,
+		guard:         guard,
+		usedTOTP:      make(map[string]time.Time),
+		installDLIPs:  make(map[string]time.Time),
 	}
+	s.sshEngine = s.newNativeSSHEngine()
 	guard.SetOnAutoBanIP(func(ip, reason string, ttlMin int, permanent bool) {
 		checkIP := ip
 		if idx := strings.IndexByte(checkIP, '/'); idx > 0 {
@@ -279,9 +276,11 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 	s.initialSyncSecurityAndFirewall()
 	hub.SetProtectedCIDRsFunc(s.allProtectedCIDRs)
 	hub.SetSecretDecryptor(s.decryptSecret)
-	if spEngine.HasBinary() {
-		hub.SetShellPilotEmbedded(spEngine.SocketPath(), spEngine.Secret())
-	}
+	hub.SetSSHNodesChangedFunc(func(addedNodeID string) {
+		if s.sshEngine != nil {
+			s.sshEngine.NotifyManagedNodesChanged(addedNodeID)
+		}
+	})
 	hub.SetReportLocationFunc(s.reportLocation)
 	s.routes()
 	return s
@@ -331,7 +330,7 @@ func (s *Server) SetWebEnabled(enabled bool) error {
 		return errors.New("无法关闭 Web：Telegram Bot 当前未启用，必须至少保留一个控制入口以防锁死")
 	}
 	if enabled && s.cfg.Web.PasswordHash == "" && s.cfg.Auth.WebToken == "" {
-		return errors.New("无法开启 Web：尚未设置 Web 管理员密码（请运行 geopulse setup 设置账号密码）")
+		return errors.New("无法开启 Web：尚未设置 Web 管理员密码（请运行 omnipulse setup 设置账号密码）")
 	}
 	s.cfg.Web.Enabled = enabled
 	s.persistConfigLocked()
@@ -462,10 +461,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/ws/agent", s.hub.HandleAgentWS)
 	s.mux.HandleFunc("/install/", s.handleInstallScript)
 	s.mux.HandleFunc("/dl/", s.handleDownloadBinary)
-	s.mux.HandleFunc("/shellpilot/", s.handleShellPilotPublicMCP)
-	s.mux.HandleFunc("/.well-known/oauth-protected-resource/", s.handleShellPilotPublicMCP)
-	s.mux.HandleFunc("/.well-known/oauth-authorization-server/", s.handleShellPilotPublicMCP)
-	s.mux.HandleFunc("/.well-known/openid-configuration/", s.handleShellPilotPublicMCP)
+	s.mux.HandleFunc("/mcp/", s.handlePublicMCP)
+	s.mux.HandleFunc("/.well-known/oauth-protected-resource/", s.handlePublicMCP)
+	s.mux.HandleFunc("/.well-known/oauth-authorization-server/", s.handlePublicMCP)
+	s.mux.HandleFunc("/.well-known/openid-configuration/", s.handlePublicMCP)
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "online_nodes": s.hub.OnlineCount()})
 	})
@@ -538,9 +537,8 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	}
 
 	s.localRunner.Start(ctx)
-	if s.shouldStartEmbeddedShellPilot() {
-		s.hub.WarmupSSHTunnelBridges()
-		s.shellPilotEngine.Start(ctx)
+	if s.sshEngine != nil {
+		s.sshEngine.Start(ctx)
 	}
 	go s.hub.RunLivenessLoop(ctx)
 	go s.hub.RunTransportProberLoop(ctx)
@@ -560,7 +558,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		s.logger.Info("geopulse master listening", "addr", s.cfg.Listen, "tls", s.cfg.TLS.Enabled, "web", s.IsWebEnabled(), "telegram", s.IsTelegramEnabled())
+		s.logger.Info("omnipulse master listening", "addr", s.cfg.Listen, "tls", s.cfg.TLS.Enabled, "web", s.IsWebEnabled(), "telegram", s.IsTelegramEnabled())
 		var err error
 		if s.cfg.TLS.Enabled {
 			err = httpSrv.ListenAndServeTLS(s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)

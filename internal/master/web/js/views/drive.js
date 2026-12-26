@@ -1,6 +1,6 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js?v=81';
-import { broadcastThemeToEmbeds } from '../themes.js?v=80';
-import { getWorkModeState, onWorkModeChange } from '../workmode.js?v=104';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js';
+import { broadcastThemeToEmbeds } from '../themes.js';
+import { getWorkModeState, onWorkModeChange } from '../workmode.js';
 import {
   clearActiveDriveContext,
   getActiveTransferCount,
@@ -9,7 +9,7 @@ import {
   registerDriveDockHooks,
   setDriveShelfVisible,
   updateDriveDockMounts,
-} from '../drive-shelf.js?v=113';
+} from '../drive-shelf.js';
 
 let driveContainer = null;
 let driveMounts = [];

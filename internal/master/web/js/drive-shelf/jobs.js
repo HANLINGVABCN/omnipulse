@@ -1,5 +1,5 @@
-import { api, toast } from '../api.js?v=81';
-import { getActiveTransferCount, shelfHooks, shelfState } from './state.js?v=113';
+import { api, toast } from '../api.js';
+import { getActiveTransferCount, notifyShelfSubscribers, shelfHooks, shelfState } from './state.js';
 
 export function broadcastShelfSync(msg) {
   if (!shelfState.shelfSyncChannel) return;
@@ -22,6 +22,7 @@ export function broadcastCrossTransfersToEmbed() {
 
 export function notifyTransferCountChanged() {
   broadcastCrossTransfersToEmbed();
+  notifyShelfSubscribers();
   try {
     window.dispatchEvent(new CustomEvent('omnipulse-transfers-updated', {
       detail: {
@@ -40,12 +41,25 @@ export async function fetchTransferJobs(silent = true) {
     const nowRunning = new Set();
     let justCompleted = false;
     const completedDestMountIds = new Set();
+    const reloadSSHHostIds = new Set();
 
     for (const j of jobs) {
       if (j.status === 'running') nowRunning.add(j.id);
       if (shelfState.prevRunningJobIds.has(j.id) && j.status === 'done') {
         justCompleted = true;
-        if (j.dest_mount_id) completedDestMountIds.add(j.dest_mount_id);
+        if (j.dest_mount_id) {
+          completedDestMountIds.add(j.dest_mount_id);
+          if (j.dest_mount_id.startsWith('ssh:')) {
+            reloadSSHHostIds.add(j.dest_mount_id.slice(4));
+          }
+        }
+        if (j.mode === 'move' && Array.isArray(j.files)) {
+          for (const f of j.files) {
+            if (f && typeof f.src_mount_id === 'string' && f.src_mount_id.startsWith('ssh:')) {
+              reloadSSHHostIds.add(f.src_mount_id.slice(4));
+            }
+          }
+        }
       }
     }
     shelfState.prevRunningJobIds = nowRunning;
@@ -57,6 +71,11 @@ export async function fetchTransferJobs(silent = true) {
       if (fr && fr.contentWindow) {
         try {
           fr.contentWindow.postMessage({ type: 'omnipulse-drive-reload' }, window.location.origin);
+        } catch {}
+      }
+      for (const hid of reloadSSHHostIds) {
+        try {
+          window.dispatchEvent(new CustomEvent('omnipulse-ssh-fs-reload', { detail: { hostId: hid } }));
         } catch {}
       }
       broadcastShelfSync({

@@ -1,5 +1,5 @@
-import { api, closeModal, esc, showModal, toast } from '../../api.js?v=81';
-import { fmtKnockRemaining, fmtShortTime } from './state.js?v=108';
+import { api, closeModal, esc, showModal, toast } from '../../api.js';
+import { fmtKnockRemaining, fmtShortTime } from './state.js';
 
 let wlSubTab = 'list'; // 'list' | 'knock' | 'mesh'
 let wlSearch = '';

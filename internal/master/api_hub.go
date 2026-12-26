@@ -84,18 +84,18 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/drive/", s.requireWebEnabled(s.requireAPIAuth(s.handleDriveOps)))
 	s.mux.HandleFunc("/s/", s.handlePublicDriveShare)
 
-	// SSH Terminal & ShellPilot Sync
+	// Native Pure-Go SSH Workbench, AI Assistant & MCP/OAuth/CLI
 	s.mux.HandleFunc("/ws/ssh/", s.requireWebEnabled(s.requireAPIAuth(s.handleWebSSHTerminal)))
 	s.mux.HandleFunc("/api/ssh/pubkey", s.requireWebEnabled(s.requireAPIAuth(s.handleSSHPubKey)))
 	s.mux.HandleFunc("/api/ssh/summary", s.requireWebEnabled(s.requireAPIAuth(s.handleSSHSummary)))
-	s.mux.HandleFunc("/api/integrations/shellpilot", s.requireWebEnabled(s.requireAPIAuth(s.handleShellPilotSettings)))
-	s.mux.HandleFunc("/api/integrations/shellpilot/sync", s.requireWebEnabled(s.requireAPIAuth(s.handleShellPilotSyncNow)))
-	s.mux.HandleFunc("/api/integrations/shellpilot/managed-ids", s.requireWebEnabled(s.requireAPIAuth(s.handleShellPilotManagedIDs)))
+	if s.sshEngine != nil {
+		s.sshEngine.RegisterAdminRoutes(s.mux, func(h http.HandlerFunc) http.HandlerFunc {
+			return s.requireWebEnabled(s.requireAPIAuth(h))
+		})
+	}
 
-	// Embedded full original modules
+	// Embedded Drive proxy
 	s.mux.HandleFunc("/embed/drive/", s.requireWebEnabled(s.requireAPIAuth(s.handleEmbedDriveProxy)))
-	s.mux.HandleFunc("/embed/shellpilot", s.requireWebEnabled(s.requireAPIAuth(s.handleEmbedShellPilot)))
-	s.mux.HandleFunc("/embed/shellpilot/", s.requireWebEnabled(s.requireAPIAuth(s.handleEmbedShellPilot)))
 
 	// UI Preferences & OTA
 	s.mux.HandleFunc("/api/ui/prefs", s.requireWebEnabled(s.requireAPIAuth(s.handleUIPrefs)))

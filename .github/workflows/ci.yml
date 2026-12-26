@@ -38,12 +38,12 @@ jobs:
       - name: Go test (race)
         run: go test -race -count=1 ./...
 
-      - name: Frontend strict JS / ESM syntax check
+      - name: Frontend strict JS / ESM syntax check, unit tests & XSS lint
         run: |
           set -e
           while IFS= read -r f; do
             case "$f" in
-              *preboot.js|*embed-drive-bridge.js|*embed-shellpilot-bridge.js)
+              *preboot.js|*embed-drive-bridge.js)
                 node --check "$f"
                 ;;
               *)
@@ -51,6 +51,8 @@ jobs:
                 ;;
             esac
           done < <(find internal/master/web/js -type f -name '*.js' | sort)
+          node --test tests/web/frontend_unit.test.mjs
+          node tests/web/security_lint.mjs
 
       - name: Verify Linux amd64 & arm64 static builds
         run: |
@@ -104,8 +106,8 @@ jobs:
       - name: Run Web UI E2E regression tests
         run: pytest -q tests/e2e/test_omnipulse_ui.py
 
-  terminal-engine:
-    name: Terminal Engine (Vite UI + Rust Tests)
+  web-terminal-ui:
+    name: Native SSH Workbench UI (Vite Build)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -116,19 +118,10 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: terminal-engine/package-lock.json
+          cache-dependency-path: web-terminal/package-lock.json
 
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: terminal-engine/server-rs
-
-      - name: Build Terminal Engine Web UI
-        working-directory: terminal-engine
+      - name: Build Native SSH Workbench UI
+        working-directory: web-terminal
         run: |
           npm ci
           npm run build
-
-      - name: Run Rust unit tests
-        working-directory: terminal-engine/server-rs
-        run: cargo test --lib

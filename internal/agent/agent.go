@@ -1420,9 +1420,9 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 	os.Exit(1)
 }
 
-// handleSelfUninstall cleanly removes GeoPulse from this machine when deleted from Master:
-// - Root-installed systemd sandbox: touches .uninstall_requested so root-owned geopulse-uninstall.path wipes everything cleanly.
-// - Non-root user install: spawns a detached shell cleanup script removing ~/.local/share/geopulse, ~/.local/bin/geopulse, and user systemd unit.
+// handleSelfUninstall cleanly removes OmniPulse from this machine when deleted from Master:
+// - Root-installed systemd sandbox: touches .uninstall_requested so root-owned omnipulse-uninstall.path wipes everything cleanly.
+// - Non-root user install: spawns a detached shell cleanup script removing ~/.local/share/omnipulse, ~/.local/bin/omnipulse, and user systemd unit.
 // - Always exits with code 0 so Restart=on-failure never restarts the removed agent.
 func (a *Agent) handleSelfUninstall(cmdID string) {
 	a.logger.Info("received remote self_uninstall command from master, cleaning up")

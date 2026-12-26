@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -66,12 +67,16 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`OmniPulse — Zero-Port Non-Root IP Quality & Adaptive Remediation Probe
+	printUsageTo(os.Stdout)
+}
+
+func printUsageTo(w io.Writer) {
+	_, _ = fmt.Fprintln(w, `OmniPulse — Multi-Host Infrastructure, Security & Unified Control Plane
 
 Usage:
   omnipulse setup  [--config ./configs/master.yaml] 交互式向导 (配置/随时修改 Web 账号密码与 Telegram Bot 开关)
   omnipulse master --config master.yaml             启动中枢控制面 (WSS + 一键签发 + Web UI + TG Bot + /metrics)
-  omnipulse agent  --config agent.yaml              启动边缘哑终端 (免 root, 零入站端口, 全配置由中枢热下发)
+  omnipulse agent  --config agent.yaml              启动边缘子机 (免 root 或托管模式, 零入站端口, 全配置由中枢热下发)
   omnipulse agent  --master wss://... --node-id ID --secret HEX
                                                    零配置文件直连模式 (支持 OMNIPULSE_MASTER/NODE_ID/SECRET 环境变量)
   omnipulse init   [--dir ./configs]                非交互生成默认 master.yaml
@@ -109,39 +114,50 @@ func runMaster(args []string, logger *slog.Logger) {
 	logger.Info("master shutdown gracefully")
 }
 
-func runAgent(args []string, logger *slog.Logger) {
-	fs := flag.NewFlagSet("agent", flag.ExitOnError)
+func parseAgentConfigFromArgs(args []string, getenv func(string) string) (*config.AgentConfig, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	cfgPath := fs.String("config", "", "optional bootstrap YAML config")
-	masterURL := fs.String("master", os.Getenv("OMNIPULSE_MASTER"), "master WSS URL (e.g. wss://host:8443/ws/agent)")
-	nodeID := fs.String("node-id", os.Getenv("OMNIPULSE_NODE_ID"), "unique node ID")
-	secret := fs.String("secret", os.Getenv("OMNIPULSE_SECRET"), "per-node 256-bit secret")
-	certPin := fs.String("cert-sha256", os.Getenv("OMNIPULSE_CERT_SHA256"), "optional pinned master TLS cert SHA256")
-	dataDir := fs.String("data-dir", os.Getenv("OMNIPULSE_DATA_DIR"), "user-writable local cache/cookie dir")
-	_ = fs.Parse(args)
+	masterURL := fs.String("master", getenv("OMNIPULSE_MASTER"), "master WSS URL (e.g. wss://host:8443/ws/agent)")
+	nodeID := fs.String("node-id", getenv("OMNIPULSE_NODE_ID"), "unique node ID")
+	secret := fs.String("secret", getenv("OMNIPULSE_SECRET"), "per-node 256-bit secret")
+	certPin := fs.String("cert-sha256", getenv("OMNIPULSE_CERT_SHA256"), "optional pinned master TLS cert SHA256")
+	dataDir := fs.String("data-dir", getenv("OMNIPULSE_DATA_DIR"), "user-writable local cache/cookie dir")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
 
-	var cfg *config.AgentConfig
-	var err error
 	if strings.TrimSpace(*cfgPath) != "" {
-		cfg, err = config.LoadAgentConfig(*cfgPath)
+		cfg, err := config.LoadAgentConfig(*cfgPath)
 		if err != nil {
-			logger.Error("load agent config failed", "error", err)
-			os.Exit(1)
+			return nil, fmt.Errorf("load agent config failed: %w", err)
 		}
-	} else {
-		cfg = &config.AgentConfig{
-			NodeID: *nodeID,
-			Master: config.AgentMasterConfig{
-				URL:        *masterURL,
-				Secret:     *secret,
-				CertSHA256: *certPin,
-			},
-			Storage: config.AgentStorageConfig{DataDir: *dataDir},
-		}
-		cfg.ApplyDefaults()
-		if err := cfg.Validate(); err != nil {
-			logger.Error("invalid agent bootstrap flags", "error", err)
-			os.Exit(1)
-		}
+		return cfg, nil
+	}
+	cfg := &config.AgentConfig{
+		NodeID: *nodeID,
+		Master: config.AgentMasterConfig{
+			URL:        *masterURL,
+			Secret:     *secret,
+			CertSHA256: *certPin,
+		},
+		Storage: config.AgentStorageConfig{DataDir: *dataDir},
+	}
+	cfg.ApplyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid agent bootstrap flags: %w", err)
+	}
+	return cfg, nil
+}
+
+func runAgent(args []string, logger *slog.Logger) {
+	cfg, err := parseAgentConfigFromArgs(args, os.Getenv)
+	if err != nil {
+		logger.Error(err.Error())
+		os.Exit(1)
 	}
 
 	ag, err := agent.New(cfg, agent.Options{
@@ -164,20 +180,28 @@ func runAgent(args []string, logger *slog.Logger) {
 }
 
 func runInit(args []string) {
-	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	if err := runInitTo(args, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runInitTo(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
 	outDir := fs.String("dir", "./configs", "output directory for generated master config")
 	publicURL := fs.String("public-url", "", "optional external Master URL for one-click install scripts (e.g. https://pulse.example.com)")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	agentSecret, err := security.GenerateSecretHex(32)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "secret generation failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("secret generation failed: %w", err)
 	}
 	webToken, err := security.GenerateSecretHex(24)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "web token generation failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("web token generation failed: %w", err)
 	}
 
 	mCfg := config.MasterConfig{
@@ -196,10 +220,10 @@ func runInit(args []string) {
 
 	mPath := filepath.Join(*outDir, "master.yaml")
 	if err := config.SaveYAMLAtomic(mPath, mCfg); err != nil {
-		fmt.Fprintf(os.Stderr, "write master.yaml failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("write master.yaml failed: %w", err)
 	}
-	fmt.Printf("✅ 已安全生成中枢配置 (权限 0600):\n  - %s\n🔑 Web Dashboard Token: %s\n💡 启动中枢后直接在 Web 面板点【+ 新增机器】复制一键安装命令即可部署所有子节点！\n", mPath, webToken)
+	_, _ = fmt.Fprintf(out, "✅ 已安全生成中枢配置 (权限 0600):\n  - %s\n🔑 Web Dashboard Token: %s\n💡 启动中枢后直接在 Web 面板点【+ 新增机器】复制一键安装命令即可部署所有子节点！\n", mPath, webToken)
+	return nil
 }
 
 func runCheck(args []string) {

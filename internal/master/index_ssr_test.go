@@ -30,7 +30,7 @@ func TestIndexHTMLSSRThemeAndActiveNav(t *testing.T) {
 		{"/sites/node-1", "sites", "网站托管"},
 		{"/docker/node-1", "docker", "容器管理"},
 		{"/firewall/node-1/ports", "firewall", "防火墙联防"},
-		{"/settings/shellpilot", "terminal", "SSH 终端"},
+		{"/settings/ssh", "terminal", "SSH 终端"},
 		{"/security/bans", "settings", "系统设置"},
 	}
 
@@ -116,5 +116,55 @@ func TestStaticVersionedAssetImmutableCacheAndGzip(t *testing.T) {
 	_ = respNoVer.Body.Close()
 	if cc := respNoVer.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
 		t.Fatalf("expected no-store on unversioned js, got %q", cc)
+	}
+}
+
+func TestWebAssetImportMapAndBundledCSS(t *testing.T) {
+	_, ts, _ := newTestMaster(t)
+
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	body := string(raw)
+
+	if !strings.Contains(body, `<script type="importmap">`) {
+		t.Fatalf("index.html missing injected importmap")
+	}
+	for _, want := range []string{
+		`"/js/api.js":"/js/api.js?v=`,
+		`"/js/views/nodes.js":"/js/views/nodes.js?v=`,
+		`href="/css/app.css?v=`,
+		`href="/css/themes.css?v=`,
+		`src="/js/app.js?v=`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("index.html missing auto-hashed asset entry %q", want)
+		}
+	}
+
+	// Bundled virtual /css/app.css must serve concatenated modular CSS with immutable cache and gzip
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/css/app.css?v=test1234", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	cl := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	cssResp, err := cl.Do(req)
+	if err != nil {
+		t.Fatalf("GET /css/app.css: %v", err)
+	}
+	cssBytes, _ := io.ReadAll(cssResp.Body)
+	_ = cssResp.Body.Close()
+	if cssResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /css/app.css, got %d", cssResp.StatusCode)
+	}
+	if ct := cssResp.Header.Get("Content-Type"); !strings.Contains(ct, "text/css") {
+		t.Fatalf("expected text/css, got %q", ct)
+	}
+	if cc := cssResp.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("expected immutable cache on versioned /css/app.css, got %q", cc)
+	}
+	if ce := cssResp.Header.Get("Content-Encoding"); ce != "gzip" || len(cssBytes) < 1000 {
+		t.Fatalf("expected gzipped bundled app.css, got ce=%q len=%d", ce, len(cssBytes))
 	}
 }

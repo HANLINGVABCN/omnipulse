@@ -40,7 +40,7 @@ self.addEventListener('fetch', (event) => {
     p.startsWith('/api/') ||
     p.startsWith('/ws/') ||
     p.startsWith('/embed/') ||
-    p.startsWith('/shellpilot/') ||
+    p.startsWith('/mcp/') ||
     p.startsWith('/dl/') ||
     p.startsWith('/install/') ||
     p.includes('/webdav')

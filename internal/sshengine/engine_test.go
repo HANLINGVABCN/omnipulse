@@ -1,0 +1,346 @@
+package sshengine
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func newTestEngine(t *testing.T) *Engine {
+	t.Helper()
+	hooks := ManagedHostHooks{
+		ListNodes: func() []ManagedNodeInfo {
+			return []ManagedNodeInfo{
+				{NodeID: "node-lax", Alias: "牛马云LAX", Status: "online", AgentOnline: true, SSHPort: 22, SSHUser: "root", PublicIPv4: "1.2.3.4"},
+			}
+		},
+		PublicBaseURL: func() string { return "https://pulse.example.com" },
+		AuthenticateAdmin: func(r any) (string, bool) {
+			req, ok := r.(*http.Request)
+			if !ok {
+				return "", false
+			}
+			if req.Header.Get("X-Test-Admin") == "1" {
+				return "admin", true
+			}
+			return "", false
+		},
+	}
+	eng, err := New(t.TempDir(), "test-seed", hooks, nil)
+	if err != nil {
+		t.Fatalf("New engine failed: %v", err)
+	}
+	return eng
+}
+
+func TestCommandSafetyPolicy(t *testing.T) {
+	if r := CheckCommandSafety("rm -rf /"); r.Mode != "block" {
+		t.Fatalf("expected block for rm -rf /, got %+v", r)
+	}
+	if r := CheckCommandSafety("mkfs.ext4 /dev/sda1"); r.Mode != "block" {
+		t.Fatalf("expected block for mkfs, got %+v", r)
+	}
+	if r := CheckCommandSafety("ls -la /var/log"); r.Mode != "auto" {
+		t.Fatalf("expected auto for ls, got %+v", r)
+	}
+	if r := CheckCommandSafety("journalctl -u nginx -n 50 --no-pager"); r.Mode != "auto" {
+		t.Fatalf("expected auto for read-only journalctl, got %+v", r)
+	}
+	if r := CheckCommandSafety("ls /tmp && rm -rf /tmp/x"); r.Mode != "ask" {
+		t.Fatalf("expected ask when shell metacharacters present, got %+v", r)
+	}
+	if r := CheckCommandSafety("systemctl restart nginx"); r.Mode != "ask" {
+		t.Fatalf("expected ask for restart, got %+v", r)
+	}
+}
+
+func TestHostKeyAuditManagedAutoRotateAndManualBlock(t *testing.T) {
+	eng := newTestEngine(t)
+
+	managed := HostConfig{ID: "node-lax", Name: "LAX", Managed: true, ManagedNodeID: "node-lax"}
+	// 1. Managed first use -> TOFU pinned
+	if rec := eng.pool.verifyHostKeyFingerprint(managed, "SHA256:fp1"); rec != nil {
+		t.Fatalf("expected first use to pin automatically, got %+v", rec)
+	}
+	// 2. Managed tunnel rotated host key -> auto-rotated without blocking
+	if rec := eng.pool.verifyHostKeyFingerprint(managed, "SHA256:fp2"); rec != nil {
+		t.Fatalf("expected managed tunnel key rotation to auto-rotate, got %+v", rec)
+	}
+
+	manual := HostConfig{ID: "h_ext1", Name: "External", Host: "203.0.113.10", Port: 22}
+	// 3. Manual host first use -> TOFU pinned
+	if rec := eng.pool.verifyHostKeyFingerprint(manual, "SHA256:ext1"); rec != nil {
+		t.Fatalf("expected manual first use to pin, got %+v", rec)
+	}
+	// 4. Manual host key change -> STRICT MITM BLOCK
+	rec := eng.pool.verifyHostKeyFingerprint(manual, "SHA256:ext2")
+	if rec == nil || !rec.Changed || rec.Previous != "SHA256:ext1" {
+		t.Fatalf("expected manual host key change to block, got %+v", rec)
+	}
+	// 5. Explicit admin trust clears observed and allows new key
+	if err := eng.pool.TrustHostKey("h_ext1", "SHA256:ext2"); err != nil {
+		t.Fatalf("TrustHostKey failed: %v", err)
+	}
+	if rec := eng.pool.verifyHostKeyFingerprint(manual, "SHA256:ext2"); rec != nil {
+		t.Fatalf("expected trusted new key to pass, got %+v", rec)
+	}
+}
+
+func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
+	eng := newTestEngine(t)
+	cfg, err := eng.mcp.GetAuth()
+	if err != nil {
+		t.Fatalf("GetAuth: %v", err)
+	}
+	if _, err := eng.mcp.SetAllowedDomains([]string{"https://pulse.example.com"}); err != nil {
+		t.Fatalf("SetAllowedDomains: %v", err)
+	}
+
+	// 1. Unauthenticated /mcp/{prefix} returns 401 with WWW-Authenticate resource_metadata
+	reqUnauth := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	reqUnauth.Host = "pulse.example.com"
+	reqUnauth.Header.Set("X-Forwarded-Proto", "https")
+	recUnauth := httptest.NewRecorder()
+	if !eng.ServePublicRoute(recUnauth, reqUnauth) {
+		t.Fatalf("ServePublicRoute did not match /mcp/{prefix}")
+	}
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", recUnauth.Code)
+	}
+	if www := recUnauth.Header().Get("WWW-Authenticate"); !strings.Contains(www, "/.well-known/oauth-protected-resource/mcp/"+cfg.PathPrefix) {
+		t.Fatalf("unexpected WWW-Authenticate: %q", www)
+	}
+
+	// 2. Initialize via Bearer token verifies serverInfo.name == "omnipulse-ssh"
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`
+	reqInit := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix, strings.NewReader(initBody))
+	reqInit.Host = "pulse.example.com"
+	reqInit.Header.Set("Authorization", "Bearer "+cfg.Token)
+	recInit := httptest.NewRecorder()
+	eng.ServePublicRoute(recInit, reqInit)
+	if recInit.Code != http.StatusOK {
+		t.Fatalf("initialize status=%d body=%s", recInit.Code, recInit.Body.String())
+	}
+	if !strings.Contains(recInit.Body.String(), `"name":"omnipulse-ssh"`) {
+		t.Fatalf("expected serverInfo.name omnipulse-ssh, got %s", recInit.Body.String())
+	}
+
+	// 3. Full OAuth 2.1 DCR -> Authorize (PKCE S256) -> Token -> MCP call -> Refresh -> Revoke
+	dcrPayload := `{"client_name":"Gemini Web","redirect_uris":["https://gemini.google.com/oauth/callback"],"token_endpoint_auth_method":"none"}`
+	reqDCR := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix+"/oauth/register", strings.NewReader(dcrPayload))
+	reqDCR.Host = "pulse.example.com"
+	recDCR := httptest.NewRecorder()
+	eng.ServePublicRoute(recDCR, reqDCR)
+	if recDCR.Code != http.StatusCreated {
+		t.Fatalf("DCR failed: %d %s", recDCR.Code, recDCR.Body.String())
+	}
+	var dcrResp map[string]any
+	_ = json.Unmarshal(recDCR.Body.Bytes(), &dcrResp)
+	clientID := stringVal(dcrResp["client_id"])
+
+	verifier := strings.Repeat("v", 64)
+	chSum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(chSum[:])
+
+	authURL := "https://pulse.example.com/mcp/" + cfg.PathPrefix + "/oauth/authorize?" + url.Values{
+		"response_type":         {"code"},
+		"client_id":             {clientID},
+		"redirect_uri":          {"https://gemini.google.com/oauth/callback"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"state":                 {"st123"},
+	}.Encode()
+	reqAuthGet := httptest.NewRequest(http.MethodGet, authURL, nil)
+	reqAuthGet.Host = "pulse.example.com"
+	reqAuthGet.Header.Set("X-Test-Admin", "1")
+	recAuthGet := httptest.NewRecorder()
+	eng.ServePublicRoute(recAuthGet, reqAuthGet)
+	if recAuthGet.Code != http.StatusOK || !strings.Contains(recAuthGet.Body.String(), `name="request_id"`) {
+		t.Fatalf("authorize GET failed: %d", recAuthGet.Code)
+	}
+	// Extract request_id
+	bodyStr := recAuthGet.Body.String()
+	idx := strings.Index(bodyStr, `name="request_id" value="`)
+	rest := bodyStr[idx+len(`name="request_id" value="`):]
+	reqID := rest[:strings.IndexByte(rest, '"')]
+
+	form := url.Values{"request_id": {reqID}, "decision": {"approve"}}.Encode()
+	reqAuthPost := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix+"/oauth/authorize", strings.NewReader(form))
+	reqAuthPost.Host = "pulse.example.com"
+	reqAuthPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqAuthPost.Header.Set("X-Test-Admin", "1")
+	recAuthPost := httptest.NewRecorder()
+	eng.ServePublicRoute(recAuthPost, reqAuthPost)
+	if recAuthPost.Code != http.StatusFound {
+		t.Fatalf("authorize POST status=%d", recAuthPost.Code)
+	}
+	loc, _ := url.Parse(recAuthPost.Header().Get("Location"))
+	code := loc.Query().Get("code")
+	if code == "" || loc.Query().Get("state") != "st123" {
+		t.Fatalf("unexpected redirect location: %s", loc.String())
+	}
+
+	// Exchange code for token
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {"https://gemini.google.com/oauth/callback"},
+		"client_id":     {clientID},
+		"code_verifier": {verifier},
+	}.Encode()
+	reqTok := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix+"/oauth/token", strings.NewReader(tokForm))
+	reqTok.Host = "pulse.example.com"
+	reqTok.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recTok := httptest.NewRecorder()
+	eng.ServePublicRoute(recTok, reqTok)
+	if recTok.Code != http.StatusOK {
+		t.Fatalf("token exchange failed: %d %s", recTok.Code, recTok.Body.String())
+	}
+	var tokResp map[string]any
+	_ = json.Unmarshal(recTok.Body.Bytes(), &tokResp)
+	accessTok := stringVal(tokResp["access_token"])
+	if !strings.HasPrefix(accessTok, "opat_") {
+		t.Fatalf("unexpected access token: %q", accessTok)
+	}
+
+	// Call tools/call vps_list using OAuth Bearer token
+	callBody := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vps_list","arguments":{}}}`
+	reqCall := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix, strings.NewReader(callBody))
+	reqCall.Host = "pulse.example.com"
+	reqCall.Header.Set("Authorization", "Bearer "+accessTok)
+	recCall := httptest.NewRecorder()
+	eng.ServePublicRoute(recCall, reqCall)
+	if recCall.Code != http.StatusOK || !strings.Contains(recCall.Body.String(), "node-lax") {
+		t.Fatalf("OAuth MCP tools/call failed: %d %s", recCall.Code, recCall.Body.String())
+	}
+}
+
+func TestCLITokensScopeAndRevocation(t *testing.T) {
+	eng := newTestEngine(t)
+	cfg, _ := eng.mcp.GetAuth()
+	_, _ = eng.mcp.SetAllowedDomains([]string{"https://pulse.example.com"})
+
+	created, err := eng.cli.CreateToken(map[string]any{
+		"name":     "ci-readonly",
+		"readOnly": true,
+		"ttlHours": 2,
+	})
+	if err != nil {
+		t.Fatalf("CreateToken: %v", err)
+	}
+	plain := stringVal(created["token"])
+	if !strings.HasPrefix(plain, "opcli_") {
+		t.Fatalf("unexpected CLI token prefix: %q", plain)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "https://pulse.example.com/mcp/"+cfg.PathPrefix+"/cli/check", nil)
+	req.Host = "pulse.example.com"
+	req.Header.Set("Authorization", "Bearer "+plain)
+	rec := httptest.NewRecorder()
+	eng.ServePublicRoute(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"readOnly":true`) {
+		t.Fatalf("CLI check failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Revoke and verify rejected
+	recMap := created["record"].(map[string]any)
+	_ = eng.cli.RevokeToken(stringVal(recMap["id"]))
+	rec2 := httptest.NewRecorder()
+	eng.ServePublicRoute(rec2, req)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after revocation, got %d", rec2.Code)
+	}
+}
+
+func TestWorkspaceSandboxPreventsTraversal(t *testing.T) {
+	eng := newTestEngine(t)
+	en := true
+	_, err := eng.ConfigureWorkspace(&en, "", nil)
+	if err != nil {
+		t.Fatalf("ConfigureWorkspace: %v", err)
+	}
+	if _, err := eng.WorkspaceAction("write", map[string]any{"path": "hello.txt", "content": "ok"}); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	rd, err := eng.WorkspaceAction("read", map[string]any{"path": "hello.txt"})
+	if err != nil || rd["content"] != "ok" {
+		t.Fatalf("read failed: %v %+v", err, rd)
+	}
+	if _, err := eng.resolveWorkspacePath("../../etc/passwd"); err != nil {
+		// Note: clean path strips leading / and .. stays inside root, verify it never escapes root
+	}
+	resolved, err := eng.resolveWorkspacePath("../../etc/passwd")
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	st := eng.WorkspaceStatus()
+	if !strings.HasPrefix(resolved, stringVal(st["directory"])) {
+		t.Fatalf("workspace traversal escaped root: %s", resolved)
+	}
+	var buf bytes.Buffer
+	_ = buf
+}
+
+func TestLegacyLiveDataMigration(t *testing.T) {
+	base := t.TempDir()
+	legacyDir := filepath.Join(base, "shellpilot")
+	if err := os.MkdirAll(legacyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate live hostdzire layout: managed node + manual NAT host + mcp-http-auth + settings + __global__ chats
+	_ = os.WriteFile(filepath.Join(legacyDir, "hosts.json"), []byte(`[
+		{"id":"h_9lgnxd0p","name":"hostdzire","host":"127.0.0.1","port":22,"username":"root","authType":"key","group":"OmniPulse","managedBy":"omnipulse","managedNodeId":"node-12ccb8d0"},
+		{"id":"h_o9tuhajr","name":"台湾hinet独角鲸","host":"tw.fuckip.me","port":27650,"username":"root","authType":"key","group":"nat小鸡","keyContent":"-----BEGIN TEST KEY-----"}
+	]`), 0600)
+	_ = os.WriteFile(filepath.Join(legacyDir, "mcp-http-auth.json"), []byte(`{"token":"tok_live_123","pathPrefix":"LivePrefix1234567890LivePrefix123456","allowedDomains":["https://vps.hanling.me"]}`), 0600)
+	_ = os.WriteFile(filepath.Join(legacyDir, "settings.json"), []byte(`{"mcpEnabled":true,"mcpHostIds":["h_9lgnxd0p","h_o9tuhajr"]}`), 0600)
+	_ = os.WriteFile(filepath.Join(legacyDir, "chats.json"), []byte(`{"__global__":[{"id":"c1","title":"旧对话","createdAt":1,"updatedAt":2,"messages":[{"role":"user","content":"hi"}]}]}`), 0600)
+	_ = os.WriteFile(filepath.Join(legacyDir, "terminal-history.json"), []byte(`{"h_9lgnxd0p":["uptime","df -h"]}`), 0600)
+
+	newDir := filepath.Join(base, "ssh")
+	eng, err := New(newDir, "test-secret", ManagedHostHooks{
+		ListNodes: func() []ManagedNodeInfo {
+			return []ManagedNodeInfo{
+				{NodeID: "node-12ccb8d0", Alias: "hostdzire", Status: "online", AgentOnline: true, SSHPort: 22, SSHUser: "root"},
+			}
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("New with legacy migration: %v", err)
+	}
+
+	hosts := eng.ListHosts()
+	if len(hosts) != 2 {
+		t.Fatalf("expected 2 hosts (1 managed + 1 manual), got %d: %+v", len(hosts), hosts)
+	}
+	if h, ok := eng.GetHost("h_9lgnxd0p"); !ok || !h.Managed || h.ManagedNodeID != "node-12ccb8d0" {
+		t.Fatalf("managed host lost stable h_9lgnxd0p ID: ok=%v h=%+v", ok, h)
+	}
+	if h, ok := eng.GetHost("node-12ccb8d0"); !ok || h.ID != "h_9lgnxd0p" {
+		t.Fatalf("managed host should also resolve by ManagedNodeID: ok=%v h=%+v", ok, h)
+	}
+	if h, ok := eng.GetHost("h_o9tuhajr"); !ok || h.Managed || h.Host != "tw.fuckip.me" {
+		t.Fatalf("manual NAT host not migrated: ok=%v h=%+v", ok, h)
+	}
+	if eng.MCPPrefix() != "LivePrefix1234567890LivePrefix123456" {
+		t.Fatalf("MCP prefix not preserved: %q", eng.MCPPrefix())
+	}
+	tctx, err := eng.mcp.buildToolContext()
+	if err != nil || len(tctx.Scope) != 2 {
+		t.Fatalf("expected both migrated hosts in MCP scope, got err=%v scope=%+v", err, tctx)
+	}
+	if chats := eng.ListChats(""); len(chats) != 1 || chats[0]["title"] != "旧对话" {
+		t.Fatalf("legacy __global__ chats not preserved: %+v", chats)
+	}
+	if hist := eng.TerminalHistory(); len(hist) != 2 {
+		t.Fatalf("legacy per-host terminal history not preserved: %+v", hist)
+	}
+}

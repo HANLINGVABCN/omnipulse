@@ -66,7 +66,7 @@
     var p1 = parts[1] || '';
     if (p0 === 'security') return 'settings';
     if (p0 === 'settings') {
-      if (p1 === 'shellpilot') return 'terminal';
+      if (p1 === 'ssh') return 'terminal';
       if (p1 === 'notifications' || p1 === 'telegram') return 'ipcare';
       return 'settings';
     }

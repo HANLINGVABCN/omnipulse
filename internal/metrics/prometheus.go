@@ -19,14 +19,14 @@ func Handler(store *storage.Store, tenantID string) http.HandlerFunc {
 		alertsTotal, maintOK, maintBlocked := store.CountStats(tenantID)
 
 		var b strings.Builder
-		b.WriteString("# HELP geopulse_node_online Whether an edge node has an active WSS heartbeat (1=online, 0=offline).\n")
-		b.WriteString("# TYPE geopulse_node_online gauge\n")
+		b.WriteString("# HELP omnipulse_node_online Whether an edge node has an active WSS heartbeat (1=online, 0=offline).\n")
+		b.WriteString("# TYPE omnipulse_node_online gauge\n")
 		for _, n := range nodes {
 			v := 0
 			if n.Status == "online" {
 				v = 1
 			}
-			fmt.Fprintf(&b, "geopulse_node_online{node_id=\"%s\",alias=\"%s\",version=\"%s\"} %d\n",
+			fmt.Fprintf(&b, "omnipulse_node_online{node_id=\"%s\",alias=\"%s\",version=\"%s\"} %d\n",
 				promEscapeLabel(n.ID), promEscapeLabel(n.Alias), promEscapeLabel(n.AgentVersion), v)
 		}
 
@@ -66,45 +66,45 @@ func Handler(store *storage.Store, tenantID string) http.HandlerFunc {
 			}
 		}
 
-		b.WriteString("# HELP geopulse_profile_risk_score Latest composite risk score (0-100, lower is cleaner).\n")
-		b.WriteString("# TYPE geopulse_profile_risk_score gauge\n")
+		b.WriteString("# HELP omnipulse_profile_risk_score Latest composite risk score (0-100, lower is cleaner).\n")
+		b.WriteString("# TYPE omnipulse_profile_risk_score gauge\n")
 		for _, s := range samples {
-			fmt.Fprintf(&b, "geopulse_profile_risk_score{%s} %d\n", s.labels, s.risk)
+			fmt.Fprintf(&b, "omnipulse_profile_risk_score{%s} %d\n", s.labels, s.risk)
 		}
 
-		b.WriteString("# HELP geopulse_profile_google_cn Whether Google classifies this profile IP as China (1=CN, 0=normal).\n")
-		b.WriteString("# TYPE geopulse_profile_google_cn gauge\n")
+		b.WriteString("# HELP omnipulse_profile_google_cn Whether Google classifies this profile IP as China (1=CN, 0=normal).\n")
+		b.WriteString("# TYPE omnipulse_profile_google_cn gauge\n")
 		for _, s := range samples {
-			fmt.Fprintf(&b, "geopulse_profile_google_cn{%s} %d\n", s.labels, s.cn)
+			fmt.Fprintf(&b, "omnipulse_profile_google_cn{%s} %d\n", s.labels, s.cn)
 		}
 
-		b.WriteString("# HELP geopulse_profile_google_captcha Whether Google search triggered captcha (1=yes, 0=no).\n")
-		b.WriteString("# TYPE geopulse_profile_google_captcha gauge\n")
+		b.WriteString("# HELP omnipulse_profile_google_captcha Whether Google search triggered captcha (1=yes, 0=no).\n")
+		b.WriteString("# TYPE omnipulse_profile_google_captcha gauge\n")
 		for _, s := range samples {
-			fmt.Fprintf(&b, "geopulse_profile_google_captcha{%s} %d\n", s.labels, s.capVal)
+			fmt.Fprintf(&b, "omnipulse_profile_google_captcha{%s} %d\n", s.labels, s.capVal)
 		}
 
-		b.WriteString("# HELP geopulse_profile_dns_aligned Whether DNS exit region matches target region (1=aligned, 0=mismatch).\n")
-		b.WriteString("# TYPE geopulse_profile_dns_aligned gauge\n")
+		b.WriteString("# HELP omnipulse_profile_dns_aligned Whether DNS exit region matches target region (1=aligned, 0=mismatch).\n")
+		b.WriteString("# TYPE omnipulse_profile_dns_aligned gauge\n")
 		for _, s := range samples {
-			fmt.Fprintf(&b, "geopulse_profile_dns_aligned{%s} %d\n", s.labels, s.dnsVal)
+			fmt.Fprintf(&b, "omnipulse_profile_dns_aligned{%s} %d\n", s.labels, s.dnsVal)
 		}
 
-		b.WriteString("# HELP geopulse_profile_state Adaptive state machine encoding (0=HEALTHY, 1=DRIFTED, 2=CN_LOCKED, 3=BACKOFF, 4=MONITOR_ONLY).\n")
-		b.WriteString("# TYPE geopulse_profile_state gauge\n")
+		b.WriteString("# HELP omnipulse_profile_state Adaptive state machine encoding (0=HEALTHY, 1=DRIFTED, 2=CN_LOCKED, 3=BACKOFF, 4=MONITOR_ONLY).\n")
+		b.WriteString("# TYPE omnipulse_profile_state gauge\n")
 		for _, s := range samples {
-			fmt.Fprintf(&b, "geopulse_profile_state{%s} %d\n", s.labels, s.state)
+			fmt.Fprintf(&b, "omnipulse_profile_state{%s} %d\n", s.labels, s.state)
 		}
 
 		escTenant := promEscapeLabel(tenantID)
-		b.WriteString("# HELP geopulse_alerts_total Total alerts persisted for this tenant.\n")
-		b.WriteString("# TYPE geopulse_alerts_total counter\n")
-		fmt.Fprintf(&b, "geopulse_alerts_total{tenant=\"%s\"} %d\n", escTenant, alertsTotal)
+		b.WriteString("# HELP omnipulse_alerts_total Total alerts persisted for this tenant.\n")
+		b.WriteString("# TYPE omnipulse_alerts_total counter\n")
+		fmt.Fprintf(&b, "omnipulse_alerts_total{tenant=\"%s\"} %d\n", escTenant, alertsTotal)
 
-		b.WriteString("# HELP geopulse_maintenance_actions_total Cumulative maintenance actions by outcome.\n")
-		b.WriteString("# TYPE geopulse_maintenance_actions_total counter\n")
-		fmt.Fprintf(&b, "geopulse_maintenance_actions_total{tenant=\"%s\",result=\"ok\"} %d\n", escTenant, maintOK)
-		fmt.Fprintf(&b, "geopulse_maintenance_actions_total{tenant=\"%s\",result=\"blocked\"} %d\n", escTenant, maintBlocked)
+		b.WriteString("# HELP omnipulse_maintenance_actions_total Cumulative maintenance actions by outcome.\n")
+		b.WriteString("# TYPE omnipulse_maintenance_actions_total counter\n")
+		fmt.Fprintf(&b, "omnipulse_maintenance_actions_total{tenant=\"%s\",result=\"ok\"} %d\n", escTenant, maintOK)
+		fmt.Fprintf(&b, "omnipulse_maintenance_actions_total{tenant=\"%s\",result=\"blocked\"} %d\n", escTenant, maintBlocked)
 
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		_, _ = w.Write([]byte(b.String()))

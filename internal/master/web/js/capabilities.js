@@ -1,4 +1,4 @@
-import { api, esc, toast } from './api.js?v=81';
+import { api, esc, toast } from './api.js';
 
 const openModuleDrawers = new Set();
 

@@ -46,7 +46,7 @@ type NodeRecord struct {
 	Profiles        []ProfileRecord           `json:"profiles,omitempty"`
 }
 
-// IsIPCareEnabled reports whether this node participates in the IP Care (GeoPulse) module.
+// IsIPCareEnabled reports whether this node participates in the IP Care module.
 // Pure proxy nodes always belong to IP Care; agent machines opt in via capabilities.ip_care.
 func (n NodeRecord) IsIPCareEnabled() bool {
 	return n.NodeType == "proxy" || n.Capabilities.IPCare

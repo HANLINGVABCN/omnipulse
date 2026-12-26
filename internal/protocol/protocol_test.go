@@ -121,7 +121,7 @@ func TestNodeCapabilitiesPrivilegeTier(t *testing.T) {
 		{Firewall: true},
 		{Drive: true},
 		{ProxyDeploy: true},
-		{ShellPilot: true},
+		{SSH: true},
 	}
 	for _, c := range cases {
 		if !c.RequiresManagedPrivilege() || c.PrivilegeTier() != "managed" {

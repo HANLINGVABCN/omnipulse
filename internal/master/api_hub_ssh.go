@@ -2,17 +2,189 @@ package master
 
 import (
 	"context"
-	"encoding/json"
 	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
 
-	"github.com/HANLINGVABCN/omnipulse/internal/config"
+	"github.com/HANLINGVABCN/omnipulse/internal/sshengine"
 	"github.com/HANLINGVABCN/omnipulse/internal/sshmgmt"
 )
 
-// --- SSH Terminal & ShellPilot Sync ---
+// --- Native Embedded Pure-Go SSH, AI Workbench & MCP/OAuth/CLI Integration ---
+
+type sshNodeSummary struct {
+	HostID            string  `json:"host_id,omitempty"`
+	SyncedAddr        string  `json:"synced_addr,omitempty"`
+	SSHUser           string  `json:"ssh_user,omitempty"`
+	SSHPort           int     `json:"ssh_port,omitempty"`
+	AutoPending       bool    `json:"auto_pending,omitempty"`
+	ViaMesh           bool    `json:"via_mesh,omitempty"`
+	ViaTunnel         bool    `json:"via_tunnel,omitempty"`
+	State             string  `json:"state"`
+	Error             string  `json:"error,omitempty"`
+	ErrorZh           string  `json:"error_zh,omitempty"`
+	TransportPriority string  `json:"transport_priority,omitempty"`
+	ActiveRoute       string  `json:"active_route,omitempty"`
+	WSSRTTMs          float64 `json:"wss_rtt_ms,omitempty"`
+	MeshRTTMs         float64 `json:"mesh_rtt_ms,omitempty"`
+	MeshConnType      string  `json:"mesh_conn_type,omitempty"`
+}
+
+func (s *Server) newNativeSSHEngine() *sshengine.Engine {
+	dataDir := filepath.Join(filepath.Dir(s.cfg.DatabasePath), "ssh")
+	hooks := sshengine.ManagedHostHooks{
+		ListNodes: func() []sshengine.ManagedNodeInfo {
+			nodes, err := s.store.ListNodes(s.cfg.TenantID, "")
+			if err != nil {
+				return nil
+			}
+			out := make([]sshengine.ManagedNodeInfo, 0, len(nodes))
+			for _, n := range nodes {
+				if n.NodeType == "proxy" || !n.Capabilities.SSH {
+					continue
+				}
+				grp := "OmniPulse"
+				if len(n.Tags) > 0 && strings.TrimSpace(n.Tags[0]) != "" {
+					grp = strings.TrimSpace(n.Tags[0])
+				}
+				out = append(out, sshengine.ManagedNodeInfo{
+					NodeID:        n.ID,
+					Alias:         n.Alias,
+					Group:         grp,
+					Tags:          n.Tags,
+					Status:        n.Status,
+					SSHPort:       n.SSHPort,
+					SSHUser:       n.SSHUser,
+					PublicIPv4:    n.PublicIPv4,
+					PublicIPv6:    n.PublicIPv6,
+					SysMetrics:    n.SysMetrics,
+					AgentOnline:   s.hub.IsNodeOnline(n.ID),
+					LastHeartbeat: n.LastHeartbeatAt,
+				})
+			}
+			return out
+		},
+		DialManagedSSH: func(ctx context.Context, nodeID string, sshPort int) (net.Conn, error) {
+			conn, _, err := s.hub.DialNodeSSHWithFallback(ctx, nodeID, sshPort)
+			return conn, err
+		},
+		MasterPrivateKey: func() string {
+			if kp := s.hub.SSHKeyPair(); kp != nil {
+				return kp.PrivatePEM
+			}
+			return ""
+		},
+		MasterPublicKey: func() string {
+			if kp := s.hub.SSHKeyPair(); kp != nil {
+				return kp.PublicAuth
+			}
+			return ""
+		},
+		PublicBaseURL: func() string {
+			return s.DefaultInstallBaseURL()
+		},
+		AuthenticateAdmin: func(raw any) (string, bool) {
+			req, ok := raw.(*http.Request)
+			if !ok {
+				return "", false
+			}
+			auth := s.authenticateAdmin(req)
+			return auth.user, auth.authenticated
+		},
+	}
+	eng, err := sshengine.New(dataDir, s.sessionSecret, hooks, s.logger)
+	if err != nil && s.logger != nil {
+		s.logger.Warn("failed to initialize native ssh engine", "error", err)
+	}
+	return eng
+}
+
+func isValidPublicMCPPrefixSeg(seg string) bool {
+	if len(seg) < 24 || len(seg) > 64 {
+		return false
+	}
+	switch seg {
+	case "api", "ws", "mcp", "oauth", "cli", "assets":
+		return false
+	}
+	return !strings.Contains(seg, "..") && !strings.ContainsAny(seg, " \t\r\n")
+}
+
+func isPublicMCPPath(p string) bool {
+	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/mcp/") {
+		rest := strings.Trim(strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/mcp/"), "/")
+		parts := strings.Split(rest, "/")
+		return (len(parts) == 1 || (len(parts) == 2 && parts[1] == "sse")) && isValidPublicMCPPrefixSeg(parts[0])
+	}
+	for _, wk := range []string{"/.well-known/oauth-authorization-server/mcp/", "/.well-known/openid-configuration/mcp/"} {
+		if strings.HasPrefix(p, wk) {
+			rest := strings.Trim(strings.TrimPrefix(p, wk), "/")
+			parts := strings.Split(rest, "/")
+			return (len(parts) == 1 || (len(parts) == 2 && parts[1] == "oauth")) && isValidPublicMCPPrefixSeg(parts[0])
+		}
+	}
+	if !strings.HasPrefix(p, "/mcp/") {
+		return false
+	}
+	rest := strings.Trim(strings.TrimPrefix(p, "/mcp/"), "/")
+	parts := strings.Split(rest, "/")
+	if len(parts) == 0 || !isValidPublicMCPPrefixSeg(parts[0]) {
+		return false
+	}
+	if len(parts) == 1 {
+		return true
+	}
+	switch parts[1] {
+	case "sse", "messages":
+		return len(parts) == 2
+	case ".well-known":
+		return len(parts) == 3
+	case "oauth":
+		return (len(parts) == 3 && (parts[2] == "authorize" || parts[2] == "token" || parts[2] == "register" || parts[2] == "revoke")) ||
+			(len(parts) == 4 && parts[2] == ".well-known")
+	case "cli":
+		return len(parts) == 3
+	}
+	return false
+}
+
+func isMCPOAuthAuthorizePath(p string) bool {
+	if !strings.HasPrefix(p, "/mcp/") {
+		return false
+	}
+	rest := strings.Trim(strings.TrimPrefix(p, "/mcp/"), "/")
+	parts := strings.Split(rest, "/")
+	return len(parts) == 3 && isValidPublicMCPPrefixSeg(parts[0]) && parts[1] == "oauth" && parts[2] == "authorize"
+}
+
+func (s *Server) handlePublicMCP(w http.ResponseWriter, r *http.Request) {
+	if s.sshEngine == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !s.sshEngine.ServePublicRoute(w, r) {
+		http.NotFound(w, r)
+	}
+}
+
+func translateSSHErrorZh(raw string) string {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case low == "":
+		return ""
+	case strings.Contains(low, "timeout") || strings.Contains(low, "timed out"):
+		return "连接超时（检查节点在线状态或 SSH 端口）"
+	case strings.Contains(low, "refused"):
+		return "SSH 端口拒绝连接（检查 sshd 是否监听）"
+	case strings.Contains(low, "auth") || strings.Contains(low, "permission denied"):
+		return "SSH 密钥认证失败（请检查节点公钥注入）"
+	case strings.Contains(low, "unreachable") || strings.Contains(low, "no route"):
+		return "目标网络不可达（检查私网或公网 IP）"
+	default:
+		return raw
+	}
+}
 
 func (s *Server) handleWebSSHTerminal(w http.ResponseWriter, r *http.Request) {
 	if !s.checkSameOriginWS(r) {
@@ -45,7 +217,6 @@ func (s *Server) handleWebSSHTerminal(w http.ResponseWriter, r *http.Request) {
 		usr = "root"
 	}
 	knownHostsPath := filepath.Join(filepath.Dir(s.cfg.DatabasePath), "known_hosts")
-	// Unified 3-tier SSH dialer: Agent WSS Tunnel -> EasyTier Mesh IP -> Public IP fallback.
 	usedAgentTunnel := false
 	dialFn := func(ctx context.Context) (net.Conn, string, error) {
 		c, route, dErr := s.hub.DialNodeSSHWithFallback(ctx, nodeID, port)
@@ -76,93 +247,53 @@ func (s *Server) handleSSHPubKey(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"public_key": pub})
 }
 
-func (s *Server) handleShellPilotSettings(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		cfg := s.currentShellPilotConfig()
-		cfg.Password = "" // redact password
-		mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
-		if mode == "" {
-			if s.shellPilotEngine != nil && s.shellPilotEngine.HasBinary() {
-				mode = "embedded"
-			} else if strings.TrimSpace(cfg.BaseURL) != "" {
-				mode = "external"
-			} else {
-				mode = "embedded"
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"enabled":        cfg.Enabled || (mode == "embedded" && s.shellPilotEngine != nil && s.shellPilotEngine.HasBinary()),
-			"mode":           mode,
-			"base_url":       cfg.BaseURL,
-			"username":       cfg.Username,
-			"prefer_mesh_ip": cfg.PreferMeshIP,
-			"engine":         s.shellPilotEngine.Status(),
-		})
-	case http.MethodPut, http.MethodPost:
-		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
-		var req config.ShellPilotSyncConfig
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if req.Password == "" {
-			prev := s.currentShellPilotConfig()
-			req.Password = prev.Password
-		}
-		raw, _ := json.Marshal(req)
-		_ = s.store.SetKV("shellpilot_sync_config", s.encryptSecret(string(raw)))
-		s.spCookieMu.Lock()
-		s.spCookie = ""
-		s.spCookieMu.Unlock()
-		if s.shouldStartEmbeddedShellPilot() {
-			s.rtMu.RLock()
-			rctx := s.runCtx
-			s.rtMu.RUnlock()
-			if rctx != nil {
-				s.shellPilotEngine.Start(rctx)
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-	default:
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-func (s *Server) handleShellPilotSyncNow(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSSHSummary(w http.ResponseWriter, r *http.Request) {
 	nodes, _ := s.store.ListNodes(s.cfg.TenantID, "")
-	count := 0
-	for _, n := range nodes {
-		if n.NodeType != "proxy" && n.Capabilities.ShellPilot {
-			go s.hub.SyncNodeToShellPilot(n.ID)
-			count++
+	meshNodes, _ := s.store.ListMeshNodes()
+	meshByID := make(map[string]bool, len(meshNodes))
+	for _, mn := range meshNodes {
+		if mn.Enabled && mn.Status == "running" && mn.MeshIP != "" {
+			meshByID[mn.NodeID] = true
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": count})
-}
 
-func (s *Server) handleShellPilotManagedIDs(w http.ResponseWriter, r *http.Request) {
-	bindings, _ := s.store.ListExternalBindings("shellpilot")
-	nodes, _ := s.store.ListNodes(s.cfg.TenantID, "")
-	aliasByID := make(map[string]string, len(nodes))
+	out := make(map[string]sshNodeSummary, len(nodes))
 	for _, n := range nodes {
-		aliasByID[n.ID] = n.Alias
-	}
-	hostIDs := make([]string, 0, len(bindings))
-	byExt := make(map[string]map[string]string, len(bindings))
-	for _, b := range bindings {
-		if strings.TrimSpace(b.ExternalID) == "" {
+		if n.NodeType == "proxy" {
 			continue
 		}
-		hostIDs = append(hostIDs, b.ExternalID)
-		byExt[b.ExternalID] = map[string]string{
-			"node_id":     b.NodeID,
-			"alias":       aliasByID[b.NodeID],
-			"synced_addr": b.SyncedAddr,
+		item := sshNodeSummary{
+			SSHUser:           n.SSHUser,
+			SSHPort:           n.SSHPort,
+			AutoPending:       n.SSHPort <= 0 || strings.TrimSpace(n.SSHUser) == "",
+			TransportPriority: s.hub.TransportPriority(),
+			ActiveRoute:       s.hub.LastSSHRoute(n.ID),
+			State:             "pending",
 		}
+		if tm := s.hub.NodeTransportMetricsSnapshot(n.ID); tm != nil {
+			item.WSSRTTMs = tm.WSSRTTMs
+			item.MeshRTTMs = tm.MeshRTTMs
+			item.MeshConnType = tm.MeshConnType
+		}
+		if !n.Capabilities.SSH {
+			item.State = "disabled"
+			out[n.ID] = item
+			continue
+		}
+		item.HostID = n.ID
+		item.SyncedAddr = "agent-tunnel"
+		item.ViaTunnel = true
+		if strings.HasPrefix(item.ActiveRoute, "mesh:") || (item.ActiveRoute == "" && s.hub.ShouldPreferMeshForSSH(n.ID) && meshByID[n.ID]) {
+			item.ViaMesh = true
+		}
+		if s.hub.IsNodeOnline(n.ID) || n.Status == "online" {
+			item.State = "online"
+		} else {
+			item.State = "offline"
+			item.Error = "node offline"
+			item.ErrorZh = "节点离线"
+		}
+		out[n.ID] = item
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"host_ids": hostIDs,
-		"managed":  byExt,
-	})
+	writeJSON(w, http.StatusOK, out)
 }

@@ -1,5 +1,5 @@
-import { api, closeModal, esc, showModal, toast } from '../../api.js?v=81';
-import { fmtArchiveTime, fmtBLReasonShort } from './state.js?v=108';
+import { api, closeModal, esc, showModal, toast } from '../../api.js';
+import { fmtArchiveTime, fmtBLReasonShort } from './state.js';
 
 let archPage = 1;
 let archPageSize = 60;

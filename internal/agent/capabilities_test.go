@@ -40,7 +40,7 @@ func TestEvaluateNodeModulesMatrix(t *testing.T) {
 	vps := protocol.EvaluateNodeModules(protocol.NodeRoleServer, &protocol.SysMetrics{
 		PlatformEnv: "linux", Arch: "amd64", IsRoot: true, HasTun: true, HasNft: true,
 	})
-	for _, mod := range []string{"mesh", "firewall", "proxy_deploy", "tsubasa", "sites", "docker", "drive", "shellpilot", "ip_care"} {
+	for _, mod := range []string{"mesh", "firewall", "proxy_deploy", "tsubasa", "sites", "docker", "drive", "ssh", "ip_care"} {
 		if !vps[mod].Supported {
 			t.Fatalf("expected linux root VPS to support %s, got unsupported: %s", mod, vps[mod].Reason)
 		}
@@ -69,8 +69,8 @@ func TestEvaluateNodeModulesMatrix(t *testing.T) {
 	if wsl["proxy_deploy"].Supported || wsl["tsubasa"].Supported || wsl["sites"].Supported {
 		t.Fatalf("WSL2 device should hide proxy_deploy/tsubasa/sites")
 	}
-	if !wsl["mesh"].Supported || !wsl["docker"].Supported || !wsl["shellpilot"].Supported || !wsl["drive"].Supported {
-		t.Fatalf("WSL2 with root+tun+docker should support mesh/docker/shellpilot/drive, got %+v", wsl)
+	if !wsl["mesh"].Supported || !wsl["docker"].Supported || !wsl["ssh"].Supported || !wsl["drive"].Supported {
+		t.Fatalf("WSL2 with root+tun+docker should support mesh/docker/ssh/drive, got %+v", wsl)
 	}
 
 	// 4. macOS non-root without Docker
@@ -82,8 +82,8 @@ func TestEvaluateNodeModulesMatrix(t *testing.T) {
 			t.Fatalf("macOS non-root without docker should hide %s", mod)
 		}
 	}
-	if !mac["shellpilot"].Supported || !mac["drive"].Supported {
-		t.Fatalf("macOS should support shellpilot & drive")
+	if !mac["ssh"].Supported || !mac["drive"].Supported {
+		t.Fatalf("macOS should support ssh & drive")
 	}
 
 	// 5. Android Termux
@@ -95,8 +95,8 @@ func TestEvaluateNodeModulesMatrix(t *testing.T) {
 			t.Fatalf("Termux must mark %s unsupported with reason, got %+v", mod, tmx[mod])
 		}
 	}
-	if !tmx["shellpilot"].Supported || !tmx["drive"].Supported || !tmx["ip_care"].Supported {
-		t.Fatalf("Termux should support shellpilot, drive, and ip_care")
+	if !tmx["ssh"].Supported || !tmx["drive"].Supported || !tmx["ip_care"].Supported {
+		t.Fatalf("Termux should support ssh, drive, and ip_care")
 	}
 }
 

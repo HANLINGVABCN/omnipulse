@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/HANLINGVABCN/omnipulse/internal/config"
 	"github.com/HANLINGVABCN/omnipulse/internal/drive"
 	"github.com/HANLINGVABCN/omnipulse/internal/security"
 )
@@ -169,30 +169,31 @@ func TestStealthKnockConcurrentReplayBlocked(t *testing.T) {
 	}
 }
 
-func TestHubLoadShellPilotConfigDecryptsStoredSecret(t *testing.T) {
-	srv, ts, tok := newTestMaster(t)
-	payload := config.ShellPilotSyncConfig{
-		Enabled:      true,
-		Mode:         "external",
-		BaseURL:      "http://127.0.0.1:19876",
-		Username:     "spadmin",
-		Password:     "super-secret-sp-pass",
-		PreferMeshIP: true,
-	}
-	raw, _ := json.Marshal(payload)
-	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/integrations/shellpilot", bytes.NewReader(raw))
+func TestNativeSSHEngineSettingsMasksSecrets(t *testing.T) {
+	_, ts, tok := newTestMaster(t)
+	raw := []byte(`{"mcpEnabled":true,"providers":[{"id":"p1","name":"OpenAI","baseURL":"https://api.openai.com/v1","apiKey":"sk-super-secret-key-12345"}]}`)
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/ssh/settings", bytes.NewReader(raw))
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("PUT shellpilot settings failed: resp=%v err=%v", resp, err)
+		t.Fatalf("PUT /api/ssh/settings failed: resp=%v err=%v", resp, err)
 	}
 	_ = resp.Body.Close()
 
-	loaded := srv.hub.loadShellPilotConfig()
-	if loaded.Mode != "external" || loaded.BaseURL != "http://127.0.0.1:19876" ||
-		loaded.Username != "spadmin" || loaded.Password != "super-secret-sp-pass" || !loaded.PreferMeshIP {
-		t.Fatalf("Hub failed to decrypt stored shellpilot_sync_config: got %+v", loaded)
+	getReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/ssh/settings", nil)
+	getReq.Header.Set("Authorization", "Bearer "+tok)
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil || getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/ssh/settings failed: resp=%v err=%v", getResp, err)
+	}
+	body, _ := io.ReadAll(getResp.Body)
+	_ = getResp.Body.Close()
+	if strings.Contains(string(body), "sk-super-secret-key-12345") {
+		t.Fatalf("GET /api/ssh/settings leaked raw API key: %s", body)
+	}
+	if !strings.Contains(string(body), `"hasApiKey":true`) {
+		t.Fatalf("GET /api/ssh/settings missing hasApiKey flag: %s", body)
 	}
 }
 
