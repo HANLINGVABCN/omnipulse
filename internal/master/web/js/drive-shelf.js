@@ -19,6 +19,7 @@ import {
   pullShelfFromServer,
   reloadLocalShelfFromStorage,
   scheduleShelfRemotePoll,
+  syncMovedBasketItems,
 } from './drive-shelf/sync.js';
 import {
   closeTransferCenterModal,
@@ -34,6 +35,7 @@ shelfHooks.updateShelfTabBadges = updateShelfTabBadges;
 shelfHooks.renderTransferModal = renderTransferModal;
 shelfHooks.openTransferCenterModal = openTransferCenterModal;
 shelfHooks.closeTransferCenterModal = closeTransferCenterModal;
+shelfHooks.syncMovedBasketItems = syncMovedBasketItems;
 
 export { closeTransferCenterModal, getActiveTransferCount, openTransferCenterModal };
 

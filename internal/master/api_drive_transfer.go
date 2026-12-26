@@ -988,15 +988,112 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 	go func() {
 		defer cancel()
 
-		// 1. Pre-check destination names to avoid clobbering existing files/folders
+		// Serialize destination listing + unique-name reservation per (dstMount, dstRelDir)
+		// so concurrent transfers NEVER suffer a List-vs-Reserve TOCTOU overwrite race.
+		dstReserveKey := dstMount.ID + "::" + dstRelDir
+		s.transferMu.Lock()
+		if s.transferPlanMus == nil {
+			s.transferPlanMus = make(map[string]*sync.Mutex)
+		}
+		planMu := s.transferPlanMus[dstReserveKey]
+		if planMu == nil {
+			planMu = &sync.Mutex{}
+			s.transferPlanMus[dstReserveKey] = planMu
+		}
+		s.transferMu.Unlock()
+
+		var reservedNames []string
+		defer func() {
+			if len(reservedNames) == 0 {
+				return
+			}
+			s.transferMu.Lock()
+			if bucket := s.transferReserved[dstReserveKey]; bucket != nil {
+				for _, rn := range reservedNames {
+					bucket[rn]--
+					if bucket[rn] <= 0 {
+						delete(bucket, rn)
+					}
+				}
+				if len(bucket) == 0 {
+					delete(s.transferReserved, dstReserveKey)
+				}
+			}
+			s.transferMu.Unlock()
+		}()
+
+		// 1. Pre-check destination names under per-destination plan lock.
+		// Snapshot active reservations BOTH before and after dstFS.List so even if another job
+		// finishes writing & releases its reservation mid-List, the name is still observed.
+		planMu.Lock()
 		existingNames := make(map[string]bool)
 		ensuredDirs := make(map[string]bool)
+		s.transferMu.Lock()
+		if preBucket := s.transferReserved[dstReserveKey]; preBucket != nil {
+			for rn, cnt := range preBucket {
+				if cnt > 0 {
+					existingNames[rn] = true
+				}
+			}
+		}
+		s.transferMu.Unlock()
 		if entries, lErr := dstFS.List(ctx, dstRelDir); lErr == nil {
 			markEnsuredDirPrefixes(ensuredDirs, dstRelDir)
 			for _, e := range entries {
 				existingNames[e.Name] = true
 			}
 		}
+		s.transferMu.Lock()
+		if s.transferReserved == nil {
+			s.transferReserved = make(map[string]map[string]int)
+		}
+		bucket := s.transferReserved[dstReserveKey]
+		if bucket == nil {
+			bucket = make(map[string]int)
+			s.transferReserved[dstReserveKey] = bucket
+		}
+		for rn, cnt := range bucket {
+			if cnt > 0 {
+				existingNames[rn] = true
+			}
+		}
+		// Pre-reserve unique top-level target names for all valid items while holding planMu,
+		// then release planMu BEFORE any slow remote source scan or data streaming!
+		plannedTargets := make(map[int]string, len(itemsCopy))
+		for idx, it := range itemsCopy {
+			srcRel, srcOK := cleanCloudFMPath(it.Path)
+			if !srcOK || srcRel == "" {
+				continue
+			}
+			srcMount := s.resolveDriveMountAny(it.MountID)
+			if srcMount == nil {
+				continue
+			}
+			baseName := strings.TrimSpace(it.Name)
+			if !validCloudLeafName(baseName) {
+				baseName = path.Base(srcRel)
+			}
+			if srcMount.ID == dstMount.ID && it.IsDir {
+				if dstRelDir == srcRel || strings.HasPrefix(dstRelDir, srcRel+"/") {
+					continue
+				}
+			}
+			if job.Mode == "move" && srcMount.ID == dstMount.ID {
+				srcParent := path.Dir(srcRel)
+				if srcParent == "." || srcParent == "/" {
+					srcParent = ""
+				}
+				if srcParent == dstRelDir {
+					continue
+				}
+			}
+			targetName := pickUniqueTransferName(baseName, existingNames)
+			plannedTargets[idx] = targetName
+			bucket[targetName]++
+			reservedNames = append(reservedNames, targetName)
+		}
+		s.transferMu.Unlock()
+		planMu.Unlock()
 
 		// 2. Plan & pre-scan every item so UI gets immediate file list + total bytes!
 		srcFSMap := make(map[string]crossDriveFS)
@@ -1011,7 +1108,7 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 		}
 		var moveCleanups []moveRootCleanup
 
-		for _, it := range itemsCopy {
+		for idx, it := range itemsCopy {
 			if err := job.waitIfPaused(ctx); err != nil {
 				break
 			}
@@ -1046,6 +1143,16 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 					continue
 				}
 			}
+			if job.Mode == "move" && srcMount.ID == dstMount.ID {
+				srcParent := path.Dir(srcRel)
+				if srcParent == "." || srcParent == "/" {
+					srcParent = ""
+				}
+				if srcParent == dstRelDir {
+					errs = append(errs, fmt.Sprintf("%s: 已在目标目录中，无需移动", baseName))
+					continue
+				}
+			}
 
 			// Lookup accurate file size when not supplied
 			knownSize := it.Size
@@ -1065,7 +1172,11 @@ func (s *Server) launchCrossDriveJob(dstMount *storage.DriveMountRecord, dstFS c
 				}
 			}
 
-			targetName := pickUniqueTransferName(baseName, existingNames)
+			targetName := plannedTargets[idx]
+			if targetName == "" {
+				targetName = pickUniqueTransferName(baseName, existingNames)
+			}
+
 			dstRel := targetName
 			if dstRelDir != "" {
 				dstRel = dstRelDir + "/" + targetName

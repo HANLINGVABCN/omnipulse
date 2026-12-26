@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -935,5 +937,122 @@ func TestDriveShelfCrossDeviceSyncAPI(t *testing.T) {
 	})
 	if code != http.StatusOK || !strings.Contains(string(raw), `"stale":true`) || !strings.Contains(string(raw), "/03.jpg") {
 		t.Fatalf("expected stale=true preserving newer items (%d): %s", code, raw)
+	}
+}
+
+func TestDriveTransferSameDirMoveAndRepeatedCopyDedup(t *testing.T) {
+	_, ts, tok := newTestMaster(t)
+	drive.AllowPrivateEndpointsForTest = true
+	defer func() { drive.AllowPrivateEndpointsForTest = false }()
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "a", "c"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a", "b"), []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	mockDav := httptest.NewServer(&webdav.Handler{
+		FileSystem: webdav.Dir(root),
+		LockSystem: webdav.NewMemLS(),
+	})
+	defer mockDav.Close()
+
+	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/drive/mounts", map[string]any{
+		"kind": "webdav", "mount_name": "测试盘", "config": map[string]any{"url": mockDav.URL},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create mount failed (%d): %s", code, raw)
+	}
+	var created struct {
+		Mount storage.DriveMountRecord `json:"mount"`
+	}
+	_ = json.Unmarshal(raw, &created)
+	mid := created.Mount.ID
+
+	waitJob := func(jobID string) map[string]any {
+		t.Helper()
+		for i := 0; i < 60; i++ {
+			c, r := apiDo(t, ts, tok, http.MethodGet, "/api/drive/transfer?id="+jobID, nil)
+			if c != http.StatusOK {
+				t.Fatalf("GET transfer job failed (%d): %s", c, r)
+			}
+			var out struct {
+				Job map[string]any `json:"job"`
+			}
+			_ = json.Unmarshal(r, &out)
+			st, _ := out.Job["status"].(string)
+			if st == "done" || st == "error" || st == "canceled" {
+				return out.Job
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("job %s timed out", jobID)
+		return nil
+	}
+
+	startXfr := func(destDir, mode string) string {
+		t.Helper()
+		c, r := apiDo(t, ts, tok, http.MethodPost, "/api/drive/transfer", map[string]any{
+			"items": []map[string]any{
+				{"mount_id": mid, "path": "/a/b", "name": "b", "is_dir": false, "size": 5},
+			},
+			"dest_mount_id": mid,
+			"dest_dir":      destDir,
+			"mode":          mode,
+		})
+		if c != http.StatusOK {
+			t.Fatalf("POST /api/drive/transfer failed (%d): %s", c, r)
+		}
+		var out struct {
+			JobID string `json:"job_id"`
+		}
+		_ = json.Unmarshal(r, &out)
+		return out.JobID
+	}
+
+	// 1. Moving /a/b into /a MUST NOT rename b -> b (1)
+	mvJob := waitJob(startXfr("/a", "move"))
+	if mvJob["status"] != "error" {
+		t.Fatalf("expected same-dir move to be rejected as no-op error, got %+v", mvJob)
+	}
+	if _, err := os.Stat(filepath.Join(root, "a", "b")); err != nil {
+		t.Fatalf("source /a/b was unexpectedly moved/renamed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "a", "b (1)")); !os.IsNotExist(err) {
+		t.Fatalf("same-dir move unexpectedly created /a/b (1)")
+	}
+
+	// 2. Copying /a/b into /a twice must produce b, b (1), b (2)
+	for i := 0; i < 2; i++ {
+		j := waitJob(startXfr("/a", "copy"))
+		if j["status"] != "done" {
+			t.Fatalf("copy #%d into /a failed: %+v", i+1, j)
+		}
+	}
+	for _, want := range []string{"b", "b (1)", "b (2)"} {
+		if _, err := os.Stat(filepath.Join(root, "a", want)); err != nil {
+			t.Fatalf("expected /a/%s to exist: %v", want, err)
+		}
+	}
+
+	// 3. Copying /a/b into /a/c/ three times (including back-to-back rapid fire) must produce b, b (1), b (2)
+	j1 := startXfr("/a/c", "copy")
+	if res := waitJob(j1); res["status"] != "done" {
+		t.Fatalf("first copy into /a/c failed: %+v", res)
+	}
+	j2 := startXfr("/a/c", "copy")
+	j3 := startXfr("/a/c", "copy")
+	if r2 := waitJob(j2); r2["status"] != "done" {
+		t.Fatalf("second copy into /a/c failed: %+v", r2)
+	}
+	if r3 := waitJob(j3); r3["status"] != "done" {
+		t.Fatalf("third copy into /a/c failed: %+v", r3)
+	}
+	for _, want := range []string{"b", "b (1)", "b (2)"} {
+		if _, err := os.Stat(filepath.Join(root, "a", "c", want)); err != nil {
+			t.Fatalf("expected /a/c/%s to exist: %v", want, err)
+		}
 	}
 }

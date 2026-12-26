@@ -467,6 +467,9 @@ func (f *FS) Move(srcRel, dstRel string) (string, error) {
 	if isPathWithin(dstAbs, srcAbs) {
 		return "", errors.New("cannot move directory into itself")
 	}
+	if srcAbs == dstAbs {
+		return outRel, nil
+	}
 	if _, err := os.Stat(dstAbs); err == nil {
 		dstAbs, outRel = f.uniquePath(dstAbs, outRel)
 	}

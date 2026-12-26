@@ -200,6 +200,7 @@ export const shelfHooks = {
   renderTransferModal: () => {},
   openTransferCenterModal: () => {},
   closeTransferCenterModal: () => {},
+  syncMovedBasketItems: () => {},
 };
 
 export function saveDockSize(width, height) {

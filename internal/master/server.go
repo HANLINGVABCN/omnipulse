@@ -98,9 +98,11 @@ type Server struct {
 	cloudArchiveMu   sync.Mutex
 	cloudArchiveJobs map[string]*cloudArchiveJob
 
-	transferMu   sync.Mutex
-	transferJobs map[string]*driveTransferJob
-	shelfMu      sync.Mutex
+	transferMu       sync.Mutex
+	transferJobs     map[string]*driveTransferJob
+	transferReserved map[string]map[string]int
+	transferPlanMus  map[string]*sync.Mutex
+	shelfMu          sync.Mutex
 
 	knockMu            sync.Mutex
 	knockUsedCodes     map[string]time.Time

@@ -220,6 +220,59 @@ export function addItemsToShelf(incoming) {
   return added;
 }
 
+export function syncMovedBasketItems(job) {
+  if (!job || job.mode !== 'move' || job.status !== 'done' || !Array.isArray(job.files) || !job.files.length) {
+    return;
+  }
+  const norm = (p) => '/' + String(p || '').replace(/^\/+/, '').replace(/\/+$/, '');
+  const movedMap = new Map();
+  for (const f of job.files) {
+    if (!f || f.status !== 'done' || !f.src_mount_id || !f.src_path || !f.dst_path) continue;
+    movedMap.set(`${f.src_mount_id}::${norm(f.src_path)}`, {
+      destMountId: job.dest_mount_id || f.src_mount_id,
+      destMountName: job.dest_name || job.dest_mount_id || f.src_mount_id,
+      dstPath: norm(f.dst_path),
+      name: String(f.dst_path).replace(/\/+$/, '').split('/').filter(Boolean).pop() || f.name,
+    });
+  }
+  if (!movedMap.size) return;
+
+  let changed = false;
+  const nextItems = [];
+  const seen = new Set();
+  for (const it of shelfState.items) {
+    const oldKey = itemKey(it);
+    const lookup = `${it.mount_id}::${norm(it.path)}`;
+    const mv = movedMap.get(lookup);
+    let updated = it;
+    if (mv) {
+      changed = true;
+      updated = {
+        ...it,
+        mount_id: mv.destMountId,
+        mount_name: mv.destMountName,
+        kind: mv.destMountId.startsWith('ssh:') ? 'ssh' : it.kind,
+        path: mv.dstPath,
+        name: mv.name || it.name,
+      };
+      if (shelfState.selectedKeys.has(oldKey)) {
+        shelfState.selectedKeys.delete(oldKey);
+        shelfState.selectedKeys.add(itemKey(updated));
+      }
+    }
+    const nk = itemKey(updated);
+    if (!seen.has(nk)) {
+      seen.add(nk);
+      nextItems.push(updated);
+    }
+  }
+  if (changed) {
+    shelfState.items = nextItems;
+    saveItems();
+    shelfHooks.renderShelf();
+  }
+}
+
 export function removeItemByKey(key) {
   shelfState.items = shelfState.items.filter((it) => itemKey(it) !== key);
   shelfState.selectedKeys.delete(key);

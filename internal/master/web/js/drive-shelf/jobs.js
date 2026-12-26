@@ -34,54 +34,75 @@ export function notifyTransferCountChanged() {
   } catch {}
 }
 
+function dispatchTransferCompletionEffects(completedJobs, erroredJobs) {
+  const completedDestMountIds = new Set();
+  const reloadSSHHostIds = new Set();
+  for (const j of completedJobs) {
+    if (j.dest_mount_id) {
+      completedDestMountIds.add(j.dest_mount_id);
+      if (j.dest_mount_id.startsWith('ssh:')) {
+        reloadSSHHostIds.add(j.dest_mount_id.slice(4));
+      }
+    }
+    if (j.mode === 'move' && Array.isArray(j.files)) {
+      for (const f of j.files) {
+        if (f && typeof f.src_mount_id === 'string' && f.src_mount_id.startsWith('ssh:')) {
+          reloadSSHHostIds.add(f.src_mount_id.slice(4));
+        }
+      }
+      if (typeof shelfHooks.syncMovedBasketItems === 'function') {
+        shelfHooks.syncMovedBasketItems(j);
+      }
+    }
+    if (Array.isArray(j.errors) && j.errors.length > 0) {
+      toast(`传输部分异常：${j.errors[0]}`, 'info');
+    }
+  }
+  for (const j of erroredJobs) {
+    const firstErr = (Array.isArray(j.errors) && j.errors[0]) || '传输失败';
+    toast(firstErr, firstErr.includes('无需移动') ? 'info' : 'err');
+  }
+  if (completedJobs.length > 0) {
+    const fr = document.querySelector('iframe[data-embed-frame="drive"]');
+    if (fr && fr.contentWindow) {
+      try {
+        fr.contentWindow.postMessage({ type: 'omnipulse-drive-reload' }, window.location.origin);
+      } catch {}
+    }
+    for (const hid of reloadSSHHostIds) {
+      try {
+        window.dispatchEvent(new CustomEvent('omnipulse-ssh-fs-reload', { detail: { hostId: hid } }));
+      } catch {}
+    }
+    broadcastShelfSync({
+      type: 'transfer-completed',
+      destMountIds: [...completedDestMountIds],
+    });
+  }
+}
+
 export async function fetchTransferJobs(silent = true) {
   try {
     const res = await api('/api/drive/transfer');
     const jobs = Array.isArray(res?.jobs) ? res.jobs : [];
     const nowRunning = new Set();
-    let justCompleted = false;
-    const completedDestMountIds = new Set();
-    const reloadSSHHostIds = new Set();
+    const completedJobs = [];
+    const erroredJobs = [];
 
     for (const j of jobs) {
-      if (j.status === 'running') nowRunning.add(j.id);
-      if (shelfState.prevRunningJobIds.has(j.id) && j.status === 'done') {
-        justCompleted = true;
-        if (j.dest_mount_id) {
-          completedDestMountIds.add(j.dest_mount_id);
-          if (j.dest_mount_id.startsWith('ssh:')) {
-            reloadSSHHostIds.add(j.dest_mount_id.slice(4));
-          }
-        }
-        if (j.mode === 'move' && Array.isArray(j.files)) {
-          for (const f of j.files) {
-            if (f && typeof f.src_mount_id === 'string' && f.src_mount_id.startsWith('ssh:')) {
-              reloadSSHHostIds.add(f.src_mount_id.slice(4));
-            }
-          }
-        }
+      if (j.status === 'running') {
+        nowRunning.add(j.id);
+      } else if (shelfState.prevRunningJobIds.has(j.id)) {
+        if (j.status === 'done') completedJobs.push(j);
+        else if (j.status === 'error') erroredJobs.push(j);
       }
     }
     shelfState.prevRunningJobIds = nowRunning;
     shelfState.transferJobs = jobs;
     notifyTransferCountChanged();
 
-    if (justCompleted) {
-      const fr = document.querySelector('iframe[data-embed-frame="drive"]');
-      if (fr && fr.contentWindow) {
-        try {
-          fr.contentWindow.postMessage({ type: 'omnipulse-drive-reload' }, window.location.origin);
-        } catch {}
-      }
-      for (const hid of reloadSSHHostIds) {
-        try {
-          window.dispatchEvent(new CustomEvent('omnipulse-ssh-fs-reload', { detail: { hostId: hid } }));
-        } catch {}
-      }
-      broadcastShelfSync({
-        type: 'transfer-completed',
-        destMountIds: [...completedDestMountIds],
-      });
+    if (completedJobs.length > 0 || erroredJobs.length > 0) {
+      dispatchTransferCompletionEffects(completedJobs, erroredJobs);
     }
 
     scheduleTransferPoll();
@@ -256,13 +277,21 @@ export async function startCrossDriveTransfer(dragItems, target, mode = 'copy') 
       return;
     }
     shelfState.transferJobs.unshift(job);
-    shelfState.prevRunningJobIds.add(job.id);
     shelfState.selectedModalJobId = job.id;
+    const verb = mode === 'move' ? '移动' : '复制';
+    if (job.status === 'done') {
+      dispatchTransferCompletionEffects([job], []);
+      toast(`已完成${verb} ${dragItems.length} 项到「${target.mountName}:${target.destDir || '/'}」`, 'ok');
+    } else if (job.status === 'error') {
+      dispatchTransferCompletionEffects([], [job]);
+    } else {
+      shelfState.prevRunningJobIds.add(job.id);
+      toast(`开始${verb} ${dragItems.length} 项到「${target.mountName}:${target.destDir || '/'}」（与中转篮独立运行）`, 'ok');
+      setTimeout(() => fetchTransferJobs(true), 180);
+    }
     notifyTransferCountChanged();
     scheduleTransferPoll();
     broadcastShelfSync({ type: 'transfer-updated' });
-    const verb = mode === 'move' ? '移动' : '复制';
-    toast(`开始${verb} ${dragItems.length} 项到「${target.mountName}:${target.destDir || '/'}」（与中转篮独立运行）`, 'ok');
     shelfHooks.renderShelf();
     if (shelfState.transferModalOpen) shelfHooks.renderTransferModal();
   } catch (err) {
