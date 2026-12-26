@@ -104,24 +104,24 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 		t.Fatalf("SetAllowedDomains: %v", err)
 	}
 
-	// 1. Unauthenticated /omnipulse-ssh/{prefix}/mcp returns 401 with WWW-Authenticate resource_metadata
-	reqUnauth := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	// 1. Unauthenticated /omnipulsessh/{prefix}/mcp returns 401 with WWW-Authenticate resource_metadata
+	reqUnauth := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulsessh/"+cfg.PathPrefix+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	reqUnauth.Host = "pulse.example.com"
 	reqUnauth.Header.Set("X-Forwarded-Proto", "https")
 	recUnauth := httptest.NewRecorder()
 	if !eng.ServePublicRoute(recUnauth, reqUnauth) {
-		t.Fatalf("ServePublicRoute did not match /omnipulse-ssh/{prefix}/mcp")
+		t.Fatalf("ServePublicRoute did not match /omnipulsessh/{prefix}/mcp")
 	}
 	if recUnauth.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", recUnauth.Code)
 	}
-	if www := recUnauth.Header().Get("WWW-Authenticate"); !strings.Contains(www, "/.well-known/oauth-protected-resource/omnipulse-ssh/"+cfg.PathPrefix+"/mcp") {
+	if www := recUnauth.Header().Get("WWW-Authenticate"); !strings.Contains(www, "/.well-known/oauth-protected-resource/omnipulsessh/"+cfg.PathPrefix+"/mcp") {
 		t.Fatalf("unexpected WWW-Authenticate: %q", www)
 	}
 
-	// 2. Initialize via Bearer token verifies serverInfo.name == "omnipulse-ssh"
+	// 2. Initialize via Bearer token verifies serverInfo.name == "omnipulsessh"
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`
-	reqInit := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/mcp", strings.NewReader(initBody))
+	reqInit := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulsessh/"+cfg.PathPrefix+"/mcp", strings.NewReader(initBody))
 	reqInit.Host = "pulse.example.com"
 	reqInit.Header.Set("Authorization", "Bearer "+cfg.Token)
 	recInit := httptest.NewRecorder()
@@ -129,13 +129,13 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 	if recInit.Code != http.StatusOK {
 		t.Fatalf("initialize status=%d body=%s", recInit.Code, recInit.Body.String())
 	}
-	if !strings.Contains(recInit.Body.String(), `"name":"omnipulse-ssh"`) {
-		t.Fatalf("expected serverInfo.name omnipulse-ssh, got %s", recInit.Body.String())
+	if !strings.Contains(recInit.Body.String(), `"name":"omnipulsessh"`) {
+		t.Fatalf("expected serverInfo.name omnipulsessh, got %s", recInit.Body.String())
 	}
 
 	// 3. Full OAuth 2.1 DCR -> Authorize (PKCE S256) -> Token -> MCP call -> Refresh -> Revoke
 	dcrPayload := `{"client_name":"Gemini Web","redirect_uris":["https://gemini.google.com/oauth/callback"],"token_endpoint_auth_method":"none"}`
-	reqDCR := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/oauth/register", strings.NewReader(dcrPayload))
+	reqDCR := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulsessh/"+cfg.PathPrefix+"/oauth/register", strings.NewReader(dcrPayload))
 	reqDCR.Host = "pulse.example.com"
 	recDCR := httptest.NewRecorder()
 	eng.ServePublicRoute(recDCR, reqDCR)
@@ -150,7 +150,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 	chSum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(chSum[:])
 
-	authURL := "https://pulse.example.com/omnipulse-ssh/" + cfg.PathPrefix + "/oauth/authorize?" + url.Values{
+	authURL := "https://pulse.example.com/omnipulsessh/" + cfg.PathPrefix + "/oauth/authorize?" + url.Values{
 		"response_type":         {"code"},
 		"client_id":             {clientID},
 		"redirect_uri":          {"https://gemini.google.com/oauth/callback"},
@@ -173,7 +173,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 	reqID := rest[:strings.IndexByte(rest, '"')]
 
 	form := url.Values{"request_id": {reqID}, "decision": {"approve"}}.Encode()
-	reqAuthPost := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/oauth/authorize", strings.NewReader(form))
+	reqAuthPost := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulsessh/"+cfg.PathPrefix+"/oauth/authorize", strings.NewReader(form))
 	reqAuthPost.Host = "pulse.example.com"
 	reqAuthPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqAuthPost.Header.Set("X-Test-Admin", "1")
@@ -196,7 +196,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 		"client_id":     {clientID},
 		"code_verifier": {verifier},
 	}.Encode()
-	reqTok := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/oauth/token", strings.NewReader(tokForm))
+	reqTok := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulsessh/"+cfg.PathPrefix+"/oauth/token", strings.NewReader(tokForm))
 	reqTok.Host = "pulse.example.com"
 	reqTok.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recTok := httptest.NewRecorder()
@@ -213,7 +213,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 
 	// Call tools/call vps_list using OAuth Bearer token
 	callBody := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vps_list","arguments":{}}}`
-	reqCall := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/mcp", strings.NewReader(callBody))
+	reqCall := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulsessh/"+cfg.PathPrefix+"/mcp", strings.NewReader(callBody))
 	reqCall.Host = "pulse.example.com"
 	reqCall.Header.Set("Authorization", "Bearer "+accessTok)
 	recCall := httptest.NewRecorder()
@@ -241,7 +241,7 @@ func TestCLITokensScopeAndRevocation(t *testing.T) {
 		t.Fatalf("unexpected CLI token prefix: %q", plain)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/cli/check", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://pulse.example.com/omnipulsessh/"+cfg.PathPrefix+"/cli/check", nil)
 	req.Host = "pulse.example.com"
 	req.Header.Set("Authorization", "Bearer "+plain)
 	rec := httptest.NewRecorder()

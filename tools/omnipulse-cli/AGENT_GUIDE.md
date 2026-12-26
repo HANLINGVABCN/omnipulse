@@ -54,7 +54,7 @@ Default config path (user-owned, `chmod 600` on Unix / user-only ACL on Windows)
 
 Format (written by the user via `op-ssh init` or the panel's local init command):
 ```env
-OP_SSH_URL=https://<your-domain>/omnipulse-ssh/<secret-prefix>/cli
+OP_SSH_URL=https://<your-domain>/omnipulsessh/<secret-prefix>/cli
 OP_SSH_TOKEN=opcli_<your-token>
 ```
 

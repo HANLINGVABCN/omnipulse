@@ -463,7 +463,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/ws/agent", s.hub.HandleAgentWS)
 	s.mux.HandleFunc("/install/", s.handleInstallScript)
 	s.mux.HandleFunc("/dl/", s.handleDownloadBinary)
-	s.mux.HandleFunc("/omnipulse-ssh/", s.handlePublicMCP)
+	s.mux.HandleFunc("/omnipulsessh/", s.handlePublicMCP)
 	s.mux.HandleFunc("/.well-known/oauth-protected-resource/", s.handlePublicMCP)
 	s.mux.HandleFunc("/.well-known/oauth-authorization-server/", s.handlePublicMCP)
 	s.mux.HandleFunc("/.well-known/openid-configuration/", s.handlePublicMCP)

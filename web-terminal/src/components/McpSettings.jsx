@@ -388,9 +388,9 @@ export default function McpSettings({ settings, onSave }) {
     ].join(' && ');
   };
 
-  const jsonConfig = JSON.stringify({ mcpServers: { 'omnipulse-ssh': selected } }, null, 2);
+  const jsonConfig = JSON.stringify({ mcpServers: { omnipulsessh: selected } }, null, 2);
   const tomlConfig =
-    `[mcp_servers."omnipulse-ssh"]\nurl = ${JSON.stringify(selected?.url || '')}\nhttp_headers = { Authorization = ${JSON.stringify(selected?.headers?.Authorization || '')} }\n`;
+    `[mcp_servers.omnipulsessh]\nurl = ${JSON.stringify(selected?.url || '')}\nhttp_headers = { Authorization = ${JSON.stringify(selected?.headers?.Authorization || '')} }\n`;
 
   const liveHostIdSet = new Set(hosts.map((h) => h.id));
   const isAllHostsAuto = !Array.isArray(settings.mcpHostIds);
@@ -1404,7 +1404,7 @@ export default function McpSettings({ settings, onSave }) {
               </div>
 
               <div className="menu-note" style={{ marginTop: 0 }}>
-                所有接入方式（HTTP / SSE / CLI / 网页 AI）统一受以上域名白名单、执行模式与机器范围保护；服务名固定为 <code>omnipulse-ssh</code>，未带随机长路径的固定 <code>/mcp</code> 入口已禁用。
+                所有接入方式（HTTP / SSE / CLI / 网页 AI）统一受以上域名白名单、执行模式与机器范围保护；服务名固定为 <code>omnipulsessh</code>，未带随机长路径的固定 <code>/mcp</code> 入口已禁用。
               </div>
             </div>
           )}

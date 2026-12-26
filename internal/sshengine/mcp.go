@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	mcpServerName   = "omnipulse-ssh"
+	mcpServerName   = "omnipulsessh"
 	mcpAuthFile     = "mcp-http-auth.json"
 	mcpPrefixLen    = 36
 	maxAllowedDoms  = 32
@@ -434,7 +434,7 @@ func (h *mcpHub) verifyMCPRequest(w http.ResponseWriter, r *http.Request, prefix
 		if isSSE {
 			suffix = "/sse"
 		}
-		metaURL := fmt.Sprintf("%s/.well-known/oauth-protected-resource/omnipulse-ssh/%s%s", origin, cfg.PathPrefix, suffix)
+		metaURL := fmt.Sprintf("%s/.well-known/oauth-protected-resource/omnipulsessh/%s%s", origin, cfg.PathPrefix, suffix)
 		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s", scope="mcp:tools"`, metaURL))
 		writeJSON(w, http.StatusUnauthorized, mcpRPCError(nil, -32600, "Unauthorized: Bearer token or OAuth 2.1 token required"))
 		return cfg, origin, false
@@ -600,7 +600,7 @@ func (h *mcpHub) HandleLegacySSE(w http.ResponseWriter, r *http.Request, prefix 
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
-	msgEndpoint := fmt.Sprintf("/omnipulse-ssh/%s/messages?sessionId=%s", cfg.PathPrefix, url.QueryEscape(sid))
+	msgEndpoint := fmt.Sprintf("/omnipulsessh/%s/messages?sessionId=%s", cfg.PathPrefix, url.QueryEscape(sid))
 	_, _ = fmt.Fprintf(w, "event: endpoint\ndata: %s\n\n", msgEndpoint)
 	flusher.Flush()
 
@@ -689,9 +689,9 @@ func (h *mcpHub) pruneSessionsLocked() {
 
 func (h *mcpHub) BuildEndpointConfig(origin string, cfg MCPAuthConfig) map[string]any {
 	base := strings.TrimRight(origin, "/")
-	httpURL := fmt.Sprintf("%s/omnipulse-ssh/%s/mcp", base, cfg.PathPrefix)
-	sseURL := fmt.Sprintf("%s/omnipulse-ssh/%s/sse", base, cfg.PathPrefix)
-	cliURL := fmt.Sprintf("%s/omnipulse-ssh/%s/cli", base, cfg.PathPrefix)
+	httpURL := fmt.Sprintf("%s/omnipulsessh/%s/mcp", base, cfg.PathPrefix)
+	sseURL := fmt.Sprintf("%s/omnipulsessh/%s/sse", base, cfg.PathPrefix)
+	cliURL := fmt.Sprintf("%s/omnipulsessh/%s/cli", base, cfg.PathPrefix)
 	headers := map[string]string{"Authorization": "Bearer " + cfg.Token}
 	return map[string]any{
 		"origin": base,

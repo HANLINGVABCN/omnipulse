@@ -17,8 +17,8 @@ func (e *Engine) RegisterAdminRoutes(mux *http.ServeMux, wrap func(http.HandlerF
 }
 
 // ServePublicRoute handles unauthenticated/token-authenticated external MCP, OAuth 2.1, discovery, and CLI endpoints
-// under `/omnipulse-ssh/{prefix}/mcp`, `/omnipulse-ssh/{prefix}/sse`, `/omnipulse-ssh/{prefix}/oauth/*`,
-// `/omnipulse-ssh/{prefix}/cli/*`, and `/.well-known/oauth-*/omnipulse-ssh/{prefix}*`.
+// under `/omnipulsessh/{prefix}/mcp`, `/omnipulsessh/{prefix}/sse`, `/omnipulsessh/{prefix}/oauth/*`,
+// `/omnipulsessh/{prefix}/cli/*`, and `/.well-known/oauth-*/omnipulsessh/{prefix}*`.
 func (e *Engine) ServePublicRoute(w http.ResponseWriter, r *http.Request) bool {
 	if e == nil {
 		return false
@@ -26,8 +26,8 @@ func (e *Engine) ServePublicRoute(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
 
 	// RFC 9728 Protected Resource Metadata
-	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/omnipulse-ssh/") {
-		rest := strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/omnipulse-ssh/")
+	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/omnipulsessh/") {
+		rest := strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/omnipulsessh/")
 		parts := strings.Split(strings.Trim(rest, "/"), "/")
 		if len(parts) == 1 && validMCPPrefix(parts[0]) {
 			e.oauth.HandleProtectedResourceMetadata(w, r, parts[0], false)
@@ -41,7 +41,7 @@ func (e *Engine) ServePublicRoute(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	// RFC 8414 Authorization Server Metadata & OpenID Discovery
-	for _, base := range []string{"/.well-known/oauth-authorization-server/omnipulse-ssh/", "/.well-known/openid-configuration/omnipulse-ssh/"} {
+	for _, base := range []string{"/.well-known/oauth-authorization-server/omnipulsessh/", "/.well-known/openid-configuration/omnipulsessh/"} {
 		if strings.HasPrefix(p, base) {
 			rest := strings.TrimPrefix(p, base)
 			parts := strings.Split(strings.Trim(rest, "/"), "/")
@@ -53,10 +53,10 @@ func (e *Engine) ServePublicRoute(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
-	if !strings.HasPrefix(p, "/omnipulse-ssh/") {
+	if !strings.HasPrefix(p, "/omnipulsessh/") {
 		return false
 	}
-	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulse-ssh/"), "/")
+	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulsessh/"), "/")
 	parts := strings.Split(rest, "/")
 	if len(parts) < 2 || !validMCPPrefix(parts[0]) {
 		return false

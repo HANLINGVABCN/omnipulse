@@ -126,22 +126,22 @@ func isValidPublicMCPPrefixSeg(seg string) bool {
 }
 
 func isPublicMCPPath(p string) bool {
-	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/omnipulse-ssh/") {
-		rest := strings.Trim(strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/omnipulse-ssh/"), "/")
+	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/omnipulsessh/") {
+		rest := strings.Trim(strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/omnipulsessh/"), "/")
 		parts := strings.Split(rest, "/")
 		return (len(parts) == 1 || (len(parts) == 2 && (parts[1] == "mcp" || parts[1] == "sse"))) && isValidPublicMCPPrefixSeg(parts[0])
 	}
-	for _, wk := range []string{"/.well-known/oauth-authorization-server/omnipulse-ssh/", "/.well-known/openid-configuration/omnipulse-ssh/"} {
+	for _, wk := range []string{"/.well-known/oauth-authorization-server/omnipulsessh/", "/.well-known/openid-configuration/omnipulsessh/"} {
 		if strings.HasPrefix(p, wk) {
 			rest := strings.Trim(strings.TrimPrefix(p, wk), "/")
 			parts := strings.Split(rest, "/")
 			return (len(parts) == 1 || (len(parts) == 2 && parts[1] == "oauth")) && isValidPublicMCPPrefixSeg(parts[0])
 		}
 	}
-	if !strings.HasPrefix(p, "/omnipulse-ssh/") {
+	if !strings.HasPrefix(p, "/omnipulsessh/") {
 		return false
 	}
-	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulse-ssh/"), "/")
+	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulsessh/"), "/")
 	parts := strings.Split(rest, "/")
 	if len(parts) < 2 || !isValidPublicMCPPrefixSeg(parts[0]) {
 		return false
@@ -161,10 +161,10 @@ func isPublicMCPPath(p string) bool {
 }
 
 func isMCPOAuthAuthorizePath(p string) bool {
-	if !strings.HasPrefix(p, "/omnipulse-ssh/") {
+	if !strings.HasPrefix(p, "/omnipulsessh/") {
 		return false
 	}
-	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulse-ssh/"), "/")
+	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulsessh/"), "/")
 	parts := strings.Split(rest, "/")
 	return len(parts) == 3 && isValidPublicMCPPrefixSeg(parts[0]) && parts[1] == "oauth" && parts[2] == "authorize"
 }

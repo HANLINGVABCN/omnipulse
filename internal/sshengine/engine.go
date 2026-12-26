@@ -137,7 +137,7 @@ func (e *Engine) Status() map[string]any {
 		"running":        true,
 		"mode":           "native",
 		"data_dir":       e.store.dir,
-		"mcp_mount":      "/omnipulse-ssh",
+		"mcp_mount":      "/omnipulsessh",
 		"mcp_prefix":     cfg.PathPrefix,
 		"mcp_enabled":    boolArg(settings, "mcpEnabled", false),
 		"managed_count":  managedCnt,

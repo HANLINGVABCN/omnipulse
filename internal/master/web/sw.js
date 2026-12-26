@@ -40,7 +40,7 @@ self.addEventListener('fetch', (event) => {
     p.startsWith('/api/') ||
     p.startsWith('/ws/') ||
     p.startsWith('/embed/') ||
-    p.startsWith('/omnipulse-ssh/') ||
+    p.startsWith('/omnipulsessh/') ||
     p.startsWith('/dl/') ||
     p.startsWith('/install/') ||
     p.includes('/webdav')

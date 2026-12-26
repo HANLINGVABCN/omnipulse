@@ -21247,7 +21247,7 @@ function Hk({ settings: e, onSave: t }) {
     'chmod +x "$HOME/.local/bin/op-ssh"',
     `(umask 077; printf 'OP_SSH_URL=%s\\nOP_SSH_TOKEN=%s\\n' ${Th(gt)} ${Th(de)} > "$HOME/.config/omnipulse/cli.env")`,
     '"$HOME/.local/bin/op-ssh" check'
-  ].join(" && "), vs = JSON.stringify({ mcpServers: { "omnipulse-ssh": le } }, null, 2), fs = `[mcp_servers."omnipulse-ssh"]
+  ].join(" && "), vs = JSON.stringify({ mcpServers: { omnipulsessh: le } }, null, 2), fs = `[mcp_servers.omnipulsessh]
 url = ${JSON.stringify((le == null ? void 0 : le.url) || "")}
 http_headers = { Authorization = ${JSON.stringify(((Xs = le == null ? void 0 : le.headers) == null ? void 0 : Xs.Authorization) || "")} }
 `, Rt = new Set(d.map((de) => de.id)), Vt = !Array.isArray(e.mcpHostIds), Gt = Array.isArray(e.mcpHostIds) ? Array.from(new Set(e.mcpHostIds.filter((de) => Rt.has(de)))) : d.map((de) => de.id), Bs = d.length > 0 && (Vt || d.every((de) => Gt.includes(de.id))), As = (E == null ? void 0 : E.grants) || [], ps = (de = !0) => {
@@ -22216,7 +22216,7 @@ http_headers = { Authorization = ${JSON.stringify(((Xs = le == null ? void 0 : l
           ] }),
           /* @__PURE__ */ i.jsxs("div", { className: "menu-note", style: { marginTop: 0 }, children: [
             "所有接入方式（HTTP / SSE / CLI / 网页 AI）统一受以上域名白名单、执行模式与机器范围保护；服务名固定为 ",
-            /* @__PURE__ */ i.jsx("code", { children: "omnipulse-ssh" }),
+            /* @__PURE__ */ i.jsx("code", { children: "omnipulsessh" }),
             "，未带随机长路径的固定 ",
             /* @__PURE__ */ i.jsx("code", { children: "/mcp" }),
             " 入口已禁用。"
