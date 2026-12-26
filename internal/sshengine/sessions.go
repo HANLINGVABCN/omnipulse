@@ -198,23 +198,30 @@ func (e *Engine) ensureTermSession(ctx context.Context, sid, hostID string, outC
 		e.sessMu.Unlock()
 
 		if sb != "" {
-			sendWSJSON(outCh, map[string]any{"type": "term-out", "sessionId": sid, "hostId": hostID, "data": sb})
+			sendWSJSON(outCh, map[string]any{"type": "term-replay", "sessionId": sid, "hostId": hostID, "data": sb})
 		}
 		if ready {
-			sendWSJSON(outCh, map[string]any{
-				"type": "term-status", "sessionId": sid, "hostId": hostID,
-				"state": "connected", "persist": persist, "reattached": reattached,
-			})
+			existing.mu.Lock()
+			osInfo := existing.osInfo
+			existing.mu.Unlock()
+			ev := map[string]any{
+				"type": "status", "sessionId": sid, "hostId": hostID,
+				"state": "connected", "persistMode": persist, "reattached": reattached,
+			}
+			if osInfo != "" {
+				ev["os"] = osInfo
+			}
+			sendWSJSON(outCh, ev)
 		} else {
-			sendWSJSON(outCh, map[string]any{"type": "term-status", "sessionId": sid, "hostId": hostID, "state": "connecting"})
+			sendWSJSON(outCh, map[string]any{"type": "status", "sessionId": sid, "hostId": hostID, "state": "connecting"})
 		}
 		return existing
 	}
 	if len(e.sessions) >= maxTermSessions {
 		e.sessMu.Unlock()
 		sendWSJSON(outCh, map[string]any{
-			"type": "term-status", "sessionId": sid, "hostId": hostID,
-			"state": "error", "error": fmt.Sprintf("活跃终端会话已达上限 (%d)，请先关闭部分标签页", maxTermSessions),
+			"type": "status", "sessionId": sid, "hostId": hostID,
+			"state": "error", "message": fmt.Sprintf("活跃终端会话已达上限 (%d)，请先关闭部分标签页", maxTermSessions),
 		})
 		return nil
 	}
@@ -230,7 +237,7 @@ func (e *Engine) ensureTermSession(ctx context.Context, sid, hostID string, outC
 	e.sessions[sid] = ts
 	e.sessMu.Unlock()
 
-	sendWSJSON(outCh, map[string]any{"type": "term-status", "sessionId": sid, "hostId": hostID, "state": "connecting"})
+	sendWSJSON(outCh, map[string]any{"type": "status", "sessionId": sid, "hostId": hostID, "state": "connecting"})
 
 	go e.runTermSession(ts, cwd, cols, rows)
 	return ts
@@ -255,14 +262,25 @@ func (e *Engine) runTermSession(ts *termSession, cwd string, cols, rows int) {
 			msg = se.Message
 			hk = se.HostKey
 		}
+		state := "error"
+		if hk != nil {
+			state = "host-key-required"
+		}
 		ev := map[string]any{
-			"type": "term-status", "sessionId": ts.id, "hostId": ts.hostID,
-			"state": "error", "error": msg,
+			"type": "status", "sessionId": ts.id, "hostId": ts.hostID,
+			"state": state, "message": msg,
 		}
 		if hk != nil {
 			ev["hostKey"] = hk
 		}
 		ts.broadcast(mustJSON(ev))
+		if hk != nil {
+			e.BroadcastAll(map[string]any{
+				"type":        "ssh-host-key-required",
+				"key":         hk,
+				"retryHostId": ts.hostID,
+			})
+		}
 		return
 	}
 
@@ -289,14 +307,25 @@ func (e *Engine) runTermSession(ts *termSession, cwd string, cols, rows int) {
 	}
 	pCancel()
 
-	// Async OS info collection for AI assistant context
+	// Async OS info collection for AI assistant context & MonitorView OS banner
 	go func() {
 		if osSess, oErr := client.NewSession(); oErr == nil {
 			defer func() { _ = osSess.Close() }()
 			if out, err := osSess.Output("uname -srm 2>/dev/null; grep -m1 PRETTY_NAME /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '\"'"); err == nil {
-				ts.mu.Lock()
-				ts.osInfo = strings.TrimSpace(string(out))
-				ts.mu.Unlock()
+				info := strings.TrimSpace(string(out))
+				if info != "" {
+					ts.mu.Lock()
+					ts.osInfo = info
+					persist := ts.persist
+					reattached := ts.reattached
+					ts.mu.Unlock()
+					if ts.ready.Load() && !ts.dead.Load() {
+						ts.broadcast(mustJSON(map[string]any{
+							"type": "status", "sessionId": ts.id, "hostId": ts.hostID,
+							"state": "connected", "persistMode": persist, "reattached": reattached, "os": info,
+						}))
+					}
+				}
 			}
 		}
 	}()
@@ -307,8 +336,8 @@ func (e *Engine) runTermSession(ts *termSession, cwd string, cols, rows int) {
 		ts.dead.Store(true)
 		e.removeSession(ts)
 		ts.broadcast(mustJSON(map[string]any{
-			"type": "term-status", "sessionId": ts.id, "hostId": ts.hostID,
-			"state": "error", "error": "创建 SSH PTY 通道失败: " + err.Error(),
+			"type": "status", "sessionId": ts.id, "hostId": ts.hostID,
+			"state": "error", "message": "创建 SSH PTY 通道失败: " + err.Error(),
 		}))
 		return
 	}
@@ -324,8 +353,8 @@ func (e *Engine) runTermSession(ts *termSession, cwd string, cols, rows int) {
 		ts.dead.Store(true)
 		e.removeSession(ts)
 		ts.broadcast(mustJSON(map[string]any{
-			"type": "term-status", "sessionId": ts.id, "hostId": ts.hostID,
-			"state": "error", "error": "申请 PTY 失败: " + err.Error(),
+			"type": "status", "sessionId": ts.id, "hostId": ts.hostID,
+			"state": "error", "message": "申请 PTY 失败: " + err.Error(),
 		}))
 		return
 	}
@@ -373,21 +402,26 @@ func (e *Engine) runTermSession(ts *termSession, cwd string, cols, rows int) {
 		ts.dead.Store(true)
 		e.removeSession(ts)
 		ts.broadcast(mustJSON(map[string]any{
-			"type": "term-status", "sessionId": ts.id, "hostId": ts.hostID,
-			"state": "error", "error": "启动远程 Shell 失败: " + launchErr.Error(),
+			"type": "status", "sessionId": ts.id, "hostId": ts.hostID,
+			"state": "error", "message": "启动远程 Shell 失败: " + launchErr.Error(),
 		}))
 		return
 	}
 
 	ts.mu.Lock()
 	ts.sess = sess
+	osInfo := ts.osInfo
 	ts.mu.Unlock()
 	ts.ready.Store(true)
 
-	ts.broadcast(mustJSON(map[string]any{
-		"type": "term-status", "sessionId": ts.id, "hostId": ts.hostID,
-		"state": "connected", "persist": ts.persist, "reattached": ts.reattached,
-	}))
+	connEv := map[string]any{
+		"type": "status", "sessionId": ts.id, "hostId": ts.hostID,
+		"state": "connected", "persistMode": ts.persist, "reattached": ts.reattached,
+	}
+	if osInfo != "" {
+		connEv["os"] = osInfo
+	}
+	ts.broadcast(mustJSON(connEv))
 
 	// Input writer goroutine
 	go func() {
@@ -420,7 +454,7 @@ func (e *Engine) runTermSession(ts *termSession, cwd string, cols, rows int) {
 				text := string(buf[:n])
 				ts.appendScrollback(text)
 				ts.broadcast(mustJSON(map[string]any{
-					"type": "term-out", "sessionId": ts.id, "hostId": ts.hostID, "data": text,
+					"type": "term-data", "sessionId": ts.id, "hostId": ts.hostID, "data": text,
 				}))
 			}
 			if rErr != nil {
@@ -451,8 +485,8 @@ func (e *Engine) runTermSession(ts *termSession, cwd string, cols, rows int) {
 
 	if !wasDead {
 		ts.broadcast(mustJSON(map[string]any{
-			"type": "term-status", "sessionId": ts.id, "hostId": ts.hostID,
-			"state": "closed", "reason": "远程终端已断开",
+			"type": "status", "sessionId": ts.id, "hostId": ts.hostID,
+			"state": "closed", "message": "远程终端已断开",
 		}))
 	}
 }
@@ -496,8 +530,8 @@ func (e *Engine) destroySession(sid, reason string, killRemote bool) bool {
 		_ = client.Close()
 	}
 	ts.broadcast(mustJSON(map[string]any{
-		"type": "term-status", "sessionId": sid, "hostId": hostID,
-		"state": "closed", "reason": reason,
+		"type": "status", "sessionId": sid, "hostId": hostID,
+		"state": "closed", "message": reason,
 	}))
 	if killRemote && persist != "direct" {
 		go func() {

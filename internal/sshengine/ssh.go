@@ -85,6 +85,13 @@ func (p *sshPool) hostKeyStorageKey(cfg HostConfig) string {
 	return fmt.Sprintf("%s:%d", strings.TrimSpace(cfg.Host), port)
 }
 
+func normalizeHostKeyFP(fp string) string {
+	s := strings.TrimSpace(fp)
+	s = strings.TrimPrefix(s, "SHA256:")
+	s = strings.TrimRight(s, "=")
+	return s
+}
+
 func (p *sshPool) verifyHostKeyFingerprint(cfg HostConfig, fingerprint string) *HostKeyRecord {
 	key := p.hostKeyStorageKey(cfg)
 	p.hostKeyMu.Lock()
@@ -92,8 +99,15 @@ func (p *sshPool) verifyHostKeyFingerprint(cfg HostConfig, fingerprint string) *
 
 	trusted := map[string]string{}
 	_, _ = p.engine.store.readJSON("trusted-host-keys.json", &trusted)
-	if trusted[key] == fingerprint {
-		return nil
+	if existing, ok := trusted[key]; ok {
+		if existing == fingerprint {
+			return nil
+		}
+		if normalizeHostKeyFP(existing) != "" && normalizeHostKeyFP(existing) == normalizeHostKeyFP(fingerprint) {
+			trusted[key] = fingerprint
+			_ = p.engine.store.writeJSON("trusted-host-keys.json", trusted)
+			return nil
+		}
 	}
 	observed := map[string]HostKeyRecord{}
 	_, _ = p.engine.store.readJSON("observed-host-keys.json", &observed)

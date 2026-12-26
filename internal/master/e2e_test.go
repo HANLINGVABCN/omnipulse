@@ -422,16 +422,16 @@ func TestRoadmapFeaturesE2E(t *testing.T) {
 
 
 func TestSharedPortMCPProxyAndCleanSPARoutes(t *testing.T) {
-	// 1. Strict path allowlist for /mcp/<prefix>* and /.well-known/oauth-*/mcp/<prefix>*
+	// 1. Strict path allowlist for /omnipulse-ssh/<prefix>/* and /.well-known/oauth-*/omnipulse-ssh/<prefix>*
 	validPrefix := "AbCdEf1234567890AbCdEf123456"
 	valid := []string{
-		"/mcp/" + validPrefix,
-		"/mcp/" + validPrefix + "/sse",
-		"/mcp/" + validPrefix + "/messages",
-		"/mcp/" + validPrefix + "/oauth/authorize",
-		"/mcp/" + validPrefix + "/cli/hosts",
-		"/.well-known/oauth-protected-resource/mcp/" + validPrefix,
-		"/.well-known/oauth-authorization-server/mcp/" + validPrefix,
+		"/omnipulse-ssh/" + validPrefix + "/mcp",
+		"/omnipulse-ssh/" + validPrefix + "/sse",
+		"/omnipulse-ssh/" + validPrefix + "/messages",
+		"/omnipulse-ssh/" + validPrefix + "/oauth/authorize",
+		"/omnipulse-ssh/" + validPrefix + "/cli/hosts",
+		"/.well-known/oauth-protected-resource/omnipulse-ssh/" + validPrefix + "/mcp",
+		"/.well-known/oauth-authorization-server/omnipulse-ssh/" + validPrefix,
 	}
 	for _, p := range valid {
 		if !isPublicMCPPath(p) {
@@ -439,12 +439,14 @@ func TestSharedPortMCPProxyAndCleanSPARoutes(t *testing.T) {
 		}
 	}
 	invalid := []string{
-		"/mcp/",
-		"/mcp/short",
-		"/mcp/api/hosts",
-		"/mcp/" + validPrefix + "/api/hosts",
-		"/mcp/" + validPrefix + "/extra/unknown",
-		"/mcp/../etc",
+		"/omnipulse-ssh/",
+		"/omnipulse-ssh/short/mcp",
+		"/omnipulse-ssh/api/hosts",
+		"/omnipulse-ssh/" + validPrefix,
+		"/omnipulse-ssh/" + validPrefix + "/api/hosts",
+		"/omnipulse-ssh/" + validPrefix + "/extra/unknown",
+		"/omnipulse-ssh/../etc/mcp",
+		"/mcp/" + validPrefix,
 	}
 	for _, p := range invalid {
 		if isPublicMCPPath(p) {
@@ -475,7 +477,7 @@ func TestSharedPortMCPProxyAndCleanSPARoutes(t *testing.T) {
 		t.Fatalf("expected 404 for missing static asset, got %d", resp404.StatusCode)
 	}
 
-	// 3. Native MCP endpoint at /mcp/<prefix> responds directly without OmniPulse web auth cookie
+	// 3. Native MCP endpoint at /omnipulse-ssh/<prefix>/mcp responds directly without OmniPulse web auth cookie
 	prefix := srv.sshEngine.MCPPrefix()
 	if prefix == "" {
 		t.Fatalf("expected non-empty MCP prefix")
@@ -490,7 +492,7 @@ func TestSharedPortMCPProxyAndCleanSPARoutes(t *testing.T) {
 	}
 	_, _ = apiDo(t, ts, tok, http.MethodPut, "/api/ssh/settings", map[string]any{"mcpEnabled": true})
 
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp/"+prefix, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/omnipulse-ssh/"+prefix+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
 	req.Header.Set("Authorization", "Bearer "+tokResp.Token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -503,10 +505,10 @@ func TestSharedPortMCPProxyAndCleanSPARoutes(t *testing.T) {
 		t.Fatalf("unexpected MCP initialize response (%d): %s", resp.StatusCode, body)
 	}
 
-	// Wrong prefix under /mcp/ must return 404
-	badResp, err := http.Get(ts.URL + "/mcp/wrong-prefix-123")
+	// Wrong prefix under /omnipulse-ssh/ must return 404
+	badResp, err := http.Get(ts.URL + "/omnipulse-ssh/wrong-prefix-123/mcp")
 	if err != nil {
-		t.Fatalf("GET /mcp/wrong-prefix-123: %v", err)
+		t.Fatalf("GET /omnipulse-ssh/wrong-prefix-123/mcp: %v", err)
 	}
 	_ = badResp.Body.Close()
 	if badResp.StatusCode != http.StatusNotFound {

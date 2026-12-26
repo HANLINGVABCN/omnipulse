@@ -104,24 +104,24 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 		t.Fatalf("SetAllowedDomains: %v", err)
 	}
 
-	// 1. Unauthenticated /mcp/{prefix} returns 401 with WWW-Authenticate resource_metadata
-	reqUnauth := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	// 1. Unauthenticated /omnipulse-ssh/{prefix}/mcp returns 401 with WWW-Authenticate resource_metadata
+	reqUnauth := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	reqUnauth.Host = "pulse.example.com"
 	reqUnauth.Header.Set("X-Forwarded-Proto", "https")
 	recUnauth := httptest.NewRecorder()
 	if !eng.ServePublicRoute(recUnauth, reqUnauth) {
-		t.Fatalf("ServePublicRoute did not match /mcp/{prefix}")
+		t.Fatalf("ServePublicRoute did not match /omnipulse-ssh/{prefix}/mcp")
 	}
 	if recUnauth.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", recUnauth.Code)
 	}
-	if www := recUnauth.Header().Get("WWW-Authenticate"); !strings.Contains(www, "/.well-known/oauth-protected-resource/mcp/"+cfg.PathPrefix) {
+	if www := recUnauth.Header().Get("WWW-Authenticate"); !strings.Contains(www, "/.well-known/oauth-protected-resource/omnipulse-ssh/"+cfg.PathPrefix+"/mcp") {
 		t.Fatalf("unexpected WWW-Authenticate: %q", www)
 	}
 
 	// 2. Initialize via Bearer token verifies serverInfo.name == "omnipulse-ssh"
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`
-	reqInit := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix, strings.NewReader(initBody))
+	reqInit := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/mcp", strings.NewReader(initBody))
 	reqInit.Host = "pulse.example.com"
 	reqInit.Header.Set("Authorization", "Bearer "+cfg.Token)
 	recInit := httptest.NewRecorder()
@@ -135,7 +135,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 
 	// 3. Full OAuth 2.1 DCR -> Authorize (PKCE S256) -> Token -> MCP call -> Refresh -> Revoke
 	dcrPayload := `{"client_name":"Gemini Web","redirect_uris":["https://gemini.google.com/oauth/callback"],"token_endpoint_auth_method":"none"}`
-	reqDCR := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix+"/oauth/register", strings.NewReader(dcrPayload))
+	reqDCR := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/oauth/register", strings.NewReader(dcrPayload))
 	reqDCR.Host = "pulse.example.com"
 	recDCR := httptest.NewRecorder()
 	eng.ServePublicRoute(recDCR, reqDCR)
@@ -150,7 +150,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 	chSum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(chSum[:])
 
-	authURL := "https://pulse.example.com/mcp/" + cfg.PathPrefix + "/oauth/authorize?" + url.Values{
+	authURL := "https://pulse.example.com/omnipulse-ssh/" + cfg.PathPrefix + "/oauth/authorize?" + url.Values{
 		"response_type":         {"code"},
 		"client_id":             {clientID},
 		"redirect_uri":          {"https://gemini.google.com/oauth/callback"},
@@ -173,7 +173,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 	reqID := rest[:strings.IndexByte(rest, '"')]
 
 	form := url.Values{"request_id": {reqID}, "decision": {"approve"}}.Encode()
-	reqAuthPost := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix+"/oauth/authorize", strings.NewReader(form))
+	reqAuthPost := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/oauth/authorize", strings.NewReader(form))
 	reqAuthPost.Host = "pulse.example.com"
 	reqAuthPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqAuthPost.Header.Set("X-Test-Admin", "1")
@@ -196,7 +196,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 		"client_id":     {clientID},
 		"code_verifier": {verifier},
 	}.Encode()
-	reqTok := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix+"/oauth/token", strings.NewReader(tokForm))
+	reqTok := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/oauth/token", strings.NewReader(tokForm))
 	reqTok.Host = "pulse.example.com"
 	reqTok.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	recTok := httptest.NewRecorder()
@@ -213,7 +213,7 @@ func TestMCPStreamableHTTPAndOAuth21PKCEFlow(t *testing.T) {
 
 	// Call tools/call vps_list using OAuth Bearer token
 	callBody := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vps_list","arguments":{}}}`
-	reqCall := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/mcp/"+cfg.PathPrefix, strings.NewReader(callBody))
+	reqCall := httptest.NewRequest(http.MethodPost, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/mcp", strings.NewReader(callBody))
 	reqCall.Host = "pulse.example.com"
 	reqCall.Header.Set("Authorization", "Bearer "+accessTok)
 	recCall := httptest.NewRecorder()
@@ -241,7 +241,7 @@ func TestCLITokensScopeAndRevocation(t *testing.T) {
 		t.Fatalf("unexpected CLI token prefix: %q", plain)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "https://pulse.example.com/mcp/"+cfg.PathPrefix+"/cli/check", nil)
+	req := httptest.NewRequest(http.MethodGet, "https://pulse.example.com/omnipulse-ssh/"+cfg.PathPrefix+"/cli/check", nil)
 	req.Host = "pulse.example.com"
 	req.Header.Set("Authorization", "Bearer "+plain)
 	rec := httptest.NewRecorder()
@@ -342,5 +342,61 @@ func TestLegacyLiveDataMigration(t *testing.T) {
 	}
 	if hist := eng.TerminalHistory(); len(hist) != 2 {
 		t.Fatalf("legacy per-host terminal history not preserved: %+v", hist)
+	}
+
+	// Verify probe sync maps managed node to h_9lgnxd0p with state=="online" and Unix seconds timestamp
+	eng.probes.syncManagedNodesFromMaster()
+	snaps := eng.probes.Snapshot()
+	found := false
+	for _, sn := range snaps {
+		if sn["hostId"] == "h_9lgnxd0p" {
+			found = true
+			if sn["state"] != "online" {
+				t.Fatalf("expected managed host probe state=online, got %+v", sn)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected mapped hostId h_9lgnxd0p in probe snapshot, got %+v", snaps)
+	}
+}
+
+func TestTerminalWSProtocolAndHostKeyNormalization(t *testing.T) {
+	eng := newTestEngine(t)
+
+	// 1. Legacy Rust host key (without SHA256: prefix) matches Go ssh.FingerprintSHA256 output
+	_ = eng.store.writeJSON("trusted-host-keys.json", map[string]string{
+		"example.com:22": "NS0EAuWTJex5R6RbDJeiRNPf0tIdhghfJVHFqjGWS4Q",
+	})
+	rec := eng.pool.verifyHostKeyFingerprint(HostConfig{
+		ID: "h_manual", Name: "manual", Host: "example.com", Port: 22,
+	}, "SHA256:NS0EAuWTJex5R6RbDJeiRNPf0tIdhghfJVHFqjGWS4Q")
+	if rec != nil {
+		t.Fatalf("expected legacy fingerprint without SHA256: prefix to match seamlessly, got %+v", rec)
+	}
+
+	// 2. Terminal session emits frontend-expected "status" events (not "term-status")
+	outCh := make(chan string, 16)
+	eng.ensureTermSession(t.Context(), "s_test_1", "non-existent-host", outCh, "", 120, 30)
+
+	var gotConnecting, gotError bool
+	for i := 0; i < 2; i++ {
+		raw := <-outCh
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+			t.Fatalf("invalid WS JSON: %s", raw)
+		}
+		if ev["type"] != "status" {
+			t.Fatalf("expected WS event type=status, got %v (%s)", ev["type"], raw)
+		}
+		if ev["state"] == "connecting" {
+			gotConnecting = true
+		}
+		if ev["state"] == "error" && stringVal(ev["message"]) != "" {
+			gotError = true
+		}
+	}
+	if !gotConnecting || !gotError {
+		t.Fatalf("expected connecting + error status events with message, got connecting=%v error=%v", gotConnecting, gotError)
 	}
 }

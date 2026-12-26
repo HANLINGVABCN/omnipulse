@@ -122,6 +122,7 @@ func (e *SSHError) Error() string {
 
 type ProbeSample struct {
 	T           int64   `json:"t"`
+	tMs         int64
 	CPU         float64 `json:"cpu"`
 	CPUTotal    float64 `json:"cpuTotal,omitempty"`
 	CPUIdle     float64 `json:"cpuIdle,omitempty"`

@@ -219,12 +219,12 @@ func (o *oauthHub) HandleProtectedResourceMetadata(w http.ResponseWriter, r *htt
 		writeOAuthError(w, http.StatusForbidden, "access_denied", "Origin not allowed")
 		return
 	}
-	suffix := ""
+	suffix := "/mcp"
 	if isSSE {
 		suffix = "/sse"
 	}
-	resource := fmt.Sprintf("%s/mcp/%s%s", origin, cfg.PathPrefix, suffix)
-	issuer := fmt.Sprintf("%s/mcp/%s/oauth", origin, cfg.PathPrefix)
+	resource := fmt.Sprintf("%s/omnipulse-ssh/%s%s", origin, cfg.PathPrefix, suffix)
+	issuer := fmt.Sprintf("%s/omnipulse-ssh/%s/oauth", origin, cfg.PathPrefix)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"resource":                 resource,
 		"authorization_servers":    []string{issuer},
@@ -249,7 +249,7 @@ func (o *oauthHub) HandleAuthServerMetadata(w http.ResponseWriter, r *http.Reque
 		writeOAuthError(w, http.StatusForbidden, "access_denied", "Origin not allowed")
 		return
 	}
-	base := fmt.Sprintf("%s/mcp/%s/oauth", origin, cfg.PathPrefix)
+	base := fmt.Sprintf("%s/omnipulse-ssh/%s/oauth", origin, cfg.PathPrefix)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                base,
 		"authorization_endpoint":                base + "/authorize",
@@ -458,7 +458,7 @@ func (o *oauthHub) HandleAuthorize(w http.ResponseWriter, r *http.Request, prefi
 	if scope == "" {
 		scope = oauthDefaultScope
 	}
-	defaultResource := fmt.Sprintf("%s/mcp/%s", origin, cfg.PathPrefix)
+	defaultResource := fmt.Sprintf("%s/omnipulse-ssh/%s/mcp", origin, cfg.PathPrefix)
 	resource := strings.TrimSpace(q.Get("resource"))
 	if resource == "" {
 		resource = defaultResource
@@ -568,7 +568,7 @@ func (o *oauthHub) HandleAuthorize(w http.ResponseWriter, r *http.Request, prefi
 	if tc, err := o.engine.mcp.buildToolContext(); err == nil {
 		hostCount = len(tc.Scope)
 	}
-	postAction := fmt.Sprintf("/mcp/%s/oauth/authorize", cfg.PathPrefix)
+	postAction := fmt.Sprintf("/omnipulse-ssh/%s/oauth/authorize", cfg.PathPrefix)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

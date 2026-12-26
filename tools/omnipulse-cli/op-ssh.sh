@@ -96,7 +96,7 @@ http_call() {
 cmd_init() {
   umask 077
   printf 'OmniPulse SSH CLI Interactive Setup (credentials stay local in %s)\n' "$OP_SSH_CONFIG_PATH"
-  printf 'CLI Endpoint URL (OP_SSH_URL, e.g. https://panel.example.com/mcp/<prefix>/cli): '
+  printf 'CLI Endpoint URL (OP_SSH_URL, e.g. https://panel.example.com/omnipulse-ssh/<prefix>/cli): '
   IFS= read -r input_url
   input_url="${input_url%/}"
   [[ -z "$input_url" ]] && die "OP_SSH_URL cannot be empty"

@@ -95,7 +95,7 @@ func (e *Engine) requestApproval(ctx context.Context, host HostConfig, command s
 	e.agent.apprMu.Unlock()
 
 	ev := map[string]any{
-		"type": "tool-approval", "reqId": reqID, "command": command,
+		"type": "tool-request", "reqId": reqID, "command": command,
 		"host": host.Name, "hostId": host.ID, "source": source,
 	}
 	if preview != nil {
@@ -118,7 +118,7 @@ func (e *Engine) requestApproval(ctx context.Context, host HostConfig, command s
 	e.agent.apprMu.Lock()
 	delete(e.agent.approvals, reqID)
 	e.agent.apprMu.Unlock()
-	e.BroadcastAll(map[string]any{"type": "tool-approval-resolved", "reqId": reqID, "allowed": ok})
+	e.BroadcastAll(map[string]any{"type": "tool-request-expired", "reqId": reqID, "allowed": ok})
 	return ok
 }
 
@@ -400,12 +400,22 @@ func (e *Engine) AgentStatus() map[string]any {
 
 func (e *Engine) broadcastQueueState() {
 	e.agent.mu.Lock()
+	queue := e.agent.queue
+	if queue == nil {
+		queue = []ChatJob{}
+	}
+	activeID := ""
+	if e.agent.activeJob != nil {
+		activeID = e.agent.activeJob.ID
+	}
 	ev := map[string]any{
-		"type":      "chat-queue",
-		"busy":      e.agent.busy,
-		"paused":    e.agent.paused,
-		"activeJob": e.agent.activeJob,
-		"queue":     e.agent.queue,
+		"type":       "chat-job-state",
+		"busy":       e.agent.busy,
+		"activeId":   activeID,
+		"paused":     e.agent.paused,
+		"pauseReady": e.agent.paused,
+		"activeJob":  e.agent.activeJob,
+		"queue":      queue,
 	}
 	e.agent.mu.Unlock()
 	e.BroadcastAll(ev)
@@ -744,7 +754,7 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 	wsSnap := e.WorkspaceStatus()
 	includeWS := boolArg(wsSnap, "enabled", false)
 	tools := e.buildAIToolsList(includeWS)
-	baseURL := stringVal(provider["baseUrl"])
+	baseURL := firstNonEmpty(stringVal(provider["baseURL"]), stringVal(provider["baseUrl"]))
 	apiKey := e.store.decryptString(stringVal(provider["apiKey"]))
 	modelName := stringVal(model["name"])
 	failures := map[string]int{}
@@ -801,7 +811,7 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 			MaxTokens:       maxTokPtr,
 			ReasoningEffort: job.ReasoningEffort,
 			OnReasoning: func(delta string) {
-				e.BroadcastAll(map[string]any{"type": "chat-reasoning", "chatId": chatID, "delta": delta})
+				e.BroadcastAll(map[string]any{"type": "chat-reasoning-delta", "chatId": chatID, "delta": delta})
 			},
 			OnDelta: func(delta string) {
 				e.BroadcastAll(map[string]any{"type": "chat-delta", "chatId": chatID, "delta": delta})
@@ -911,7 +921,7 @@ func (e *Engine) runAIJudge(ctx context.Context, host HostConfig, command string
 	if err != nil {
 		return "", "", false
 	}
-	baseURL := stringVal(provider["baseUrl"])
+	baseURL := firstNonEmpty(stringVal(provider["baseURL"]), stringVal(provider["baseUrl"]))
 	apiKey := e.store.decryptString(stringVal(provider["apiKey"]))
 	modelName := stringVal(model["name"])
 

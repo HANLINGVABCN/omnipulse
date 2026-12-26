@@ -70,7 +70,7 @@ func TestNativeSSHEngineAndMCPEndpoints(t *testing.T) {
 		t.Fatalf("unexpected resolved ssh drive mount: %+v", mount)
 	}
 
-	// 3. Enable MCP + rotate token + create CLI token, verify /mcp/{prefix} and /.well-known/*
+	// 3. Enable MCP + rotate token + create CLI token, verify /omnipulse-ssh/{prefix}/mcp and /.well-known/*
 	prefix := srv.sshEngine.MCPPrefix()
 	if prefix == "" {
 		t.Fatalf("expected non-empty MCP prefix")
@@ -88,7 +88,7 @@ func TestNativeSSHEngineAndMCPEndpoints(t *testing.T) {
 	}
 	_ = json.Unmarshal(tokRaw, &tokResp)
 
-	// Enable stealth guard policy to verify /mcp/{prefix} and /.well-known/* pass cleanly while invalid paths stay blocked
+	// Enable stealth guard policy to verify /omnipulse-ssh/{prefix}/* and /.well-known/* pass cleanly while invalid paths stay blocked
 	if srv.guard != nil {
 		pol := srv.guard.Policy()
 		pol.Enabled = true
@@ -96,23 +96,23 @@ func TestNativeSSHEngineAndMCPEndpoints(t *testing.T) {
 	}
 
 	// OAuth protected resource discovery
-	wkResp, err := http.Get(ts.URL + "/.well-known/oauth-protected-resource/mcp/" + prefix)
+	wkResp, err := http.Get(ts.URL + "/.well-known/oauth-protected-resource/omnipulse-ssh/" + prefix + "/mcp")
 	if err != nil {
 		t.Fatalf("GET well-known protected-resource: %v", err)
 	}
 	wkBody, _ := io.ReadAll(wkResp.Body)
 	_ = wkResp.Body.Close()
-	if wkResp.StatusCode != http.StatusOK || !strings.Contains(string(wkBody), "/mcp/"+prefix) {
+	if wkResp.StatusCode != http.StatusOK || !strings.Contains(string(wkBody), "/omnipulse-ssh/"+prefix+"/mcp") {
 		t.Fatalf("unexpected protected-resource response (%d): %s", wkResp.StatusCode, wkBody)
 	}
 
 	// MCP tools/list over Streamable HTTP
-	mcpReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/mcp/"+prefix, bytes.NewBufferString(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`))
+	mcpReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/omnipulse-ssh/"+prefix+"/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`))
 	mcpReq.Header.Set("Authorization", "Bearer "+tokResp.Token)
 	mcpReq.Header.Set("Content-Type", "application/json")
 	mcpResp, err := http.DefaultClient.Do(mcpReq)
 	if err != nil {
-		t.Fatalf("POST /mcp/{prefix} tools/list: %v", err)
+		t.Fatalf("POST /omnipulse-ssh/{prefix}/mcp tools/list: %v", err)
 	}
 	mcpBody, _ := io.ReadAll(mcpResp.Body)
 	_ = mcpResp.Body.Close()
@@ -120,7 +120,7 @@ func TestNativeSSHEngineAndMCPEndpoints(t *testing.T) {
 		t.Fatalf("unexpected tools/list response (%d): %s", mcpResp.StatusCode, mcpBody)
 	}
 
-	// Mint CLI token and hit /mcp/{prefix}/cli/hosts
+	// Mint CLI token and hit /omnipulse-ssh/{prefix}/cli/hosts
 	code, cliRaw := apiDo(t, ts, tok, http.MethodPost, "/api/ssh/mcp/cli-tokens", map[string]any{
 		"name":  "test-cli",
 		"scope": "read",
@@ -136,11 +136,11 @@ func TestNativeSSHEngineAndMCPEndpoints(t *testing.T) {
 		t.Fatalf("expected opcli_ token prefix, got %q", cliTokResp.Token)
 	}
 
-	cliReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/mcp/"+prefix+"/cli/hosts", nil)
+	cliReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/omnipulse-ssh/"+prefix+"/cli/hosts", nil)
 	cliReq.Header.Set("Authorization", "Bearer "+cliTokResp.Token)
 	cliResp, err := http.DefaultClient.Do(cliReq)
 	if err != nil {
-		t.Fatalf("GET /mcp/{prefix}/cli/hosts: %v", err)
+		t.Fatalf("GET /omnipulse-ssh/{prefix}/cli/hosts: %v", err)
 	}
 	cliHostsBody, _ := io.ReadAll(cliResp.Body)
 	_ = cliResp.Body.Close()

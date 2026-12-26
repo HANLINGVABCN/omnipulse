@@ -137,13 +137,23 @@ func (e *Engine) Status() map[string]any {
 		"running":        true,
 		"mode":           "native",
 		"data_dir":       e.store.dir,
-		"mcp_mount":      "/mcp",
+		"mcp_mount":      "/omnipulse-ssh",
 		"mcp_prefix":     cfg.PathPrefix,
 		"mcp_enabled":    boolArg(settings, "mcpEnabled", false),
 		"managed_count":  managedCnt,
 		"total_hosts":    len(hosts),
 		"standalone_tcp": false,
 	}
+}
+
+func (e *Engine) managedHostID(nodeID string) string {
+	e.hostsMu.RLock()
+	id := e.managedIDMap[nodeID]
+	e.hostsMu.RUnlock()
+	if id != "" {
+		return id
+	}
+	return nodeID
 }
 
 // ---------- Host Registry (Live OmniPulse Managed Nodes + Manual External SSH Hosts) ----------

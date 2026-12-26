@@ -203,7 +203,7 @@ func (s *Server) registerWebRoutes() {
 			!strings.HasPrefix(clean, "api/") &&
 			!strings.HasPrefix(clean, "ws/") &&
 			!strings.HasPrefix(clean, "embed/") &&
-			!strings.HasPrefix(clean, "mcp/") &&
+			!strings.HasPrefix(clean, "omnipulse-ssh/") &&
 			!strings.HasPrefix(clean, ".well-known/") &&
 			len(indexHTML) > 0 {
 			serveIndex(w, r)

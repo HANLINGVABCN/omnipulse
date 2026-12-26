@@ -17,7 +17,8 @@ func (e *Engine) RegisterAdminRoutes(mux *http.ServeMux, wrap func(http.HandlerF
 }
 
 // ServePublicRoute handles unauthenticated/token-authenticated external MCP, OAuth 2.1, discovery, and CLI endpoints
-// under the clean native `/mcp/{prefix}...` and `/.well-known/oauth-*/mcp/{prefix}...` paths.
+// under `/omnipulse-ssh/{prefix}/mcp`, `/omnipulse-ssh/{prefix}/sse`, `/omnipulse-ssh/{prefix}/oauth/*`,
+// `/omnipulse-ssh/{prefix}/cli/*`, and `/.well-known/oauth-*/omnipulse-ssh/{prefix}*`.
 func (e *Engine) ServePublicRoute(w http.ResponseWriter, r *http.Request) bool {
 	if e == nil {
 		return false
@@ -25,22 +26,22 @@ func (e *Engine) ServePublicRoute(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
 
 	// RFC 9728 Protected Resource Metadata
-	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/mcp/") {
-		rest := strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/mcp/")
+	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/omnipulse-ssh/") {
+		rest := strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/omnipulse-ssh/")
 		parts := strings.Split(strings.Trim(rest, "/"), "/")
 		if len(parts) == 1 && validMCPPrefix(parts[0]) {
 			e.oauth.HandleProtectedResourceMetadata(w, r, parts[0], false)
 			return true
 		}
-		if len(parts) == 2 && validMCPPrefix(parts[0]) && parts[1] == "sse" {
-			e.oauth.HandleProtectedResourceMetadata(w, r, parts[0], true)
+		if len(parts) == 2 && validMCPPrefix(parts[0]) && (parts[1] == "mcp" || parts[1] == "sse") {
+			e.oauth.HandleProtectedResourceMetadata(w, r, parts[0], parts[1] == "sse")
 			return true
 		}
 		return false
 	}
 
 	// RFC 8414 Authorization Server Metadata & OpenID Discovery
-	for _, base := range []string{"/.well-known/oauth-authorization-server/mcp/", "/.well-known/openid-configuration/mcp/"} {
+	for _, base := range []string{"/.well-known/oauth-authorization-server/omnipulse-ssh/", "/.well-known/openid-configuration/omnipulse-ssh/"} {
 		if strings.HasPrefix(p, base) {
 			rest := strings.TrimPrefix(p, base)
 			parts := strings.Split(strings.Trim(rest, "/"), "/")
@@ -52,21 +53,22 @@ func (e *Engine) ServePublicRoute(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
-	if !strings.HasPrefix(p, "/mcp/") {
+	if !strings.HasPrefix(p, "/omnipulse-ssh/") {
 		return false
 	}
-	rest := strings.Trim(strings.TrimPrefix(p, "/mcp/"), "/")
+	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulse-ssh/"), "/")
 	parts := strings.Split(rest, "/")
-	if len(parts) == 0 || !validMCPPrefix(parts[0]) {
+	if len(parts) < 2 || !validMCPPrefix(parts[0]) {
 		return false
 	}
 	prefix := parts[0]
 
-	if len(parts) == 1 {
-		e.mcp.HandleStreamableHTTP(w, r, prefix)
-		return true
-	}
 	switch parts[1] {
+	case "mcp":
+		if len(parts) == 2 {
+			e.mcp.HandleStreamableHTTP(w, r, prefix)
+			return true
+		}
 	case "sse":
 		if len(parts) == 2 {
 			e.mcp.HandleLegacySSE(w, r, prefix)
@@ -140,6 +142,9 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case sub == "status" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, e.Status())
+
+	case (sub == "storage/status" && r.Method == http.MethodGet) || (sub == "storage/retry" && r.Method == http.MethodPost):
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "error": nil})
 
 	case sub == "pubkey" && r.Method == http.MethodGet:
 		pub := ""
@@ -273,7 +278,7 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 
 	case sub == "ai/test" && r.Method == http.MethodPost:
 		b, _ := readJSONBody(r)
-		baseURL := stringVal(b["baseUrl"])
+		baseURL := firstNonEmpty(stringVal(b["baseURL"]), stringVal(b["baseUrl"]))
 		apiKey := stringVal(b["apiKey"])
 		if apiKey == "" && stringVal(b["providerId"]) != "" {
 			if provs, ok := e.GetSettingsRaw()["providers"].([]any); ok {
@@ -281,7 +286,7 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 					if p, ok := raw.(map[string]any); ok && stringVal(p["id"]) == stringVal(b["providerId"]) {
 						apiKey = e.store.decryptString(stringVal(p["apiKey"]))
 						if baseURL == "" {
-							baseURL = stringVal(p["baseUrl"])
+							baseURL = firstNonEmpty(stringVal(p["baseURL"]), stringVal(p["baseUrl"]))
 						}
 					}
 				}
@@ -296,17 +301,41 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 
 	case sub == "ai/chat-test" && r.Method == http.MethodPost:
 		b, _ := readJSONBody(r)
-		prov, mod, err := e.resolveAIModel(stringVal(b["modelId"]))
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
+		baseURL := firstNonEmpty(stringVal(b["baseURL"]), stringVal(b["baseUrl"]))
+		apiKey := stringVal(b["apiKey"])
+		modelName := stringVal(b["model"])
+		if baseURL == "" || modelName == "" {
+			prov, mod, err := e.resolveAIModel(stringVal(b["modelId"]))
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			if baseURL == "" {
+				baseURL = firstNonEmpty(stringVal(prov["baseURL"]), stringVal(prov["baseUrl"]))
+			}
+			if apiKey == "" {
+				apiKey = e.store.decryptString(stringVal(prov["apiKey"]))
+			}
+			if modelName == "" {
+				modelName = stringVal(mod["name"])
+			}
+		} else if apiKey == "" {
+			// Match existing stored provider by baseURL when UI omitted unchanged masked key
+			if provs, ok := e.GetSettingsRaw()["providers"].([]any); ok {
+				for _, raw := range provs {
+					if p, ok := raw.(map[string]any); ok && firstNonEmpty(stringVal(p["baseURL"]), stringVal(p["baseUrl"])) == baseURL {
+						apiKey = e.store.decryptString(stringVal(p["apiKey"]))
+						break
+					}
+				}
+			}
 		}
 		tctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		res, err := chatCompletionStream(tctx, streamOpts{
-			BaseURL:  stringVal(prov["baseUrl"]),
-			APIKey:   e.store.decryptString(stringVal(prov["apiKey"])),
-			Model:    stringVal(mod["name"]),
+			BaseURL:  baseURL,
+			APIKey:   apiKey,
+			Model:    modelName,
 			Messages: []map[string]any{{"role": "user", "content": "请回复 OK"}},
 		})
 		if err != nil {
@@ -371,6 +400,10 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 			n = e.UpdateMemoriesEnabled(ids, false)
 		case "delete":
 			n = e.DeleteMemories(ids)
+		default:
+			if en, ok := b["enabled"].(bool); ok {
+				n = e.UpdateMemoriesEnabled(ids, en)
+			}
 		}
 		e.BroadcastAll(map[string]any{"type": "memories-changed"})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": n})
@@ -416,7 +449,13 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		if len(parts) == 2 && parts[1] == "delete" && r.Method == http.MethodPost {
 			b, _ := readJSONBody(r)
 			var ids []string
-			if arr, ok := b["ids"].([]any); ok {
+			if boolArg(b, "all", false) {
+				for _, ch := range e.ListChats(key) {
+					if id := stringVal(ch["id"]); id != "" {
+						ids = append(ids, id)
+					}
+				}
+			} else if arr, ok := b["ids"].([]any); ok {
 				for _, v := range arr {
 					if s, ok := v.(string); ok {
 						ids = append(ids, s)
@@ -424,7 +463,7 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			e.DeleteChats(key, ids)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(ids)})
 			return
 		}
 		if len(parts) == 2 {
@@ -526,6 +565,9 @@ func (e *Engine) handleFSAPI(w http.ResponseWriter, r *http.Request, action stri
 				}
 			}
 		}
+		if single := stringVal(b["trashPath"]); single != "" {
+			tps = append(tps, single)
+		}
 		if err := e.FSTrashRestore(r.Context(), stringVal(b["host"]), tps); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -541,7 +583,11 @@ func (e *Engine) handleFSAPI(w http.ResponseWriter, r *http.Request, action stri
 				}
 			}
 		}
-		if err := e.FSTrashPurge(r.Context(), stringVal(b["host"]), tps, boolArg(b, "all", false)); err != nil {
+		if single := stringVal(b["trashPath"]); single != "" {
+			tps = append(tps, single)
+		}
+		purgeAll := boolArg(b, "all", false) || len(tps) == 0
+		if err := e.FSTrashPurge(r.Context(), stringVal(b["host"]), tps, purgeAll); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -678,7 +724,12 @@ func (e *Engine) handleWorkspaceAPI(w http.ResponseWriter, r *http.Request, tail
 		writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 	case "action":
 		b, _ := readJSONBody(r)
-		res, err := e.WorkspaceAction(stringVal(b["action"]), b)
+		act := firstNonEmpty(stringVal(b["action"]), stringVal(b["name"]))
+		payload := b
+		if args, ok := b["arguments"].(map[string]any); ok && args != nil {
+			payload = args
+		}
+		res, err := e.WorkspaceAction(act, payload)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return

@@ -133,11 +133,12 @@ func (e *Engine) WorkspaceListFiles(rel string) ([]map[string]any, error) {
 			typ = "d"
 		}
 		out = append(out, map[string]any{
-			"name":  ent.Name(),
-			"type":  typ,
-			"isDir": ent.IsDir(),
-			"size":  info.Size(),
-			"mtime": info.ModTime().UnixMilli(),
+			"name":      ent.Name(),
+			"type":      typ,
+			"isDir":     ent.IsDir(),
+			"directory": ent.IsDir(),
+			"size":      info.Size(),
+			"mtime":     info.ModTime().UnixMilli(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -181,6 +182,7 @@ func (e *Engine) WorkspaceBrowseHost(dir string) (map[string]any, error) {
 }
 
 func (e *Engine) WorkspaceAction(action string, body map[string]any) (map[string]any, error) {
+	action = strings.TrimPrefix(action, "workspace_")
 	switch action {
 	case "mkdir":
 		full, err := e.resolveWorkspacePath(stringVal(body["path"]))
@@ -216,7 +218,7 @@ func (e *Engine) WorkspaceAction(action string, body map[string]any) (map[string
 		if len(raw) > 2*1024*1024 {
 			return nil, errors.New("文件超过 2MB，请直接下载")
 		}
-		return map[string]any{"content": string(raw), "size": len(raw)}, nil
+		return map[string]any{"path": stringVal(body["path"]), "content": string(raw), "size": len(raw)}, nil
 	case "delete":
 		rel := strings.TrimSpace(stringVal(body["path"]))
 		if rel == "" || rel == "/" || rel == "." {
@@ -231,7 +233,8 @@ func (e *Engine) WorkspaceAction(action string, body map[string]any) (map[string
 		}
 		return map[string]any{"ok": true}, nil
 	case "rename":
-		from, err := e.resolveWorkspacePath(stringVal(body["from"]))
+		fromRel := firstNonEmpty(stringVal(body["from"]), stringVal(body["path"]))
+		from, err := e.resolveWorkspacePath(fromRel)
 		if err != nil {
 			return nil, err
 		}
@@ -243,9 +246,71 @@ func (e *Engine) WorkspaceAction(action string, body map[string]any) (map[string
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+	case "copy":
+		destDir, err := e.resolveWorkspacePath(stringVal(body["path"]))
+		if err != nil {
+			return nil, err
+		}
+		move := boolArg(body, "move", false)
+		rawPaths, _ := body["paths"].([]any)
+		for _, rp := range rawPaths {
+			rel, _ := rp.(string)
+			src, err := e.resolveWorkspacePath(rel)
+			if err != nil {
+				return nil, err
+			}
+			dst := filepath.Join(destDir, filepath.Base(src))
+			if src == dst {
+				continue
+			}
+			if move {
+				if err := os.Rename(src, dst); err != nil {
+					return nil, err
+				}
+			} else {
+				if err := copyPathRecursive(src, dst); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return map[string]any{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("未知工作区操作: %s", action)
 	}
+}
+
+func copyPathRecursive(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if err := os.MkdirAll(dst, info.Mode()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, ent := range entries {
+			if err := copyPathRecursive(filepath.Join(src, ent.Name()), filepath.Join(dst, ent.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = out.Close() }()
+	_, err = io.Copy(out, in)
+	return err
 }
 
 func (e *Engine) ServeWorkspaceDownload(w http.ResponseWriter, rel string) {

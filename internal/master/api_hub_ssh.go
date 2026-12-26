@@ -112,31 +112,28 @@ func isValidPublicMCPPrefixSeg(seg string) bool {
 }
 
 func isPublicMCPPath(p string) bool {
-	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/mcp/") {
-		rest := strings.Trim(strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/mcp/"), "/")
+	if strings.HasPrefix(p, "/.well-known/oauth-protected-resource/omnipulse-ssh/") {
+		rest := strings.Trim(strings.TrimPrefix(p, "/.well-known/oauth-protected-resource/omnipulse-ssh/"), "/")
 		parts := strings.Split(rest, "/")
-		return (len(parts) == 1 || (len(parts) == 2 && parts[1] == "sse")) && isValidPublicMCPPrefixSeg(parts[0])
+		return (len(parts) == 1 || (len(parts) == 2 && (parts[1] == "mcp" || parts[1] == "sse"))) && isValidPublicMCPPrefixSeg(parts[0])
 	}
-	for _, wk := range []string{"/.well-known/oauth-authorization-server/mcp/", "/.well-known/openid-configuration/mcp/"} {
+	for _, wk := range []string{"/.well-known/oauth-authorization-server/omnipulse-ssh/", "/.well-known/openid-configuration/omnipulse-ssh/"} {
 		if strings.HasPrefix(p, wk) {
 			rest := strings.Trim(strings.TrimPrefix(p, wk), "/")
 			parts := strings.Split(rest, "/")
 			return (len(parts) == 1 || (len(parts) == 2 && parts[1] == "oauth")) && isValidPublicMCPPrefixSeg(parts[0])
 		}
 	}
-	if !strings.HasPrefix(p, "/mcp/") {
+	if !strings.HasPrefix(p, "/omnipulse-ssh/") {
 		return false
 	}
-	rest := strings.Trim(strings.TrimPrefix(p, "/mcp/"), "/")
+	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulse-ssh/"), "/")
 	parts := strings.Split(rest, "/")
-	if len(parts) == 0 || !isValidPublicMCPPrefixSeg(parts[0]) {
+	if len(parts) < 2 || !isValidPublicMCPPrefixSeg(parts[0]) {
 		return false
-	}
-	if len(parts) == 1 {
-		return true
 	}
 	switch parts[1] {
-	case "sse", "messages":
+	case "mcp", "sse", "messages":
 		return len(parts) == 2
 	case ".well-known":
 		return len(parts) == 3
@@ -150,10 +147,10 @@ func isPublicMCPPath(p string) bool {
 }
 
 func isMCPOAuthAuthorizePath(p string) bool {
-	if !strings.HasPrefix(p, "/mcp/") {
+	if !strings.HasPrefix(p, "/omnipulse-ssh/") {
 		return false
 	}
-	rest := strings.Trim(strings.TrimPrefix(p, "/mcp/"), "/")
+	rest := strings.Trim(strings.TrimPrefix(p, "/omnipulse-ssh/"), "/")
 	parts := strings.Split(rest, "/")
 	return len(parts) == 3 && isValidPublicMCPPrefixSeg(parts[0]) && parts[1] == "oauth" && parts[2] == "authorize"
 }

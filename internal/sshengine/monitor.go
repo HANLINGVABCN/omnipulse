@@ -2,6 +2,7 @@ package sshengine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -64,7 +65,7 @@ func (p *probeHub) Snapshot() []map[string]any {
 			}
 		} else if h.Online != nil {
 			if *h.Online {
-				item["state"] = "ok"
+				item["state"] = "online"
 			} else {
 				item["state"] = "offline"
 			}
@@ -136,6 +137,7 @@ func (p *probeHub) record(hostID, name, state, errMsg string, sample *ProbeSampl
 }
 
 func (p *probeHub) RunLoop(ctx context.Context) {
+	p.syncManagedNodesFromMaster()
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
 	var manualTick int
@@ -158,16 +160,18 @@ func (p *probeHub) syncManagedNodesFromMaster() {
 	if p.engine.hooks.ListNodes == nil {
 		return
 	}
-	nowMs := time.Now().UnixMilli()
+	now := time.Now()
+	nowSec := now.Unix()
+	nowMs := now.UnixMilli()
 	nodes := p.engine.hooks.ListNodes()
 	for _, n := range nodes {
-		hostID := n.NodeID
+		hostID := p.engine.managedHostID(n.NodeID)
 		if !n.AgentOnline && n.Status != "online" {
 			p.record(hostID, n.Alias, "offline", "节点离线", nil)
 			continue
 		}
 		if n.SysMetrics == nil {
-			p.record(hostID, n.Alias, "ok", "", nil)
+			p.record(hostID, n.Alias, "online", "", nil)
 			continue
 		}
 		m := n.SysMetrics
@@ -184,7 +188,8 @@ func (p *probeHub) syncManagedNodesFromMaster() {
 			diskPct = math.Round((diskUsedKB/diskTotalKB)*1000) / 10
 		}
 		sample := &ProbeSample{
-			T:           nowMs,
+			T:           nowSec,
+			tMs:         nowMs,
 			CPU:         math.Round(m.CPUPercent*10) / 10,
 			MemTotal:    memTotalKB,
 			MemUsed:     memUsedKB,
@@ -203,7 +208,7 @@ func (p *probeHub) syncManagedNodesFromMaster() {
 			OS:          m.OS,
 			Platform:    m.PlatformEnv,
 		}
-		p.record(hostID, n.Alias, "ok", "", sample)
+		p.record(hostID, n.Alias, "online", "", sample)
 	}
 }
 
@@ -217,6 +222,16 @@ func (p *probeHub) pollManualHosts(ctx context.Context) {
 			prev := p.Last(host.ID)
 			out, err := p.engine.pool.ExecString(pctx, host.ID, linuxMetricsCollectCmd, 8*time.Second)
 			if err != nil {
+				var se *SSHError
+				if errors.As(err, &se) && se.HostKey != nil {
+					p.record(host.ID, host.Name, "host-key-required", se.Message, nil)
+					p.engine.BroadcastAll(map[string]any{
+						"type":        "ssh-host-key-required",
+						"key":         se.HostKey,
+						"retryHostId": host.ID,
+					})
+					return
+				}
 				p.record(host.ID, host.Name, "error", err.Error(), nil)
 				return
 			}
@@ -225,7 +240,7 @@ func (p *probeHub) pollManualHosts(ctx context.Context) {
 				p.record(host.ID, host.Name, "error", "指标解析失败", nil)
 				return
 			}
-			p.record(host.ID, host.Name, "ok", "", sample)
+			p.record(host.ID, host.Name, "online", "", sample)
 		}()
 	}
 }
@@ -289,7 +304,9 @@ func parseLinuxMetrics(raw string, prev *ProbeSample) *ProbeSample {
 	memUsed := math.Max(0, memTotal-memAvail)
 	memPct := math.Round((memUsed/memTotal)*1000) / 10
 
-	nowMs := time.Now().UnixMilli()
+	now := time.Now()
+	nowSec := now.Unix()
+	nowMs := now.UnixMilli()
 	var cpuPct, rxS, txS float64
 	if prev != nil && prev.CPUTotal > 0 && cpuTotal > prev.CPUTotal {
 		dt := cpuTotal - prev.CPUTotal
@@ -302,8 +319,15 @@ func parseLinuxMetrics(raw string, prev *ProbeSample) *ProbeSample {
 			cpuPct = 100
 		}
 	}
-	if prev != nil && nowMs > prev.T {
-		elapsed := float64(nowMs-prev.T) / 1000.0
+	prevMs := int64(0)
+	if prev != nil {
+		prevMs = prev.tMs
+		if prevMs == 0 && prev.T > 0 {
+			prevMs = prev.T * 1000
+		}
+	}
+	if prev != nil && nowMs > prevMs {
+		elapsed := float64(nowMs-prevMs) / 1000.0
 		if elapsed > 0 {
 			if rxSum >= prev.RxSum {
 				rxS = (rxSum - prev.RxSum) / elapsed
@@ -315,7 +339,8 @@ func parseLinuxMetrics(raw string, prev *ProbeSample) *ProbeSample {
 	}
 
 	return &ProbeSample{
-		T:           nowMs,
+		T:           nowSec,
+		tMs:         nowMs,
 		CPU:         cpuPct,
 		CPUTotal:    cpuTotal,
 		CPUIdle:     cpuIdle,
@@ -337,7 +362,7 @@ func parseLinuxMetrics(raw string, prev *ProbeSample) *ProbeSample {
 }
 
 func (e *Engine) CollectFreshMetrics(ctx context.Context, hostID string) (*ProbeSample, bool, error) {
-	if cached := e.probes.Last(hostID); cached != nil && time.Now().UnixMilli()-cached.T < 10000 {
+	if cached := e.probes.Last(hostID); cached != nil && time.Now().Unix()-cached.T < 10 {
 		return cached, true, nil
 	}
 	cmd := fmt.Sprintf("%s; printf '\\n===SECOND_SAMPLE===\\n'; sleep 0.25; %s", linuxMetricsCollectCmd, linuxMetricsCollectCmd)
@@ -353,7 +378,7 @@ func (e *Engine) CollectFreshMetrics(ctx context.Context, hostID string) (*Probe
 	if s1 == nil {
 		return nil, false, fmt.Errorf("指标解析失败")
 	}
-	s1.T -= 250
+	s1.tMs -= 250
 	s2 := parseLinuxMetrics(second, s1)
 	if s2 == nil {
 		return nil, false, fmt.Errorf("指标解析失败")
