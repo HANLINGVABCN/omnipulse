@@ -306,12 +306,14 @@ def test_all_frontend_js_modules_parse_and_import_cleanly(browser, master_server
         )
         assert shelf_exports == [
             "clearActiveDriveContext",
+            "clearSSHDriveContext",
             "closeTransferCenterModal",
             "getActiveTransferCount",
             "initDriveShelf",
             "openTransferCenterModal",
             "registerDriveDockHooks",
             "setDriveShelfVisible",
+            "setSSHDriveContext",
             "updateDriveDockMounts",
         ]
         _assert_clean_watchers(watchers, "esm-module-check")
