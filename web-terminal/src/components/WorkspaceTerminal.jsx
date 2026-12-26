@@ -3,7 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { getAuthToken } from '../api.js';
-import { isAndroidDevice } from '../android.js';
+import { isMobileWorkbench } from '../android.js';
 import { terminalKey, modifiedTerminalInput } from '../terminalKeys.js';
 import TerminalKeyboard from './TerminalKeyboard.jsx';
 
@@ -34,7 +34,7 @@ function buildXtermTheme() {
 }
 
 export default function WorkspaceTerminal({ session, active, onConfigure, keyboardOpen = false }) {
-  const [mobile] = useState(isAndroidDevice);
+  const [mobile] = useState(isMobileWorkbench);
   const element = useRef(null);
   const fitRef = useRef(null);
   const termRef = useRef(null);

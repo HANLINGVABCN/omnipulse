@@ -20,6 +20,8 @@
   --sans: var(--ui-font-sans, -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", sans-serif);
 
   position: relative;
+  isolation: isolate;
+  z-index: 1;
   width: 100%;
   height: 100%;
   flex: 1 1 auto;
@@ -427,4 +429,204 @@
   max-height: 120px;
   overflow-y: auto;
   user-select: all;
+}
+
+/* ==================== Mobile SSH Workbench Toolbar, Drawer & Empty States ==================== */
+.op-ssh-wb #app.android-app {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding-top: 0;
+}
+
+.op-ssh-wb #app.android-app .tabbar.mobile-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.op-ssh-wb #app.android-app .tabbar.mobile-toolbar .tab-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.op-ssh-wb #app.android-app .tabbar.mobile-toolbar .tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: max-content;
+}
+
+.op-ssh-wb #app.android-app .tabbar.mobile-toolbar .tab {
+  padding: 6px 9px;
+  min-height: 36px;
+  font-size: 12.5px;
+}
+
+.op-ssh-wb .mobile-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.op-ssh-wb .mobile-header .mobile-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 4px;
+  text-align: center;
+}
+
+.op-ssh-wb .mob-wb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  flex-shrink: 0;
+  border-radius: var(--radius);
+  border: 1px solid var(--border2);
+  background: var(--panel2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.op-ssh-wb .mob-wb-btn:active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.op-ssh-wb .mob-wb-ic {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.op-ssh-wb .mob-wb-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.op-ssh-wb .mob-wb-ai {
+  color: var(--accent);
+  border-color: rgba(226, 168, 92, 0.35);
+}
+
+.op-ssh-wb .mob-wb-ai.on {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+}
+
+.op-ssh-wb .mobile-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 4px 10px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.op-ssh-wb .mobile-side-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.op-ssh-wb .mobile-side-title strong {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.op-ssh-wb .mobile-side-title span {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-family: var(--mono);
+}
+
+.op-ssh-wb .mob-wb-close {
+  height: 30px;
+  min-height: 30px;
+  padding: 0 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.op-ssh-wb .mobile-empty-center {
+  flex-direction: column;
+  gap: 10px;
+  padding: 28px 20px;
+  text-align: center;
+}
+
+.op-ssh-wb .mobile-empty-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  font-family: var(--sans);
+}
+
+.op-ssh-wb .mobile-empty-desc {
+  font-size: 12.5px;
+  color: var(--muted);
+  font-family: var(--sans);
+  max-width: 280px;
+  line-height: 1.55;
+}
+
+.op-ssh-wb .mobile-empty-cta {
+  margin-top: 6px;
+  min-height: 42px;
+  padding: 0 18px;
+  border-radius: var(--radius);
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: var(--sans);
+}
+
+.op-ssh-wb #app.android-app .host-ops button {
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }

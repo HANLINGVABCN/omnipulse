@@ -667,7 +667,8 @@ function Workbench({ controller, initialView, onViewChange }) {
     >
       {android && (view !== 'work' || mobileChatOpen) && (
         <MobileHeader
-          title={mobileChatOpen ? 'AI 助手' : 'SSH 工作台'}
+          title={mobileChatOpen ? 'AI 助手' : view === 'home' ? '机器总览' : view === 'settings' ? '配置与密钥' : 'SSH 工作台'}
+          hostCount={hosts.length}
           serversOpen={mobileSidebarOpen}
           onServers={openSidebar}
           chatOpen={mobileChatOpen}
@@ -729,8 +730,23 @@ function Workbench({ controller, initialView, onViewChange }) {
           <HomeView onOpenHost={openMonitor} onOpenIdentity={openFromSidebar(openTerminal)} connectionMap={connectionMap} />
         ) : view === 'work' ? (
           <>
-            <div className={'tabbar fold-toolbar' + (showSideEntry ? ' has-side-entry' : '') + (showAIEntry ? ' has-ai-entry' : '')}>
-              {showSideEntry && <EdgeHandle panel="sidebar" expanded={false} placement="edge-inline-left" onClick={openSidebar} />}
+            <div className={'tabbar ' + (android ? 'mobile-toolbar' : 'fold-toolbar' + (showSideEntry ? ' has-side-entry' : '') + (showAIEntry ? ' has-ai-entry' : ''))}>
+              {android ? (
+                <button
+                  type="button"
+                  className="mob-wb-btn mob-wb-servers"
+                  aria-label="展开 SSH 机器与导航"
+                  aria-expanded={mobileSidebarOpen}
+                  aria-controls="sidebar-panel"
+                  onClick={openSidebar}
+                >
+                  <span className="mob-wb-ic" aria-hidden="true">☰</span>
+                  <span>机器</span>
+                  {hosts.length > 0 && <span className="mob-wb-cnt">{hosts.length}</span>}
+                </button>
+              ) : (
+                showSideEntry && <EdgeHandle panel="sidebar" expanded={false} placement="edge-inline-left" onClick={openSidebar} />
+              )}
               <div className="tab-left">
                 <div className="tabs" ref={l1TabsRef} title="长按拖动可调整顺序，第一位的为进入工作台时的默认页">
                   {l1Order.map((id) => {
@@ -741,7 +757,7 @@ function Workbench({ controller, initialView, onViewChange }) {
                       <button
                         key={id}
                         className={'tab' + (l1 === id ? ' on' : '') + (l1DragId === id ? ' dragging' : '')}
-                        onMouseDown={startL1Drag(id)}
+                        onMouseDown={android ? undefined : startL1Drag(id)}
                         onClick={() => { if (!l1Suppress.current.isSuppressed()) setL1(id); }}
                       >
                         {t.label}{n > 0 ? ` (${n})` : ''}
@@ -750,7 +766,22 @@ function Workbench({ controller, initialView, onViewChange }) {
                   })}
                 </div>
               </div>
-              {showAIEntry && <EdgeHandle panel="ai" expanded={false} placement="edge-inline-right" onClick={toggleAI} />}
+              {android ? (
+                showAIEntry && (
+                  <button
+                    type="button"
+                    className={'mob-wb-btn mob-wb-ai' + (mobileChatOpen ? ' on' : '')}
+                    aria-label="打开 AI 助手"
+                    aria-expanded={mobileChatOpen}
+                    aria-controls="ai-panel"
+                    onClick={toggleAI}
+                  >
+                    <span>AI</span>
+                  </button>
+                )
+              ) : (
+                showAIEntry && <EdgeHandle panel="ai" expanded={false} placement="edge-inline-right" onClick={toggleAI} />
+              )}
             </div>
 
             {l1 !== 'workspace' && (
@@ -812,7 +843,7 @@ function Workbench({ controller, initialView, onViewChange }) {
                           </div>
                         );
                       })}
-                      {termSessions.length === 0 && <span className="subtab-hint">点左侧一台机器开始，或把它拖到下面区域</span>}
+                      {termSessions.length === 0 && <span className="subtab-hint">{android ? '点左上角「☰ 机器」选择一台服务器' : '点左侧一台机器开始，或把它拖到下面区域'}</span>}
                     </>
                   ) : l1 === 'monitor' ? (
                     <>
@@ -839,7 +870,7 @@ function Workbench({ controller, initialView, onViewChange }) {
                           </div>
                         );
                       })}
-                      {monSessions.length === 0 && <span className="subtab-hint">点左侧机器的「监控」，或把它拖到下面区域</span>}
+                      {monSessions.length === 0 && <span className="subtab-hint">{android ? '点左上角「☰ 机器」展开后选「监控」' : '点左侧机器的「监控」，或把它拖到下面区域'}</span>}
                     </>
                   ) : (
                     <>
@@ -865,7 +896,7 @@ function Workbench({ controller, initialView, onViewChange }) {
                           </div>
                         );
                       })}
-                      {fileSessions.length === 0 && <span className="subtab-hint">点左侧机器的「文件」，或把它拖到下面区域</span>}
+                      {fileSessions.length === 0 && <span className="subtab-hint">{android ? '点左上角「☰ 机器」展开后选「文件」' : '点左侧机器的「文件」，或把它拖到下面区域'}</span>}
                     </>
                   )}
                 </div>
@@ -933,7 +964,19 @@ function Workbench({ controller, initialView, onViewChange }) {
                     </div>
                   ))}
                   {l1 === 'terminal' && termSessions.length === 0 && (
-                    <div className="stage-pane show"><div className="empty-center">点左侧一台机器开始，或把它拖到这里新开终端</div></div>
+                    <div className="stage-pane show">
+                      {android ? (
+                        <div className="empty-center mobile-empty-center">
+                          <div className="mobile-empty-title">还没有打开的 SSH 终端</div>
+                          <div className="mobile-empty-desc">点击下方按钮或左上角「☰ 机器」选择服务器开始</div>
+                          <button type="button" className="btn primary mobile-empty-cta" onClick={openSidebar}>
+                            ☰ 选择机器（{hosts.length} 台）
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="empty-center">点左侧一台机器开始，或把它拖到这里新开终端</div>
+                      )}
+                    </div>
                   )}
                   {l1 === 'monitor' && monSessions.map((s) => (
                     <div key={s.id} className={'stage-pane' + (activeMon === s.id ? ' show' : '')}>
@@ -941,7 +984,19 @@ function Workbench({ controller, initialView, onViewChange }) {
                     </div>
                   ))}
                   {l1 === 'monitor' && monSessions.length === 0 && (
-                    <div className="stage-pane show"><div className="empty-center">点左侧机器上的「监控」图标，或把机器拖到这里</div></div>
+                    <div className="stage-pane show">
+                      {android ? (
+                        <div className="empty-center mobile-empty-center">
+                          <div className="mobile-empty-title">还没有打开的性能监控</div>
+                          <div className="mobile-empty-desc">打开机器列表后，点击机器右侧「⋯」选择性能监控</div>
+                          <button type="button" className="btn primary mobile-empty-cta" onClick={openSidebar}>
+                            ☰ 打开机器列表（{hosts.length} 台）
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="empty-center">点左侧机器上的「监控」图标，或把机器拖到这里</div>
+                      )}
+                    </div>
                   )}
                   {l1 === 'files' && fileSessions.map((s) => (
                     <div key={s.id} className={'stage-pane' + (activeFile === s.id ? ' show' : '')}>
@@ -962,7 +1017,19 @@ function Workbench({ controller, initialView, onViewChange }) {
                     </div>
                   ))}
                   {l1 === 'files' && fileSessions.length === 0 && (
-                    <div className="stage-pane show"><div className="empty-center">点左侧机器上的「文件」图标，或把机器拖到这里</div></div>
+                    <div className="stage-pane show">
+                      {android ? (
+                        <div className="empty-center mobile-empty-center">
+                          <div className="mobile-empty-title">还没有打开的文件管理</div>
+                          <div className="mobile-empty-desc">打开机器列表后，点击机器右侧「⋯」选择文件管理</div>
+                          <button type="button" className="btn primary mobile-empty-cta" onClick={openSidebar}>
+                            ☰ 打开机器列表（{hosts.length} 台）
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="empty-center">点左侧机器上的「文件」图标，或把机器拖到这里</div>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

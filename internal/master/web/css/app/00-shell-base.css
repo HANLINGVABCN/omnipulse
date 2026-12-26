@@ -28,7 +28,7 @@ input, select, textarea, button { font-family: inherit; color: inherit; }
   overflow: hidden;
 }
 
-.sidebar {
+#sidebar {
   width: 224px;
   min-width: 224px;
   background: var(--ui-sidebar);
@@ -38,7 +38,7 @@ input, select, textarea, button { font-family: inherit; color: inherit; }
   transition: width 0.16s ease, min-width 0.16s ease, opacity 0.14s ease;
   z-index: 30;
 }
-.sidebar.collapsed {
+#sidebar.collapsed {
   width: 0;
   min-width: 0;
   border-right: none;
@@ -63,7 +63,7 @@ input, select, textarea, button { font-family: inherit; color: inherit; }
 html.op-side-collapsed .main-area .view-host {
   padding-top: 52px;
 }
-html.op-side-collapsed .sidebar {
+html.op-side-collapsed #sidebar {
   width: 0;
   min-width: 0;
   border-right: none;
@@ -240,6 +240,10 @@ html.op-side-collapsed .desktop-expand {
   flex-direction: column;
   height: 100dvh;
   overflow: hidden;
+}
+body.embed-active .app-shell,
+body.embed-active .main-area {
+  height: var(--sp-viewport-height, 100dvh);
 }
 .mobile-bar {
   display: none;

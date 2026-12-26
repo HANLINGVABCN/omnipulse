@@ -1,16 +1,28 @@
 import { useEffect, useState } from 'react';
 
-// 按平台启用，桌面窗口缩窄时仍保留原有桌面布局。
+// 仅用于平台能力检测（如 Android 上禁用本地 stdio MCP）
 export const isAndroidDevice = (userAgent = navigator.userAgent) => /Android/i.test(userAgent);
 
+// 移动端 SSH 工作台交互模式：覆盖 Android / iOS / 移动设备及与 OmniPulse 壳层一致的 <=820px 窄屏
+export const isMobileWorkbench = (userAgent = navigator.userAgent) =>
+  /Android|iPhone|iPad|iPod|Mobile/i.test(userAgent) || (typeof window !== 'undefined' && window.innerWidth <= 820);
+
 export function useAndroidViewport() {
-  const [android] = useState(isAndroidDevice);
+  const [android, setAndroid] = useState(isMobileWorkbench);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   useEffect(() => {
-    if (!android) return;
+    const syncMode = () => setAndroid(isMobileWorkbench());
+    window.addEventListener('resize', syncMode);
+    return () => window.removeEventListener('resize', syncMode);
+  }, []);
+
+  useEffect(() => {
+    if (!android) {
+      setKeyboardOpen(false);
+      return;
+    }
     const html = document.documentElement;
-    html.classList.add('sp-android');
     const viewport = window.visualViewport;
     let fullHeight = window.innerHeight;
     let lastWidth = window.innerWidth;
@@ -43,7 +55,7 @@ export function useAndroidViewport() {
       window.removeEventListener('resize', schedule);
       viewport?.removeEventListener('resize', schedule);
       viewport?.removeEventListener('scroll', schedule);
-      html.classList.remove('sp-android', 'sp-keyboard-open');
+      html.classList.remove('sp-keyboard-open');
       html.style.removeProperty('--sp-viewport-height');
       html.style.removeProperty('--sp-viewport-top');
     };

@@ -465,6 +465,40 @@ def test_mobile_login_drawer_navigation_and_responsive_layout(browser, master_se
                 f"Mobile horizontal overflow on view={view}: scrollWidth={overflow['sw']} > innerWidth={overflow['iw']}"
             )
 
+        # Mobile SSH workbench: toolbar must sit below .mobile-bar with visible server drawer & AI buttons
+        page.click("#btnMobileMenu")
+        page.wait_for_selector("#sidebar.open", timeout=10000)
+        page.click('#sideNav a.nav-btn[data-view="terminal"]')
+        page.wait_for_selector("#paneTerminal .op-ssh-wb #app.android-app .tabbar.mobile-toolbar", timeout=15000)
+        layout = page.evaluate(
+            """() => {
+                const mb = document.querySelector('.mobile-bar')?.getBoundingClientRect();
+                const tb = document.querySelector('#paneTerminal .tabbar.mobile-toolbar')?.getBoundingClientRect();
+                const srvBtn = document.querySelector('#paneTerminal .mob-wb-servers')?.getBoundingClientRect();
+                return {
+                    mbBottom: mb ? mb.bottom : 0,
+                    tbTop: tb ? tb.top : -1,
+                    tbHeight: tb ? tb.height : 0,
+                    srvWidth: srvBtn ? srvBtn.width : 0,
+                    srvHeight: srvBtn ? srvBtn.height : 0,
+                };
+            }"""
+        )
+        assert layout["tbHeight"] >= 40, f"Mobile SSH tabbar too small: {layout}"
+        assert layout["tbTop"] >= layout["mbBottom"] - 1, (
+            f"Mobile SSH tabbar overlapped by .mobile-bar: {layout}"
+        )
+        assert layout["srvWidth"] >= 48 and layout["srvHeight"] >= 30, (
+            f"Mobile SSH server toggle button not tappable: {layout}"
+        )
+        page.click("#paneTerminal .mob-wb-servers")
+        page.wait_for_selector("#paneTerminal #app.android-app.mobile-sidebar-open #sidebar-panel", timeout=10000)
+        page.click("#paneTerminal #sidebar-panel .mob-wb-close")
+        page.wait_for_function(
+            "() => !document.querySelector('#paneTerminal #app.android-app')?.classList.contains('mobile-sidebar-open')",
+            timeout=10000,
+        )
+
         # Mobile dark/light mode toggle button works
         mode_before = page.evaluate("() => document.documentElement.dataset.mode")
         page.click("#btnMobileMode")
