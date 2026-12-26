@@ -38,6 +38,9 @@ type agentConn struct {
 func (a *agentConn) writeJSON(raw []byte) error {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
+	if a.conn == nil {
+		return errors.New("agent websocket connection closed")
+	}
 	_ = a.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	return a.conn.WriteMessage(websocket.TextMessage, raw)
 }
@@ -89,6 +92,8 @@ type Hub struct {
 	onSSHNodesChangedFn func(addedNodeID string)
 	extractClientIPFn  func(r *http.Request) string
 	secretDecryptFn    func(stored string) string
+	publicBaseURLFn    func() string
+	meshWSSToken       string
 
 	tunnelMu    sync.Mutex
 	tunnels     map[string]*agentTunnelConn
@@ -1316,6 +1321,25 @@ func (h *Hub) connectedAgentIP(nodeID string) string {
 		return ac.clientIP
 	}
 	return ""
+}
+
+// SetPublicBaseURLProvider registers Master's live public base URL callback so Hub can construct
+// built-in WSS 443 mesh relay peer URLs automatically with zero manual configuration.
+func (h *Hub) SetPublicBaseURLProvider(fn func() string) {
+	h.mu.Lock()
+	h.publicBaseURLFn = fn
+	h.mu.Unlock()
+}
+
+// IsLocalNode reports whether the online Agent connection for nodeID originates from loopback
+// (same host as Master, e.g. hostdzire), allowing 0.1ms direct localhost relay dialing.
+func (h *Hub) IsLocalNode(nodeID string) bool {
+	ip := h.connectedAgentIP(nodeID)
+	if ip == "" {
+		return false
+	}
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && addr.IsLoopback()
 }
 
 // IsConnectedAgentIP reports whether ip matches the authenticated transport IP of any online Agent.

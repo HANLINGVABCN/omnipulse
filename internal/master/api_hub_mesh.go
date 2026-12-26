@@ -48,13 +48,15 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		EntrySource     string                           `json:"entry_source,omitempty"`
 		EntryReachable  *bool                            `json:"entry_reachable,omitempty"`
 		EntryDiffEgress bool                             `json:"entry_diff_egress"`
-		Enabled         bool                             `json:"enabled"`
-		IPMode          string                           `json:"ip_mode"`
-		MeshIP          string                           `json:"mesh_ip"`
-		Role            string                           `json:"role"`
-		ListenPort      int                              `json:"listen_port"`
-		Status          string                           `json:"status"`
-		SelfPeer        *protocol.MeshPeerInfo           `json:"self_peer,omitempty"`
+		Enabled         bool                              `json:"enabled"`
+		IPMode          string                            `json:"ip_mode"`
+		MeshIP          string                            `json:"mesh_ip"`
+		Role            string                            `json:"role"`
+		ListenPort      int                               `json:"listen_port"`
+		StealthRelay    bool                              `json:"stealth_relay"`
+		Status          string                            `json:"status"`
+		AgentVersion    string                            `json:"agent_version,omitempty"`
+		SelfPeer        *protocol.MeshPeerInfo            `json:"self_peer,omitempty"`
 		Peers           []protocol.MeshPeerInfo          `json:"peers,omitempty"`
 		PortForwards    []protocol.MeshPortForwardRule   `json:"port_forwards,omitempty"`
 		ForwardStatuses []protocol.MeshPortForwardStatus `json:"forward_statuses,omitempty"`
@@ -111,6 +113,14 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 			selfPeer = rt.Mesh.Self
 			fwdStatuses = rt.Mesh.Forwards
 		}
+		// Auto-reconcile stale mesh_nodes.enabled=true on platforms where mesh is unsupported (e.g. Termux)
+		if sup, ok := n.ModuleSupport["mesh"]; ok && !sup.Supported && m.Enabled && st != "running" {
+			m.Enabled = false
+			m.Status = "stopped"
+			m.Peers = nil
+			st = "stopped"
+			_ = s.store.UpsertMeshNode(m)
+		}
 		items = append(items, item{
 			NodeID: n.ID, Alias: n.Alias, NodeStatus: n.Status, ProtectedLock: n.ProtectedLock,
 			PublicIPv4: n.PublicIPv4, PublicIPv6: n.PublicIPv6,
@@ -118,7 +128,8 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 			EntryEndpoint: ep.EntryAddr, RelayURI: ep.RelayURI, EntrySource: ep.EntrySource,
 			EntryReachable: ep.EntryReachable, EntryDiffEgress: ep.EntryDiffEgress,
 			Enabled: m.Enabled, IPMode: ipMode, MeshIP: m.MeshIP, Role: role,
-			ListenPort: m.ListenPort, Status: st, SelfPeer: selfPeer, Peers: m.Peers,
+			ListenPort: m.ListenPort, StealthRelay: m.StealthRelay, Status: st, AgentVersion: n.AgentVersion,
+			SelfPeer: selfPeer, Peers: m.Peers,
 			PortForwards: m.PortForwards, ForwardStatuses: fwdStatuses,
 			PrivilegeTier: n.PrivilegeTier, Capabilities: n.Capabilities, NodeRole: n.NodeRole,
 			PlatformEnv: protocol.EffectivePlatformEnv(n.SysMetrics), ModuleSupport: n.ModuleSupport,
@@ -137,11 +148,16 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 	if v, ok, _ := s.store.GetKV("mesh_default_ip_mode"); ok && v != "" {
 		defIPMode = v
 	}
+	wssCands, wssRelayNames := s.activeMeshWSSRelayCandidates()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"subnet":          subnet,
 		"default_ip_mode": defIPMode,
 		"network_name":    netName,
 		"network_secret":  s.hub.ensureMeshSecret(),
+		"wss_relay_url":   s.hub.MeshWSSPublicURL(),
+		"wss_custom_url":  s.hub.MeshWSSCustomURL(),
+		"wss_relay_ready": len(wssCands) > 0,
+		"wss_relay_nodes": wssRelayNames,
 		"nodes":           items,
 	})
 }
@@ -190,16 +206,25 @@ func (s *Server) handleMeshConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		NetworkName   string `json:"network_name"`
-		NetworkSecret string `json:"network_secret"`
-		Subnet        string `json:"subnet"`
-		DefaultIPMode string `json:"default_ip_mode"`
-		MigrateIPAM   bool   `json:"migrate_ipam"`
-		MigrateManual bool   `json:"migrate_manual"`
+		NetworkName   string  `json:"network_name"`
+		NetworkSecret string  `json:"network_secret"`
+		Subnet        string  `json:"subnet"`
+		DefaultIPMode string  `json:"default_ip_mode"`
+		WSSCustomURL  *string `json:"wss_custom_url,omitempty"`
+		MigrateIPAM   bool    `json:"migrate_ipam"`
+		MigrateManual bool    `json:"migrate_manual"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
+	}
+	if req.WSSCustomURL != nil {
+		cleanWSS, wErr := validateMeshWSSCustomURL(*req.WSSCustomURL)
+		if wErr != nil {
+			http.Error(w, wErr.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = s.store.SetKV(kvMeshWSSCustomURL, cleanWSS)
 	}
 	var migPlan any
 	var newSubnet, newNetName, newNetSecret string
@@ -287,6 +312,16 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
+		if req.Enabled {
+			if sup, ok := node.ModuleSupport["mesh"]; ok && !sup.Supported {
+				msg := strings.TrimSpace(sup.Reason)
+				if msg == "" {
+					msg = "当前节点环境不支持私有组网"
+				}
+				http.Error(w, msg, http.StatusBadRequest)
+				return
+			}
+		}
 		mn, err := s.store.GetMeshNode(nodeID)
 		if err != nil {
 			ip, aErr := s.ipam.Allocate(nodeID)
@@ -301,6 +336,7 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 		mn.Enabled = req.Enabled
 		if !req.Enabled {
 			mn.Status = "stopped"
+			mn.Peers = nil
 		}
 		if err := s.store.UpsertMeshNode(*mn); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -350,6 +386,7 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 			ListenPort     int     `json:"listen_port"`
 			Role           string  `json:"role"`
 			CustomEndpoint *string `json:"custom_endpoint"`
+			StealthRelay   *bool   `json:"stealth_relay,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -396,6 +433,12 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Role == "peer" || req.Role == "relay" {
 			mn.Role = req.Role
+		}
+		if req.StealthRelay != nil {
+			mn.StealthRelay = *req.StealthRelay
+		}
+		if mn.StealthRelay {
+			mn.Role = "peer"
 		}
 		if req.CustomEndpoint != nil {
 			rawEP := strings.TrimSpace(*req.CustomEndpoint)

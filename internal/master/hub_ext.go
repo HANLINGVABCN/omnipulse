@@ -300,6 +300,18 @@ func (h *Hub) ingestHubHeartbeat(prevNode *storage.NodeRecord, hb protocol.Heart
 			meshTransitioned = true
 		}
 	}
+	if hb.SysMetrics != nil && (hb.Mesh == nil || !hb.Mesh.Running) {
+		if nRec, nErr := h.store.GetNodeByID(h.cfg.TenantID, hb.NodeID); nErr == nil && nRec != nil {
+			if sup, ok := nRec.ModuleSupport["mesh"]; ok && !sup.Supported {
+				if mn, mErr := h.store.GetMeshNode(hb.NodeID); mErr == nil && mn != nil && mn.Enabled {
+					mn.Enabled = false
+					mn.Status = "stopped"
+					mn.Peers = nil
+					_ = h.store.UpsertMeshNode(*mn)
+				}
+			}
+		}
+	}
 
 	if hb.Firewall != nil {
 		if fp, err := h.store.GetFirewallPolicy(hb.NodeID); err == nil {
@@ -752,21 +764,45 @@ func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
 		nodeByID[n.ID] = n
 	}
 	selfNode := nodeByID[nodeID]
-	selfEP := ResolveMeshNodeEndpoint(selfNode, *mn, false)
+	if sup, ok := selfNode.ModuleSupport["mesh"]; ok && !sup.Supported {
+		return &protocol.MeshAgentConfig{Enabled: false}
+	}
+	role := mn.Role
+	if role == "" {
+		role = "peer"
+	}
+	stealth := mn.StealthRelay
+	if stealth {
+		role = "peer"
+	}
 	var relays []string
-	seenRelays := make(map[string]bool)
-	for _, peer := range allMesh {
-		peerNode, live := nodeByID[peer.NodeID]
-		if peer.NodeID == nodeID || !live || !peer.Enabled || peer.Role != "relay" {
-			continue
+	wsListenPort := 0
+	if stealth {
+		if wssURL := h.MeshWSSPublicURL(); wssURL != "" {
+			relays = []string{wssURL}
 		}
-		ep := ResolveMeshNodeEndpoint(peerNode, peer, true)
-		if ep.RelayURI == "" || (selfEP.RelayURI != "" && ep.RelayURI == selfEP.RelayURI) {
-			continue
+	} else {
+		if role == "relay" {
+			wsListenPort = meshRelayWSPort(mn.ListenPort)
 		}
-		if !seenRelays[ep.RelayURI] {
-			seenRelays[ep.RelayURI] = true
-			relays = append(relays, ep.RelayURI)
+		selfEP := ResolveMeshNodeEndpoint(selfNode, *mn, false)
+		seenRelays := make(map[string]bool)
+		for _, peer := range allMesh {
+			peerNode, live := nodeByID[peer.NodeID]
+			if peer.NodeID == nodeID || !live || !peer.Enabled || peer.Role != "relay" || peer.StealthRelay {
+				continue
+			}
+			if sup, ok := peerNode.ModuleSupport["mesh"]; ok && !sup.Supported {
+				continue
+			}
+			ep := ResolveMeshNodeEndpoint(peerNode, peer, true)
+			if ep.RelayURI == "" || (selfEP.RelayURI != "" && ep.RelayURI == selfEP.RelayURI) {
+				continue
+			}
+			if !seenRelays[ep.RelayURI] {
+				seenRelays[ep.RelayURI] = true
+				relays = append(relays, ep.RelayURI)
+			}
 		}
 	}
 	if v, ok, _ := h.store.GetKV("mesh_network_name"); ok && v != "" {
@@ -787,8 +823,10 @@ func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
 		IPMode:        ipMode,
 		MeshIP:        mn.MeshIP,
 		SubnetMask:    mask,
-		Role:          mn.Role,
+		Role:          role,
 		ListenPort:    mn.ListenPort,
+		WSListenPort:  wsListenPort,
+		StealthRelay:  stealth,
 		RelayPeers:    relays,
 		PortForwards:  mn.PortForwards,
 	}

@@ -56,18 +56,37 @@ func BuildEasyTierArgs(nodeID string, cfg protocol.MeshAgentConfig) []string {
 	} else {
 		args = append(args, "--ipv4", fmt.Sprintf("%s/%d", cfg.MeshIP, mask))
 	}
-	listeners := []string{
-		fmt.Sprintf("tcp://0.0.0.0:%d", port),
-		fmt.Sprintf("udp://0.0.0.0:%d", port),
-	}
-	if hostSupportsIPv6Listen() {
-		listeners = append(listeners,
-			fmt.Sprintf("tcp://[::]:%d", port),
-			fmt.Sprintf("udp://[::]:%d", port),
+	if cfg.StealthRelay {
+		// Domestic / anti-censorship stealth relay client mode:
+		// Connects solely over HTTPS/WSS 443 relay with zero open ports, zero P2P/UDP/TCP hole-punching, and zero STUN probes.
+		args = append(args,
+			"--dev-name", "et0",
+			"--no-listener",
+			"--disable-p2p", "true",
+			"--disable-udp-hole-punching", "true",
+			"--disable-tcp-hole-punching", "true",
+			"--disable-sym-hole-punching", "true",
+			"--disable-upnp", "true",
+			"--bind-device", "false",
+			"--stun-servers", "",
 		)
+	} else {
+		listeners := []string{
+			fmt.Sprintf("tcp://0.0.0.0:%d", port),
+			fmt.Sprintf("udp://0.0.0.0:%d", port),
+		}
+		if hostSupportsIPv6Listen() {
+			listeners = append(listeners,
+				fmt.Sprintf("tcp://[::]:%d", port),
+				fmt.Sprintf("udp://[::]:%d", port),
+			)
+		}
+		if cfg.Role == "relay" && cfg.WSListenPort > 0 && cfg.WSListenPort <= 65535 {
+			listeners = append(listeners, fmt.Sprintf("ws://127.0.0.1:%d", cfg.WSListenPort))
+		}
+		args = append(args, "--dev-name", "et0", "--listeners")
+		args = append(args, listeners...)
 	}
-	args = append(args, "--dev-name", "et0", "--listeners")
-	args = append(args, listeners...)
 	args = append(args,
 		"--rpc-portal", "127.0.0.1:15888",
 		"--rpc-portal-whitelist", "127.0.0.1/32,::1/128",
@@ -75,7 +94,7 @@ func BuildEasyTierArgs(nodeID string, cfg protocol.MeshAgentConfig) []string {
 		"--no-tun=false",
 		"--private-mode", "true",
 	)
-	if cfg.Role == "relay" && strings.TrimSpace(cfg.NetworkName) != "" {
+	if !cfg.StealthRelay && cfg.Role == "relay" && strings.TrimSpace(cfg.NetworkName) != "" {
 		args = append(args, "--relay-network-whitelist", strings.TrimSpace(cfg.NetworkName))
 	}
 	for _, peer := range cfg.RelayPeers {
@@ -669,7 +688,8 @@ func (m *Manager) findCLI() string {
 func equalMeshCfg(a, b protocol.MeshAgentConfig) bool {
 	if a.Enabled != b.Enabled || a.NetworkName != b.NetworkName || a.NetworkSecret != b.NetworkSecret ||
 		a.IPMode != b.IPMode || a.MeshIP != b.MeshIP || a.SubnetMask != b.SubnetMask || a.Role != b.Role ||
-		a.ListenPort != b.ListenPort || len(a.RelayPeers) != len(b.RelayPeers) {
+		a.ListenPort != b.ListenPort || a.WSListenPort != b.WSListenPort || a.StealthRelay != b.StealthRelay ||
+		len(a.RelayPeers) != len(b.RelayPeers) {
 		return false
 	}
 	for i := range a.RelayPeers {

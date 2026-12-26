@@ -112,6 +112,7 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		s.syncMeshCapabilityTransition(node, req.Capabilities.Mesh)
 		_ = s.hub.PushConfigSync(nodeID)
 		go s.hub.NotifySSHNodesChanged(nodeID)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ip_care": req.Capabilities.IPCare})
@@ -171,6 +172,9 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
+		}
+		if mod == "mesh" {
+			s.syncMeshCapabilityTransition(node, req.Enabled)
 		}
 		_ = s.hub.PushConfigSync(nodeID)
 		if mod == "ssh" {
@@ -365,4 +369,29 @@ func (s *Server) applyIPCareCapabilityTransition(node *storage.NodeRecord, enabl
 	}
 	_, err = s.store.UpdateNodeConfig(s.cfg.TenantID, node.ID, alias, tags, profs)
 	return err
+}
+
+// syncMeshCapabilityTransition keeps mesh_nodes.enabled and the live EasyTier process
+// strictly synchronized whenever the user disables the mesh capability in node config or drawer.
+func (s *Server) syncMeshCapabilityTransition(node *storage.NodeRecord, meshEnabled bool) {
+	if node == nil || node.NodeType == "proxy" {
+		return
+	}
+	if meshEnabled {
+		return
+	}
+	mn, err := s.store.GetMeshNode(node.ID)
+	if err != nil || mn == nil || !mn.Enabled {
+		return
+	}
+	wasRelay := mn.Role == "relay"
+	mn.Enabled = false
+	mn.Status = "stopped"
+	mn.Peers = nil
+	_ = s.store.UpsertMeshNode(*mn)
+	_ = s.hub.PushMeshNode(node.ID)
+	if wasRelay {
+		go s.hub.PushAllEnabledMeshNodes()
+	}
+	go s.hub.BroadcastMeshWhitelist()
 }

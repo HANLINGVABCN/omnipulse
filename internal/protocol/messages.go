@@ -600,6 +600,8 @@ type MeshAgentConfig struct {
 	SubnetMask    int                   `json:"subnet_mask"`
 	Role          string                `json:"role"`
 	ListenPort    int                   `json:"listen_port"`
+	WSListenPort  int                   `json:"ws_listen_port,omitempty"` // Loopback-only ws://127.0.0.1:<port> on relay nodes for WSS 443 stealth proxy
+	StealthRelay  bool                  `json:"stealth_relay,omitempty"`  // Anti-censorship client mode: WSS 443 relay only, --no-listener, --disable-p2p, no STUN/UDP hole-punching
 	RelayPeers    []string              `json:"relay_peers,omitempty"`
 	PortForwards  []MeshPortForwardRule `json:"port_forwards,omitempty"`
 }

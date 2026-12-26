@@ -136,7 +136,7 @@ func (s *Server) Handler() http.Handler {
 		}
 
 		// Global Access Guard: IP/CIDR & Device blacklist + Strict Whitelist + bad-UA, scanner/trap, CC flood, and 404 enum defense
-		if s.guard != nil && r.URL.Path != "/ws/agent" && r.URL.Path != "/healthz" {
+		if s.guard != nil && r.URL.Path != "/ws/agent" && r.URL.Path != "/healthz" && !s.isValidMeshWSSPath(r.URL.Path) {
 			if s.tryHandleStealthKnock(w, r) {
 				return
 			}

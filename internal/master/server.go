@@ -170,6 +170,7 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 		installDLIPs:  make(map[string]time.Time),
 	}
 	s.sshEngine = s.newNativeSSHEngine()
+	hub.SetPublicBaseURLProvider(s.DefaultInstallBaseURL)
 	guard.SetOnAutoBanIP(func(ip, reason string, ttlMin int, permanent bool) {
 		checkIP := ip
 		if idx := strings.IndexByte(checkIP, '/'); idx > 0 {
@@ -461,6 +462,7 @@ func (s *Server) persistConfigLocked() {
 func (s *Server) routes() {
 	// Always-on machine channels (unaffected when Web Dashboard is disabled!)
 	s.mux.HandleFunc("/ws/agent", s.hub.HandleAgentWS)
+	s.mux.HandleFunc("/ws/mesh/", s.handleMeshWSSRelay)
 	s.mux.HandleFunc("/install/", s.handleInstallScript)
 	s.mux.HandleFunc("/dl/", s.handleDownloadBinary)
 	s.mux.HandleFunc("/omnipulsessh/", s.handlePublicMCP)

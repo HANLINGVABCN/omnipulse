@@ -126,7 +126,7 @@ function openCIDRMigrationWizard(container, formPayload, previewRes) {
 
 function summarizeMeshConn(n, allNodes) {
   const peers = (Array.isArray(n.peers) ? n.peers : []).filter(p => p && p.hostname !== n.node_id && String(p.conn_type || '').toLowerCase() !== 'local');
-  const relays = (Array.isArray(allNodes) ? allNodes : []).filter(x => x.enabled && x.role === 'relay');
+  const relays = (Array.isArray(allNodes) ? allNodes : []).filter(x => x.enabled && x.role === 'relay' && !x.stealth_relay && !(x.module_support?.mesh?.supported === false));
   let bestPeer = null;
   for (const p of peers) {
     if (!bestPeer || ((p.latency_ms || 99999) < (bestPeer.latency_ms || 99999))) bestPeer = p;
@@ -156,7 +156,11 @@ function renderMeshOverview(container, data, allNodes) {
   const defMode = data.default_ip_mode || 'ipam';
   const curSubnet = data.subnet || '10.66.0.0/16';
   const curNetName = data.network_name || 'omnipulse-net';
-  const relays = nodes.filter(x => x.enabled && x.role === 'relay');
+  const relays = nodes.filter(x => x.enabled && x.role === 'relay' && !x.stealth_relay);
+  const wssRelayReady = !!data.wss_relay_ready;
+  const wssRelayNodes = Array.isArray(data.wss_relay_nodes) ? data.wss_relay_nodes : [];
+  const wssCustomURL = data.wss_custom_url || '';
+  const wssAutoHint = data.wss_relay_url ? String(data.wss_relay_url).replace(/(\/ws\/mesh\/[a-f0-9]{6})[a-f0-9]+/i, '$1…') : 'wss://<当前域名>/ws/mesh/<随机路径>';
 
   container.innerHTML = `
     <div class="page-head">
@@ -169,7 +173,10 @@ function renderMeshOverview(container, data, allNodes) {
     <div class="card">
       <div class="card-head">
         <div class="card-title">全局组网与局域网段配置</div>
-        <span class="badge ok">默认路由隔离 (--enable-exit-node=false)</span>
+        <div class="btn-row">
+          <span class="badge ${wssRelayReady ? 'ok' : 'warn'}" title="${wssRelayReady ? `在线中继：${esc(wssRelayNodes.join('、'))}` : '需至少启用 1 台海外中继网关'}">${wssRelayReady ? '🛡️ WSS 443 伪装中继已就绪' : '🛡️ WSS 伪装中继待启用中继网关'}</span>
+          <span class="badge ok">默认路由隔离 (--enable-exit-node=false)</span>
+        </div>
       </div>
       <div class="form-grid">
         <div class="form-row"><label>网络名称 (Network Name)</label><input id="meshNetName" class="input mono" value="${esc(data.network_name || '')}"></div>
@@ -185,6 +192,10 @@ function renderMeshOverview(container, data, allNodes) {
             <option value="ipam" ${defMode === 'ipam' ? 'selected' : ''}>固定 IP（中枢自动分配，永久不变）</option>
             <option value="dhcp" ${defMode === 'dhcp' ? 'selected' : ''}>动态 IP（EasyTier 原生 DHCP -d）</option>
           </select>
+        </div>
+        <div class="form-row" style="grid-column:1 / -1">
+          <label>国内节点伪装中继 WSS 入口（可选，留空即自动复用中枢 443 HTTPS 通道，零额外配置）</label>
+          <input id="meshWssCustomUrl" class="input mono" value="${esc(wssCustomURL)}" placeholder="留空自动使用：${esc(wssAutoHint)}（高级用户也可填自建 Caddy 反代的 wss:// 地址）">
         </div>
       </div>
       <div class="btn-row" style="margin-top:10px">
@@ -253,7 +264,10 @@ function renderMeshOverview(container, data, allNodes) {
                   <div class="mono" style="color:var(--ui-accent);font-weight:600">${n.ip_mode === 'dhcp' ? esc(sp?.mesh_ip || 'DHCP 动态') : esc(n.mesh_ip || '未分配')}</div>
                   <span class="badge" style="margin-top:3px">${ipModeLabel(n.ip_mode)}</span>
                 </td>
-                <td><span class="badge ${n.role === 'relay' ? 'accent' : ''}">${n.role === 'relay' ? '中继网关' : '普通节点'}</span></td>
+                <td>
+                  <span class="badge ${n.role === 'relay' ? 'accent' : ''}">${n.role === 'relay' ? '中继网关' : '普通节点'}</span>
+                  ${n.stealth_relay ? '<div style="margin-top:3px"><span class="badge ok" title="仅走 HTTPS 443 WebSocket 伪装中继，禁用 P2P/UDP 打洞与本地监听">🛡️ WSS 443 伪装</span></div>' : ''}
+                </td>
                 <td class="mesh-stop-prop">
                   <label class="switch">
                     <input type="checkbox" class="mesh-toggle" data-id="${esc(n.node_id)}" ${n.enabled ? 'checked' : ''} ${n.protected_lock ? 'disabled' : ''}>
@@ -265,7 +279,7 @@ function renderMeshOverview(container, data, allNodes) {
                   <div class="muted" style="font-size:11px;margin-top:2px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(cs.sub)}">${esc(cs.sub)}</div>
                 </td>
                 <td style="font-size:11.5px">
-                  <div class="mono">${esc(curNetName)} · :${n.listen_port || 11010}</div>
+                  <div class="mono">${n.stealth_relay ? 'WSS 443 · 无监听/禁P2P' : `${esc(curNetName)} · :${n.listen_port || 11010}`}</div>
                   <div class="muted mono" style="font-size:11px;margin-top:2px">
                     ${sp?.nat_type ? `NAT: ${esc(sp.nat_type)}` : (n.enabled ? '🔒 私有隔离' : '-')}
                     ${sp?.version ? ` · v${esc(sp.version.split('-')[0])}` : ''}
@@ -290,6 +304,7 @@ function renderMeshOverview(container, data, allNodes) {
       network_secret: document.getElementById('meshSecret').value.trim(),
       subnet: document.getElementById('meshSubnet').value.trim(),
       default_ip_mode: document.getElementById('meshDefIPMode').value,
+      wss_custom_url: (document.getElementById('meshWssCustomUrl')?.value || '').trim(),
     };
     try {
       if (formPayload.subnet && formPayload.subnet !== curSubnet) {
@@ -387,12 +402,13 @@ function renderMeshEndpointCell(nodeObj) {
 function renderMeshNodeDetail(container, data, n) {
   const locked = !!n.protected_lock;
   const allNodes = Array.isArray(data.nodes) ? data.nodes : [];
+  const eligibleNodes = partitionNodesForModule(allNodes, 'mesh').active;
   const nodeByID = {};
   allNodes.forEach(x => { nodeByID[x.node_id] = x; });
   const rawPeers = Array.isArray(n.peers) ? n.peers : [];
   const peers = rawPeers.filter(p => p && p.hostname !== n.node_id && String(p.conn_type || '').toLowerCase() !== 'local');
   const connectedSet = new Set(peers.map(p => p.hostname));
-  const disconnected = allNodes.filter(x => x.node_id !== n.node_id && x.enabled && !connectedSet.has(x.node_id));
+  const disconnected = eligibleNodes.filter(x => x.node_id !== n.node_id && x.enabled && !connectedSet.has(x.node_id));
   const selfPeer = n.self_peer || null;
   const selfOnlineInMesh = !!(n.enabled && n.status === 'running');
   const forwards = Array.isArray(n.port_forwards) ? n.port_forwards : [];
@@ -400,6 +416,7 @@ function renderMeshNodeDetail(container, data, n) {
   (Array.isArray(n.forward_statuses) ? n.forward_statuses : []).forEach(fs => { if (fs && fs.id) fwdStatusByID[fs.id] = fs; });
   const effMeshIP = selfPeer?.mesh_ip || n.mesh_ip || '';
   const curMode = n.ip_mode || 'ipam';
+  const curStealth = !!n.stealth_relay;
   const sm = n.sys_metrics || null;
   const nonRoot = sm && sm.is_root === false;
 
@@ -419,7 +436,7 @@ function renderMeshNodeDetail(container, data, n) {
     </div>
 
     ${(() => {
-      const cs = summarizeMeshConn(n, allNodes);
+      const cs = summarizeMeshConn(n, eligibleNodes);
       const relayMain = cs.relays.length > 0
         ? cs.relays.map(r => r.alias || r.node_id).join('、')
         : '未指定中继';
@@ -450,8 +467,10 @@ function renderMeshNodeDetail(container, data, n) {
         </div>
         <div class="stat-card" style="padding:12px 14px">
           <div class="stat-label">节点角色与入口</div>
-          <div style="${cardValStyle}">${n.role === 'relay' ? '中继网关' : '普通节点'} <span class="mono" style="color:var(--ui-accent)">:${n.entry_port || n.listen_port || 11010}</span></div>
-          ${(() => {
+          <div style="${cardValStyle}">${curStealth ? '🛡️ 伪装中继客户端' : `${n.role === 'relay' ? '中继网关' : '普通节点'} <span class="mono" style="color:var(--ui-accent)">:${n.entry_port || n.listen_port || 11010}</span>`}</div>
+          ${curStealth
+            ? `<div class="muted mono" style="${cardSubStyle}" title="仅走 HTTPS 443 WebSocket 隧道，无本地监听端口、不发 UDP/P2P 打洞包">HTTPS 443 WSS · 无监听/禁P2P</div>`
+            : (() => {
             const v4 = n.public_ipv4 || '';
             const v6 = n.public_ipv6 || '';
             const port = n.listen_port || 11010;
@@ -512,18 +531,28 @@ function renderMeshNodeDetail(container, data, n) {
         </div>
         <div class="form-row">
           <label>节点角色</label>
-          <select id="mdRole" ${locked ? 'disabled' : ''}>
-            <option value="peer" ${n.role === 'peer' ? 'selected' : ''}>普通节点 (Peer)</option>
-            <option value="relay" ${n.role === 'relay' ? 'selected' : ''}>中继网关 (Relay · 协助 NAT/IPv6 节点穿透)</option>
+          <select id="mdRole" ${locked || curStealth ? 'disabled' : ''}>
+            <option value="peer" ${n.role === 'peer' || curStealth ? 'selected' : ''}>普通节点 (Peer)</option>
+            <option value="relay" ${n.role === 'relay' && !curStealth ? 'selected' : ''}>中继网关 (Relay · 协助 NAT/IPv6 节点穿透)</option>
           </select>
         </div>
         <div class="form-row">
           <label>EasyTier 监听端口 (TCP/UDP)</label>
-          <input id="mdListenPort" class="input mono" type="number" min="1" max="65535" value="${n.listen_port || 11010}" ${locked ? 'disabled' : ''}>
+          <input id="mdListenPort" class="input mono" type="number" min="1" max="65535" value="${n.listen_port || 11010}" ${locked || curStealth ? 'disabled' : ''}>
         </div>
         <div class="form-row" style="grid-column:1 / -1">
           <label>中继入口地址（留空自动探测可达 IPv4/IPv6 入口；支持填入口 IP、IPv6、域名或 NAT 映射 <code>host:port</code>）</label>
-          <input id="mdCustomEndpoint" class="input mono" value="${esc(n.custom_endpoint || '')}" placeholder="留空自动识别（当前生效：${esc(n.entry_endpoint || '无公网地址')}）" ${locked ? 'disabled' : ''}>
+          <input id="mdCustomEndpoint" class="input mono" value="${esc(n.custom_endpoint || '')}" placeholder="${curStealth ? '伪装中继模式下不对外暴露监听入口' : `留空自动识别（当前生效：${esc(n.entry_endpoint || '无公网地址')}）`}" ${locked || curStealth ? 'disabled' : ''}>
+        </div>
+        <div class="form-row" style="grid-column:1 / -1;padding:10px 12px;border-radius:var(--ui-radius-sm);background:var(--ui-surface-2);border:1px solid var(--ui-border)">
+          <label class="check-item" style="font-weight:600">
+            <input type="checkbox" id="mdStealthRelay" ${curStealth ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+            <span>🛡️ 国内/抗封锁伪装中继模式 (WSS 443 · 零额外配置)</span>
+          </label>
+          <div class="muted" style="font-size:11.5px;margin-top:4px;line-height:1.5">
+            专为国内家宽 / WSL / 严苛防火墙环境设计：自动复用中枢已有的 <strong>HTTPS 443 WebSocket 隐藏路径</strong>接入中继，<strong>不开本地监听端口、禁止 P2P 与 UDP/TCP 打洞及 STUN 探测</strong>，彻底避免跨境裸 TCP/UDP 丢包与封端口；<strong>完全不影响其他海外节点继续 P2P 满速直连</strong>。
+            ${!data.wss_relay_ready ? ' <span style="color:var(--ui-warn)">（⚠️ 当前暂无在线中继网关，请先将至少 1 台海外机器设为中继网关）</span>' : ''}
+          </div>
         </div>
       </div>
 
@@ -725,6 +754,21 @@ function renderMeshNodeDetail(container, data, n) {
       ipInp.disabled = locked || modeSel.value === 'dhcp';
     };
   }
+  const stealthChk = document.getElementById('mdStealthRelay');
+  const roleSel = document.getElementById('mdRole');
+  const portInp = document.getElementById('mdListenPort');
+  const customEPInp = document.getElementById('mdCustomEndpoint');
+  if (stealthChk) {
+    stealthChk.onchange = () => {
+      const on = stealthChk.checked;
+      if (roleSel) {
+        if (on) roleSel.value = 'peer';
+        roleSel.disabled = locked || on;
+      }
+      if (portInp) portInp.disabled = locked || on;
+      if (customEPInp) customEPInp.disabled = locked || on;
+    };
+  }
 
   document.getElementById('mdEnabled').onchange = async (e) => {
     try {
@@ -779,9 +823,10 @@ function renderMeshNodeDetail(container, data, n) {
         json: {
           ip_mode: submitMode,
           mesh_ip: submitIP,
-          role: document.getElementById('mdRole').value,
+          role: document.getElementById('mdStealthRelay')?.checked ? 'peer' : document.getElementById('mdRole').value,
           listen_port: Number(document.getElementById('mdListenPort').value) || 11010,
           custom_endpoint: (document.getElementById('mdCustomEndpoint')?.value || '').trim(),
+          stealth_relay: !!document.getElementById('mdStealthRelay')?.checked,
         },
       });
       toast('单机 EasyTier 配置已保存并推送生效，正在自动刷新连通状态...', 'ok');
