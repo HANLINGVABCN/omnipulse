@@ -56,13 +56,38 @@ export default function HomeView({ onOpenHost, onOpenIdentity, connectionMap = {
   useEffect(() => {
     api('/probe').then((list) => {
       const map = {};
-      for (const p of list) map[p.hostId] = p;
+      if (Array.isArray(list)) {
+        for (const p of list) map[p.hostId] = p;
+      }
       setProbes(map);
     }).catch(() => {});
-    return ws.on('probe', (m) => setProbes((prev) => ({ ...prev, [m.hostId]: m })));
+    const offSingle = ws.on('probe', (m) => {
+      if (!m?.hostId) return;
+      setProbes((prev) => ({ ...prev, [m.hostId]: m }));
+    });
+    const offBatch = ws.on('probe-batch', (m) => {
+      if (!Array.isArray(m?.items) || !m.items.length) return;
+      setProbes((prev) => {
+        const next = { ...prev };
+        for (const item of m.items) {
+          if (item?.hostId) next[item.hostId] = item;
+        }
+        return next;
+      });
+    });
+    return () => {
+      offSingle();
+      offBatch();
+    };
   }, []);
 
-  const list = Object.values({...probes,...connectionMap}).filter((probe) => probe.hostId);
+  const mergedMap = {};
+  for (const [id, p] of Object.entries(probes)) mergedMap[id] = p;
+  for (const [id, c] of Object.entries(connectionMap || {})) {
+    const prev = mergedMap[id];
+    mergedMap[id] = prev ? { ...prev, ...c, sample: prev.sample ?? c.sample ?? null } : c;
+  }
+  const list = Object.values(mergedMap).filter((probe) => probe && probe.hostId);
   const online = list.filter((p) => p.state === 'online').length;
   const pending = list.filter((p) => p.state === 'host-key-required').length;
 

@@ -1045,6 +1045,7 @@ async function bootAfterAuth() {
   }
 
   stopPolling();
+  let lastOverviewPollAt = Date.now();
   pollTimer = setInterval(async () => {
     const loginOpen = !document.getElementById('loginModal').classList.contains('hidden');
     if (loginOpen || document.hidden || navBusy || pollInFlight) return;
@@ -1053,10 +1054,14 @@ async function bootAfterAuth() {
       const modalOpen = !document.getElementById('modalRoot').classList.contains('hidden');
       const cmdOpen = !document.getElementById('cmdPaletteRoot')?.classList.contains('hidden');
       const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-      if (!modalOpen && !cmdOpen && !typing && activeView === 'nodes' && !isNodeDetailOpen()) {
+      const onNodesOverview = activeView === 'nodes' && !isNodeDetailOpen();
+      if (!modalOpen && !cmdOpen && !typing && onNodesOverview) {
         await renderCurrentView(navSeq);
       }
-      if (!navBusy) {
+      const now = Date.now();
+      const overviewGapMs = onNodesOverview ? 4500 : 14500;
+      if (!navBusy && now - lastOverviewPollAt >= overviewGapMs) {
+        lastOverviewPollAt = now;
         api('/api/overview', { skipNavAbort: true, timeoutMs: 6000 }).then(renderMasterStatusLabel).catch(() => {});
       }
     } finally {

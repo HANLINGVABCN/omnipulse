@@ -19,14 +19,16 @@ export default function HostIdentityPrompt({ hostId, hosts }) {
   useEffect(() => setError(''), [hostId, current?.fingerprint]);
   useEffect(() => {
     let live = true;
-    const refresh = async (hostId) => {
+    const refresh = async () => {
       const records = await api('/ssh/host-keys').catch(() => null);
       if (!live || !Array.isArray(records)) return;
-      setKeys(records);
+      setKeys((prev) => {
+        if (prev.length === 0 && records.length === 0) return prev;
+        return records;
+      });
     };
     refresh();
-    const timer = setInterval(() => refresh(), 5000);
-    const requested = (event) => refresh(event.detail?.hostId);
+    const requested = () => refresh();
     window.addEventListener('omnipulse-ssh-identity', requested);
     const offRequired = ws.on('ssh-host-key-required', (message) => {
       if (!message.key?.fingerprint) return;
@@ -37,10 +39,24 @@ export default function HostIdentityPrompt({ hostId, hosts }) {
       refresh();
     });
     return () => {
-      live = false; clearInterval(timer); offRequired(); offTrusted();
+      live = false; offRequired(); offTrusted();
       window.removeEventListener('omnipulse-ssh-identity', requested);
     };
   }, []);
+
+  // Only poll gently while there are pending unverified host keys; zero idle HTTP polling otherwise.
+  const hasPendingKeys = keys.length > 0;
+  useEffect(() => {
+    if (!hasPendingKeys) return;
+    let live = true;
+    const timer = setInterval(async () => {
+      if (document.hidden) return;
+      const records = await api('/ssh/host-keys').catch(() => null);
+      if (!live || !Array.isArray(records)) return;
+      setKeys(records);
+    }, 15000);
+    return () => { live = false; clearInterval(timer); };
+  }, [hasPendingKeys]);
   const trust = async () => {
     if (!current || busy) return;
     const key = current;

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import StorageIssue from './components/StorageIssue.jsx';
 import { ws } from './ws.js';
@@ -350,12 +350,32 @@ function Workbench({ controller, initialView, onViewChange }) {
   }, []);
 
   useEffect(() => {
+    const applyProbes = (items) => {
+      if (!Array.isArray(items) || !items.length) return;
+      setProbeMap((prev) => {
+        let next = null;
+        for (const m of items) {
+          if (!m || !m.hostId) continue;
+          const state = m.state || 'idle';
+          const error = m.error || null;
+          const name = m.name || '';
+          const cur = prev[m.hostId];
+          if (cur && cur.state === state && cur.error === error && cur.name === name) continue;
+          if (!next) next = { ...prev };
+          next[m.hostId] = { hostId: m.hostId, name, state, error };
+        }
+        return next || prev;
+      });
+    };
     api('/probe').then((list) => {
-      const m = {};
-      if (Array.isArray(list)) for (const p of list) m[p.hostId] = p;
-      setProbeMap(m);
+      if (Array.isArray(list)) applyProbes(list);
     }).catch(() => {});
-    return ws.on('probe', (m) => setProbeMap((prev) => ({ ...prev, [m.hostId]: m })));
+    const offSingle = ws.on('probe', (m) => applyProbes([m]));
+    const offBatch = ws.on('probe-batch', (m) => applyProbes(m?.items));
+    return () => {
+      offSingle();
+      offBatch();
+    };
   }, []);
 
   const toastTimer = useRef(null);
@@ -589,22 +609,30 @@ function Workbench({ controller, initialView, onViewChange }) {
   const activeFileSession = fileSessions.find((s) => s.id === activeFile);
   const activeWorkHost = (l1 === 'terminal' ? activeTermSession : l1 === 'monitor' ? activeMonSession : l1 === 'files' ? activeFileSession : null)?.hostId;
 
-  const connectionMap = { ...probeMap };
-  for (const session of termSessions) {
-    const status = statusBySession[session.id];
-    if (status?.state === 'connected') {
-      connectionMap[session.hostId] = {
-        ...connectionMap[session.hostId],
-        hostId: session.hostId,
-        name: hosts.find((host) => host.id === session.hostId)?.name,
-        state: 'online',
-        error: null,
-        terminalConnected: true,
-      };
-    } else if (status?.state === 'host-key-required' && !connectionMap[session.hostId]?.terminalConnected) {
-      connectionMap[session.hostId] = { ...connectionMap[session.hostId], state: 'host-key-required', error: status.message };
+  const connectionMap = useMemo(() => {
+    const map = { ...probeMap };
+    for (const session of termSessions) {
+      const status = statusBySession[session.id];
+      if (status?.state === 'connected') {
+        map[session.hostId] = {
+          ...map[session.hostId],
+          hostId: session.hostId,
+          name: hosts.find((host) => host.id === session.hostId)?.name,
+          state: 'online',
+          error: null,
+          terminalConnected: true,
+        };
+      } else if (status?.state === 'host-key-required' && !map[session.hostId]?.terminalConnected) {
+        map[session.hostId] = { ...map[session.hostId], state: 'host-key-required', error: status.message };
+      }
     }
-  }
+    return map;
+  }, [probeMap, termSessions, statusBySession, hosts]);
+
+  const termHostIds = useMemo(
+    () => new Set([...termSessions.map((s) => s.hostId), ...monSessions.map((s) => s.hostId), ...fileSessions.map((s) => s.hostId)]),
+    [termSessions, monSessions, fileSessions]
+  );
 
   const mobileWorkActive = !android || (!mobileChatOpen && !mobileSidebarOpen && !hostModal);
   const navigate = (next) => {
@@ -662,7 +690,7 @@ function Workbench({ controller, initialView, onViewChange }) {
             hosts={hosts}
             probeMap={connectionMap}
             dataUnavailable={!!storageError}
-            termHostIds={new Set([...termSessions.map((s) => s.hostId), ...monSessions.map((s) => s.hostId), ...fileSessions.map((s) => s.hostId)])}
+            termHostIds={termHostIds}
             onOpenTerminal={openFromSidebar(openTerminal)}
             onOpenMonitor={openFromSidebar(openMonitor)}
             onOpenFiles={openFromSidebar(openFiles)}

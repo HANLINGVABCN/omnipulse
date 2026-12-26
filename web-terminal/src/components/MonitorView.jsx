@@ -48,7 +48,7 @@ const baseSeries = (label, stroke, fill) => ({
 // 取某个位置的点（idx 为空 = 最新）
 const at = (arr, idx) => (arr.length === 0 ? null : arr[idx == null ? arr.length - 1 : idx]);
 
-export default function MonitorView({ hostId, active, connection }) {
+function MonitorView({ hostId, active, connection }) {
   const cpuEl = useRef(null), memEl = useRef(null), netEl = useRef(null);
   const charts = useRef({});
   const data = useRef({ cpu: [], mem: [], net: [] });
@@ -111,6 +111,12 @@ export default function MonitorView({ hostId, active, connection }) {
     const offs = [
       ws.on('metrics', onSample),
       ws.on('probe', onSample),
+      ws.on('probe-batch', (m) => {
+        if (!Array.isArray(m?.items)) return;
+        for (const item of m.items) {
+          if (item && item.hostId === hostId) onSample(item);
+        }
+      }),
       ws.on('metrics-batch', (m) => {
         if (m.hostId !== hostId) return;
         data.current = { cpu: [], mem: [], net: [] };
@@ -257,3 +263,5 @@ function StatCard({ label, value, color }) {
     </div>
   );
 }
+
+export default React.memo(MonitorView);

@@ -87,6 +87,20 @@ function dispatchTransferCompletionEffects(completedJobs, erroredJobs) {
   }
 }
 
+function transferJobsSignature(jobs) {
+  if (!Array.isArray(jobs) || jobs.length === 0) return '0';
+  return jobs.map((j) =>
+    `${j.id}|${j.status}|${j.done_files || 0}/${j.total_files || 0}|${j.failed_files || 0}|${j.bytes_done || 0}/${j.bytes_total || 0}|${Math.round(j.current_bps || 0)}|${j.current_item || ''}|${Array.isArray(j.errors) ? j.errors.length : 0}`
+  ).join(';');
+}
+
+function archiveJobsSignature(jobs) {
+  if (!Array.isArray(jobs) || jobs.length === 0) return '0';
+  return jobs.map((j) =>
+    `${j.id}|${j.status}|${Math.round(Number(j.percent) || 0)}|${j.message || ''}|${j.error || ''}`
+  ).join(';');
+}
+
 export async function fetchTransferJobs(silent = true) {
   try {
     const res = await api('/api/drive/transfer');
@@ -103,15 +117,20 @@ export async function fetchTransferJobs(silent = true) {
         else if (j.status === 'error') erroredJobs.push(j);
       }
     }
+    const nextSig = transferJobsSignature(jobs);
+    const changed = nextSig !== shelfState.lastTransferSig || completedJobs.length > 0 || erroredJobs.length > 0;
     shelfState.prevRunningJobIds = nowRunning;
     shelfState.transferJobs = jobs;
-    notifyTransferCountChanged();
+    shelfState.lastTransferSig = nextSig;
 
+    scheduleTransferPoll();
+    if (!changed) return;
+
+    notifyTransferCountChanged();
     if (completedJobs.length > 0 || erroredJobs.length > 0) {
       dispatchTransferCompletionEffects(completedJobs, erroredJobs);
     }
 
-    scheduleTransferPoll();
     if (shelfState.visible) {
       if (!shelfState.expanded || shelfState.activeTab === 'transfers' || shelfState.activeTab === 'progress') {
         shelfHooks.renderShelf();
@@ -149,8 +168,14 @@ export async function fetchArchiveJobs(silent = true) {
         }
       }
     }
+    const nextSig = archiveJobsSignature(jobs);
+    const changed = nextSig !== shelfState.lastArchiveSig || !!reloadMountId;
     shelfState.prevRunningArchiveIds = nowRunning;
     shelfState.archiveJobs = jobs;
+    shelfState.lastArchiveSig = nextSig;
+
+    scheduleArchivePoll();
+    if (!changed) return;
 
     if (reloadMountId && shelfState.activeDriveContext.mountId === reloadMountId) {
       const fr = document.querySelector('iframe[data-embed-frame="drive"]');
@@ -164,7 +189,6 @@ export async function fetchArchiveJobs(silent = true) {
       broadcastShelfSync({ type: 'archive-completed', mountId: reloadMountId });
     }
 
-    scheduleArchivePoll();
     if (shelfState.visible) {
       if (!shelfState.expanded || shelfState.activeTab === 'progress') shelfHooks.renderShelf();
       else shelfHooks.updateShelfTabBadges();
@@ -176,7 +200,7 @@ export async function fetchArchiveJobs(silent = true) {
 
 export function scheduleArchivePoll() {
   const hasRunning = shelfState.archiveJobs.some((j) => j.status === 'running');
-  const wantMs = hasRunning ? 850 : ((shelfState.expanded && shelfState.activeTab === 'progress') ? 4000 : 0);
+  const wantMs = hasRunning ? 900 : 0;
   if (wantMs === shelfState.archivePollIntervalMs && shelfState.archivePollTimer) return;
   if (shelfState.archivePollTimer) {
     clearInterval(shelfState.archivePollTimer);
@@ -201,6 +225,7 @@ export async function runArchiveJobAction(id, action) {
       return;
     }
     shelfState.prevRunningArchiveIds = new Set(shelfState.archiveJobs.filter((j) => j.status === 'running').map((j) => j.id));
+    shelfState.lastArchiveSig = archiveJobsSignature(shelfState.archiveJobs);
     if (action === 'cancel') toast('已取消归档任务', 'info');
     else if (action === 'clear_finished') toast('已清除已结束的压缩/解压记录', 'ok');
     scheduleArchivePoll();
@@ -215,7 +240,7 @@ export function scheduleTransferPoll() {
   const hasRunning = shelfState.transferJobs.some((j) => j.status === 'running');
   const hasPaused = shelfState.transferJobs.some((j) => j.status === 'paused');
   const watchingCross = shelfState.transferModalOpen || shelfState.embedCrossTabOpen || (shelfState.expanded && shelfState.activeTab === 'transfers');
-  const wantMs = hasRunning ? 500 : ((hasPaused && watchingCross) ? 2000 : (shelfState.embedCrossTabOpen ? 3000 : 0));
+  const wantMs = hasRunning ? 650 : ((hasPaused && watchingCross) ? 3000 : (shelfState.embedCrossTabOpen ? 5000 : 0));
 
   if (wantMs === shelfState.transferPollIntervalMs && shelfState.transferPollTimer) return;
   if (shelfState.transferPollTimer) {
@@ -249,6 +274,7 @@ export async function runTransferAction(id, action) {
     else if (action === 'retry') toast('已重新启动传输任务', 'ok');
     else if (action === 'clear_finished') toast('已清除已结束的传输记录', 'ok');
     shelfState.prevRunningJobIds = new Set(shelfState.transferJobs.filter((j) => j.status === 'running').map((j) => j.id));
+    shelfState.lastTransferSig = transferJobsSignature(shelfState.transferJobs);
     notifyTransferCountChanged();
     scheduleTransferPoll();
     broadcastShelfSync({ type: 'transfer-updated' });
@@ -283,6 +309,7 @@ export async function startCrossDriveTransfer(dragItems, target, mode = 'copy') 
       return;
     }
     shelfState.transferJobs.unshift(job);
+    shelfState.lastTransferSig = transferJobsSignature(shelfState.transferJobs);
     shelfState.selectedModalJobId = job.id;
     const verb = mode === 'move' ? '移动' : '复制';
     if (job.status === 'done') {

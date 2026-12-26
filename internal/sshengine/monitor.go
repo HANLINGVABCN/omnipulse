@@ -102,8 +102,7 @@ func (p *probeHub) HistoryTail(hostID string, n int) []ProbeSample {
 	return cp
 }
 
-func (p *probeHub) record(hostID, name, state, errMsg string, sample *ProbeSample) {
-	p.mu.Lock()
+func (p *probeHub) recordLocked(hostID, name, state, errMsg string, sample *ProbeSample) map[string]any {
 	st := p.states[hostID]
 	if st == nil {
 		st = &hostProbeState{hostID: hostID}
@@ -120,7 +119,6 @@ func (p *probeHub) record(hostID, name, state, errMsg string, sample *ProbeSampl
 			st.samples = st.samples[len(st.samples)-300:]
 		}
 	}
-	p.mu.Unlock()
 
 	ev := map[string]any{
 		"type":   "probe",
@@ -133,7 +131,17 @@ func (p *probeHub) record(hostID, name, state, errMsg string, sample *ProbeSampl
 	if errMsg != "" {
 		ev["error"] = errMsg
 	}
-	p.engine.BroadcastAll(ev)
+	return ev
+}
+
+func (p *probeHub) record(hostID, name, state, errMsg string, sample *ProbeSample) {
+	p.mu.Lock()
+	ev := p.recordLocked(hostID, name, state, errMsg, sample)
+	p.mu.Unlock()
+
+	if p.engine.HasWSClients() {
+		p.engine.BroadcastAll(ev)
+	}
 }
 
 func (p *probeHub) RunLoop(ctx context.Context) {
@@ -164,51 +172,68 @@ func (p *probeHub) syncManagedNodesFromMaster() {
 	nowSec := now.Unix()
 	nowMs := now.UnixMilli()
 	nodes := p.engine.hooks.ListNodes()
+	hasClients := p.engine.HasWSClients()
+	var batch []map[string]any
+	if hasClients && len(nodes) > 0 {
+		batch = make([]map[string]any, 0, len(nodes))
+	}
+
+	p.mu.Lock()
 	for _, n := range nodes {
 		hostID := p.engine.managedHostID(n.NodeID)
+		var ev map[string]any
 		if !n.AgentOnline && n.Status != "online" {
-			p.record(hostID, n.Alias, "offline", "节点离线", nil)
-			continue
+			ev = p.recordLocked(hostID, n.Alias, "offline", "节点离线", nil)
+		} else if n.SysMetrics == nil {
+			ev = p.recordLocked(hostID, n.Alias, "online", "", nil)
+		} else {
+			m := n.SysMetrics
+			memTotalKB := float64(m.MemTotal) / 1024.0
+			memUsedKB := float64(m.MemUsed) / 1024.0
+			memPct := 0.0
+			if memTotalKB > 0 {
+				memPct = math.Round((memUsedKB/memTotalKB)*1000) / 10
+			}
+			diskTotalKB := float64(m.DiskTotal) / 1024.0
+			diskUsedKB := float64(m.DiskUsed) / 1024.0
+			diskPct := 0.0
+			if diskTotalKB > 0 {
+				diskPct = math.Round((diskUsedKB/diskTotalKB)*1000) / 10
+			}
+			sample := &ProbeSample{
+				T:           nowSec,
+				tMs:         nowMs,
+				CPU:         math.Round(m.CPUPercent*10) / 10,
+				MemTotal:    memTotalKB,
+				MemUsed:     memUsedKB,
+				MemPct:      memPct,
+				Load1:       math.Round(m.Load1*100) / 100,
+				Rx:          float64(m.NetRxBytes),
+				Tx:          float64(m.NetTxBytes),
+				RxSum:       float64(m.NetRxBytes),
+				TxSum:       float64(m.NetTxBytes),
+				RxS:         float64(m.NetRxRate),
+				TxS:         float64(m.NetTxRate),
+				DiskPct:     diskPct,
+				DiskTotalKB: diskTotalKB,
+				DiskUsedKB:  diskUsedKB,
+				Uptime:      float64(m.BootUptimeSec),
+				OS:          m.OS,
+				Platform:    m.PlatformEnv,
+			}
+			ev = p.recordLocked(hostID, n.Alias, "online", "", sample)
 		}
-		if n.SysMetrics == nil {
-			p.record(hostID, n.Alias, "online", "", nil)
-			continue
+		if hasClients {
+			batch = append(batch, ev)
 		}
-		m := n.SysMetrics
-		memTotalKB := float64(m.MemTotal) / 1024.0
-		memUsedKB := float64(m.MemUsed) / 1024.0
-		memPct := 0.0
-		if memTotalKB > 0 {
-			memPct = math.Round((memUsedKB/memTotalKB)*1000) / 10
-		}
-		diskTotalKB := float64(m.DiskTotal) / 1024.0
-		diskUsedKB := float64(m.DiskUsed) / 1024.0
-		diskPct := 0.0
-		if diskTotalKB > 0 {
-			diskPct = math.Round((diskUsedKB/diskTotalKB)*1000) / 10
-		}
-		sample := &ProbeSample{
-			T:           nowSec,
-			tMs:         nowMs,
-			CPU:         math.Round(m.CPUPercent*10) / 10,
-			MemTotal:    memTotalKB,
-			MemUsed:     memUsedKB,
-			MemPct:      memPct,
-			Load1:       math.Round(m.Load1*100) / 100,
-			Rx:          float64(m.NetRxBytes),
-			Tx:          float64(m.NetTxBytes),
-			RxSum:       float64(m.NetRxBytes),
-			TxSum:       float64(m.NetTxBytes),
-			RxS:         float64(m.NetRxRate),
-			TxS:         float64(m.NetTxRate),
-			DiskPct:     diskPct,
-			DiskTotalKB: diskTotalKB,
-			DiskUsedKB:  diskUsedKB,
-			Uptime:      float64(m.BootUptimeSec),
-			OS:          m.OS,
-			Platform:    m.PlatformEnv,
-		}
-		p.record(hostID, n.Alias, "online", "", sample)
+	}
+	p.mu.Unlock()
+
+	if len(batch) > 0 {
+		p.engine.BroadcastAll(map[string]any{
+			"type":  "probe-batch",
+			"items": batch,
+		})
 	}
 }
 

@@ -158,12 +158,14 @@ export const shelfState = {
   transferPollTimer: null,
   transferPollIntervalMs: 0,
   prevRunningJobIds: new Set(),
+  lastTransferSig: '',
 
   // Unified Archive (Compress / Extract) Jobs across all cloud drives
   archiveJobs: [],
   archivePollTimer: null,
   archivePollIntervalMs: 0,
   prevRunningArchiveIds: new Set(),
+  lastArchiveSig: '',
 
   // Live context reported by active drive view / iframe OR native SSH File Manager
   mountsCache: [],

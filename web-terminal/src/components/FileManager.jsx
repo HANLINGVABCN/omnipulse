@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, getAuthToken, sshApiUrl } from '../api.js';
 import {
   fsClipboard,
@@ -41,7 +41,7 @@ function getDriveShelf() {
   return typeof window !== 'undefined' ? window.__omnipulseDriveShelf || null : null;
 }
 
-export default function FileManager({
+function FileManager({
   session,
   active,
   hosts = [],
@@ -122,19 +122,21 @@ export default function FileManager({
   };
 
   const q = filterKw.trim().toLowerCase();
-  const filteredEntries = q ? entries.filter((e) => (e.name || '').toLowerCase().includes(q)) : entries;
-  const sorted = [...filteredEntries].sort((a, b) => {
-    if (a.type !== b.type) return a.type === 'd' ? -1 : 1;
-    let diff = 0;
-    if (sortBy === 'name') {
-      diff = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-    } else if (sortBy === 'size') {
-      diff = (a.size || 0) - (b.size || 0);
-    } else if (sortBy === 'mtime') {
-      diff = (a.mtime || 0) - (b.mtime || 0);
-    }
-    return sortOrder === 'asc' ? diff : -diff;
-  });
+  const sorted = useMemo(() => {
+    const filteredEntries = q ? entries.filter((e) => (e.name || '').toLowerCase().includes(q)) : entries;
+    return [...filteredEntries].sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'd' ? -1 : 1;
+      let diff = 0;
+      if (sortBy === 'name') {
+        diff = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      } else if (sortBy === 'size') {
+        diff = (a.size || 0) - (b.size || 0);
+      } else if (sortBy === 'mtime') {
+        diff = (a.mtime || 0) - (b.mtime || 0);
+      }
+      return sortOrder === 'asc' ? diff : -diff;
+    });
+  }, [entries, q, sortBy, sortOrder]);
 
   const list = async (p) => {
     if (!p) return;
@@ -1543,3 +1545,5 @@ export default function FileManager({
     </div>
   );
 }
+
+export default React.memo(FileManager);

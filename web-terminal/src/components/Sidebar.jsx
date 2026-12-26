@@ -9,7 +9,7 @@ const NAV = [
   { id: 'settings', icon: <SlidersIcon />, label: '配置与密钥' },
 ];
 
-export default function Sidebar({
+function Sidebar({
   width, view, setView, onHide, hosts, probeMap, termHostIds, dataUnavailable = false, mobile = false, mobileOpen = true,
   onOpenTerminal, onOpenMonitor, onOpenFiles, onAdd, onEdit, onDelete, onCloseHost,
 }) {
@@ -217,3 +217,5 @@ export default function Sidebar({
     </div>
   );
 }
+
+export default React.memo(Sidebar);

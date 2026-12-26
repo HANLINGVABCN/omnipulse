@@ -137,7 +137,7 @@ export function scheduleShelfRemotePoll() {
   const hidden = typeof document !== 'undefined' && document.hidden;
   const wantMs = (!shelfState.visible || hidden)
     ? 0
-    : (shelfState.expanded && (shelfState.activeTab === 'basket' || shelfState.activeTab === 'tools' || shelfState.activeTab === 'transfers') ? 3500 : 7000);
+    : (shelfState.expanded ? 15000 : 30000);
   if (wantMs === shelfState.shelfRemotePollMs && shelfState.shelfRemotePollTimer) return;
   if (shelfState.shelfRemotePollTimer) {
     clearInterval(shelfState.shelfRemotePollTimer);
@@ -145,15 +145,21 @@ export function scheduleShelfRemotePoll() {
   }
   shelfState.shelfRemotePollMs = wantMs;
   if (wantMs > 0) {
+    let pollTick = 0;
     shelfState.shelfRemotePollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) {
         scheduleShelfRemotePoll();
         return;
       }
+      pollTick += 1;
       pullShelfFromServer(false);
-      // When no fast transfer poll is running, also lightly sync cross-device transfers
+      // When no fast transfer poll is running, lightly check cross-device transfers
+      // every tick on active transfers/progress tabs or every 2nd tick in background.
       if (shelfState.transferPollIntervalMs === 0) {
-        fetchTransferJobs(true);
+        const watchingTransfers = shelfState.expanded && (shelfState.activeTab === 'transfers' || shelfState.activeTab === 'progress');
+        if (watchingTransfers || pollTick % 2 === 0) {
+          fetchTransferJobs(true);
+        }
       }
     }, wantMs);
   }

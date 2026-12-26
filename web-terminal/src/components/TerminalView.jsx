@@ -12,7 +12,7 @@ import { terminalKey, modifiedTerminalInput } from '../terminalKeys.js';
 // 每个终端会话一个实例；session = { id, hostId, title }
 const connectedPrinted = new Set();
 
-export default function TerminalView({ session, host=null, active, pendingCwd, onClearPendingCwd, mobile=false, keyboardOpen=false, onToast=null }) {
+function TerminalView({ session, host=null, active, pendingCwd, onClearPendingCwd, mobile=false, keyboardOpen=false, onToast=null }) {
   const ref = useRef(null);
   const termRef = useRef(null);
   const fitRef = useRef(null);
@@ -562,3 +562,5 @@ export default function TerminalView({ session, host=null, active, pendingCwd, o
     </div>
   );
 }
+
+export default React.memo(TerminalView);

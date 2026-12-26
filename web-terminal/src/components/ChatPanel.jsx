@@ -19,12 +19,23 @@ function UserMessage({ text }) {
 }
 
 marked.setOptions({ breaks: true });
-const render = (text) => ({
-  __html: DOMPurify.sanitize(marked.parse(text || ''), {
-    FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'button', 'select', 'iframe', 'object', 'embed'],
-    FORBID_ATTR: ['style'],
-  }),
-});
+const mdCache = new Map();
+const render = (text) => {
+  const key = text || '';
+  const hit = mdCache.get(key);
+  if (hit !== undefined) return hit;
+  const val = {
+    __html: DOMPurify.sanitize(marked.parse(key), {
+      FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'button', 'select', 'iframe', 'object', 'embed'],
+      FORBID_ATTR: ['style'],
+    }),
+  };
+  if (mdCache.size >= 250) {
+    mdCache.delete(mdCache.keys().next().value);
+  }
+  mdCache.set(key, val);
+  return val;
+};
 
 const MODES = [
   { id: 'ask', label: '审批执行', desc: '危险命令先弹条问我' },
@@ -116,7 +127,7 @@ const fmtTime = (ts) => {
 };
 
 // 全局 AI 对话：不绑定某台机器；用「机器」多选决定 AI 能操作哪些服务器
-export default function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert, onCollapse, active=true, keyboardOpen=false }) {
+function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert, onCollapse, active=true, keyboardOpen=false }) {
   const [msgs, setMsgs] = useState([]);
   const [input, setInput] = useState('');
   const [modelName, setModelName] = useState('');
@@ -812,3 +823,5 @@ export default function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenS
     </div>
   );
 }
+
+export default React.memo(ChatPanel);
