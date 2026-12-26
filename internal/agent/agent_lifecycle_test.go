@@ -955,3 +955,75 @@ func TestAgentNetworkAndLogHelpers(t *testing.T) {
 	reapExecInheritedChildren(t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	reapZombies()
 }
+
+func TestAgentAutoCompensatesMasterClockSkew(t *testing.T) {
+	const secret = "clock-skew-test-secret-0123456789abcdef"
+	const skewSec = int64(7200) // simulate WSL2 clock 2 hours behind Master
+
+	var attempts atomic.Int32
+	connected := make(chan struct{}, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		nodeID := r.Header.Get(protocol.HeaderNodeID)
+		tsRaw := r.Header.Get(protocol.HeaderTimestamp)
+		nonce := r.Header.Get(protocol.HeaderNonce)
+		sig := r.Header.Get(protocol.HeaderSignature)
+
+		masterNow := time.Now().UTC().Unix() + skewSec
+		ts, err := strconv.ParseInt(tsRaw, 10, 64)
+		if err != nil || ts < masterNow-60 || ts > masterNow+60 {
+			w.Header().Set(protocol.HeaderServerTime, strconv.FormatInt(masterNow, 10))
+			http.Error(w, "401 Unauthorized: "+security.ErrExpiredRequest.Error(), http.StatusUnauthorized)
+			return
+		}
+		if security.ComputeHandshakeHMAC(secret, nodeID, ts, nonce) != sig {
+			http.Error(w, "401 Unauthorized: bad hmac", http.StatusUnauthorized)
+			return
+		}
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
+		_, _, _ = c.ReadMessage()
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/agent"
+	ag := newTestAgent(t, wsURL, secret, &firewall.MockDriver{}, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Attempt 1 should fail with 401 and record the +7200s clock offset automatically.
+	if err := ag.connectAndServe(ctx); err == nil {
+		t.Fatalf("expected first handshake with +7200s skew to fail")
+	}
+	if off := ag.clockOffsetSec.Load(); off < skewSec-5 || off > skewSec+5 {
+		t.Fatalf("expected clockOffsetSec near +%d, got %d", skewSec, off)
+	}
+
+	// Attempt 2 should succeed immediately using the compensated timestamp.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ag.connectAndServe(ctx)
+	}()
+	select {
+	case <-connected:
+		cancel()
+		<-errCh
+	case err := <-errCh:
+		t.Fatalf("second handshake after clock offset failed: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for compensated handshake")
+	}
+	if attempts.Load() < 2 {
+		t.Fatalf("expected at least 2 handshake attempts, got %d", attempts.Load())
+	}
+}

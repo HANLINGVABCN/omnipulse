@@ -117,13 +117,38 @@ func startPython3Process(ctx context.Context, pyBin, workDir string, env []strin
 	// Android's system dynamic linker64 instead.
 	isAndroid := runtime.GOOS == "android" ||
 		strings.TrimSpace(os.Getenv("TERMUX_VERSION")) != "" ||
-		strings.Contains(os.Getenv("PREFIX"), "com.termux")
+		strings.Contains(os.Getenv("PREFIX"), "com.termux") ||
+		strings.Contains(pyBin, "com.termux")
 	if !isAndroid {
 		return nil, err
 	}
 	realPy := pyBin
 	if resolved, rErr := filepath.EvalSymlinks(pyBin); rErr == nil && resolved != "" {
 		realPy = resolved
+	}
+	// Ensure Termux shared libraries (libpython3.*.so) are discoverable under linker64 even when
+	// started from Termux:Boot or non-interactive shells without LD_LIBRARY_PATH.
+	linkerEnv := append([]string(nil), env...)
+	termuxLibDir := filepath.Join(filepath.Dir(filepath.Dir(realPy)), "lib")
+	if st, sErr := os.Stat(termuxLibDir); sErr == nil && st.IsDir() {
+		foundLD := false
+		for i, kv := range linkerEnv {
+			if strings.HasPrefix(kv, "LD_LIBRARY_PATH=") {
+				foundLD = true
+				val := strings.TrimPrefix(kv, "LD_LIBRARY_PATH=")
+				if !strings.Contains(val, termuxLibDir) {
+					if val == "" {
+						linkerEnv[i] = "LD_LIBRARY_PATH=" + termuxLibDir
+					} else {
+						linkerEnv[i] = "LD_LIBRARY_PATH=" + termuxLibDir + ":" + val
+					}
+				}
+				break
+			}
+		}
+		if !foundLD {
+			linkerEnv = append(linkerEnv, "LD_LIBRARY_PATH="+termuxLibDir)
+		}
 	}
 	var linkers []string
 	if runtime.GOARCH == "arm" || runtime.GOARCH == "386" {
@@ -137,7 +162,7 @@ func startPython3Process(ctx context.Context, pyBin, workDir string, env []strin
 		}
 		lCmd := exec.CommandContext(ctx, linker, append([]string{realPy}, args...)...)
 		lCmd.Dir = workDir
-		lCmd.Env = env
+		lCmd.Env = linkerEnv
 		if lErr := lCmd.Start(); lErr == nil {
 			return lCmd, nil
 		} else {

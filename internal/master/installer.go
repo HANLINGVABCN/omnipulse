@@ -170,6 +170,59 @@ YAML
     echo "✅ Termux sshd 已启动（默认端口 8022，已自动接入中枢免密隧道）"
   fi
 
+  cat > "${BASE_DIR}/ensure-running.sh" <<'ENSURE_TMX'
+#!/usr/bin/env bash
+BASE_DIR="${HOME}/.omnipulse"
+BIN="${BASE_DIR}/omnipulse"
+CFG="${BASE_DIR}/agent.yaml"
+PID_FILE="${BASE_DIR}/agent.pid"
+LOG_FILE="${BASE_DIR}/agent.log"
+
+[ -x "$BIN" ] && [ -f "$CFG" ] || exit 0
+command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock >/dev/null 2>&1 || true
+if command -v sshd >/dev/null 2>&1 && ! pgrep -x sshd >/dev/null 2>&1; then
+  sshd >/dev/null 2>&1 || true
+fi
+if [ -f "$PID_FILE" ]; then
+  CUR_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+  if [ -n "$CUR_PID" ] && kill -0 "$CUR_PID" 2>/dev/null; then
+    exit 0
+  fi
+fi
+if pgrep -f "${BIN} agent" >/dev/null 2>&1; then
+  exit 0
+fi
+nohup "$BIN" agent --config "$CFG" >> "$LOG_FILE" 2>&1 < /dev/null &
+echo $! > "$PID_FILE"
+ENSURE_TMX
+  chmod 0755 "${BASE_DIR}/ensure-running.sh"
+
+  install_shell_autostart() {
+    local rc="$1"
+    touch "$rc" 2>/dev/null || return 0
+    if grep -q "# >>> omnipulse-termux-autostart >>>" "$rc" 2>/dev/null; then
+      return 0
+    fi
+    cat >> "$rc" <<'RC_HOOK'
+
+# >>> omnipulse-termux-autostart >>>
+[ -x "$HOME/.omnipulse/ensure-running.sh" ] && "$HOME/.omnipulse/ensure-running.sh" >/dev/null 2>&1
+# <<< omnipulse-termux-autostart <<<
+RC_HOOK
+  }
+  install_shell_autostart "${HOME}/.bashrc"
+  [ -f "${HOME}/.profile" ] && install_shell_autostart "${HOME}/.profile"
+  [ -f "${HOME}/.zshrc" ] && install_shell_autostart "${HOME}/.zshrc"
+
+  mkdir -p "${HOME}/.termux/boot" 2>/dev/null || true
+  if [ -d "${HOME}/.termux/boot" ]; then
+    cat > "${HOME}/.termux/boot/omnipulse-agent.sh" <<'BOOT_TMX'
+#!/data/data/com.termux/files/usr/bin/sh
+[ -x "$HOME/.omnipulse/ensure-running.sh" ] && "$HOME/.omnipulse/ensure-running.sh" >/dev/null 2>&1
+BOOT_TMX
+    chmod 0755 "${HOME}/.termux/boot/omnipulse-agent.sh"
+  fi
+
   cat > "${BASE_DIR}/uninstall.sh" <<'UNINST_TMX'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -177,21 +230,28 @@ BASE_DIR="${HOME}/.omnipulse"
 if [ -f "${BASE_DIR}/agent.pid" ]; then
   kill "$(cat "${BASE_DIR}/agent.pid" 2>/dev/null || true)" 2>/dev/null || true
 fi
+pkill -f "${BASE_DIR}/omnipulse agent" 2>/dev/null || true
+for rc in "${HOME}/.bashrc" "${HOME}/.profile" "${HOME}/.zshrc"; do
+  if [ -f "$rc" ] && grep -q "# >>> omnipulse-termux-autostart >>>" "$rc" 2>/dev/null; then
+    sed -i '/# >>> omnipulse-termux-autostart >>>/,/# <<< omnipulse-termux-autostart <<</d' "$rc" 2>/dev/null || true
+  fi
+done
+rm -f "${HOME}/.termux/boot/omnipulse-agent.sh"
 rm -rf "$BASE_DIR"
-echo "✅ OmniPulse Termux Agent 已卸载"
+echo "✅ OmniPulse Termux Agent 及自启配置已卸载"
 UNINST_TMX
   chmod 0755 "${BASE_DIR}/uninstall.sh"
 
-  echo "🚀 [3/3] 正在后台启动 OmniPulse Termux Agent..."
+  echo "🚀 [3/3] 正在后台启动 OmniPulse Termux Agent 并写入自启钩子..."
   if [ -f "${BASE_DIR}/agent.pid" ]; then
     OLD_PID="$(cat "${BASE_DIR}/agent.pid" 2>/dev/null || true)"
     [ -n "$OLD_PID" ] && kill "$OLD_PID" 2>/dev/null || true
     sleep 1
   fi
-  termux-wake-lock >/dev/null 2>&1 || true
-  nohup "${INSTALL_BIN}" agent --config "${BASE_DIR}/agent.yaml" > "${BASE_DIR}/agent.log" 2>&1 &
-  echo $! > "${BASE_DIR}/agent.pid"
-  echo "✅ OmniPulse Agent 已在 Termux 后台启动 (PID: $(cat "${BASE_DIR}/agent.pid"))！"
+  rm -f "${BASE_DIR}/agent.pid"
+  "${BASE_DIR}/ensure-running.sh"
+  echo "✅ OmniPulse Agent 已在 Termux 后台启动 (PID: $(cat "${BASE_DIR}/agent.pid" 2>/dev/null || echo '-'))！"
+  echo "✅ 已配置打开 Termux 自动拉起 (~/.bashrc) 与开机自启 (~/.termux/boot/omnipulse-agent.sh)"
   echo "💡 提示: 如需锁屏保活请在系统设置中关闭 Termux 电池优化；卸载命令: ~/.omnipulse/uninstall.sh"
 elif [ "$OS_RAW" = "darwin" ]; then
   echo "🍎 [2/3] 检测到 macOS 环境，正在配置 launchd 后台服务..."
@@ -331,8 +391,12 @@ nft delete table inet meshguard 2>/dev/null || true
 rm -f /etc/systemd/system/omnipulse-agent.service \
       /etc/systemd/system/omnipulse-uninstall.path \
       /etc/systemd/system/omnipulse-uninstall.service \
+      /etc/profile.d/omnipulse-autostart.sh \
       /usr/local/bin/omnipulse \
       /usr/local/lib/omnipulse-uninstall.sh
+if [ -f /root/.bashrc ] && grep -q "# >>> omnipulse-wsl-autostart >>>" /root/.bashrc 2>/dev/null; then
+  sed -i '/# >>> omnipulse-wsl-autostart >>>/,/# <<< omnipulse-wsl-autostart <<</d' /root/.bashrc 2>/dev/null || true
+fi
 rm -rf /etc/omnipulse /var/lib/omnipulse
 systemctl daemon-reload 2>/dev/null || true
 UNINST
@@ -417,12 +481,40 @@ UNIT
     systemctl restart omnipulse-agent.service
     echo "✅ OmniPulse Agent 已以 [${PRIV_TIER}] 模式启动并接入中枢！"
   else
-    if [ "$PRIV_TIER" = "nonroot" ]; then
-      su -s /bin/sh omnipulse -c "nohup ${INSTALL_BIN} agent --config ${CONF_DIR}/agent.yaml > ${DATA_DIR}/agent.log 2>&1 &"
+    cat > "${DATA_DIR}/ensure-running.sh" <<ENSURE_LINUX
+#!/usr/bin/env bash
+if pgrep -f "${INSTALL_BIN} agent" >/dev/null 2>&1; then
+  exit 0
+fi
+if [ "${PRIV_TIER}" = "nonroot" ]; then
+  su -s /bin/sh omnipulse -c "nohup ${INSTALL_BIN} agent --config ${CONF_DIR}/agent.yaml >> ${DATA_DIR}/agent.log 2>&1 < /dev/null &"
+else
+  nohup "${INSTALL_BIN}" agent --config "${CONF_DIR}/agent.yaml" >> "${DATA_DIR}/agent.log" 2>&1 < /dev/null &
+fi
+ENSURE_LINUX
+    chmod 0755 "${DATA_DIR}/ensure-running.sh"
+    "${DATA_DIR}/ensure-running.sh"
+    if [ "$IS_WSL" -eq 1 ]; then
+      if [ -d /etc/profile.d ]; then
+        cat > /etc/profile.d/omnipulse-autostart.sh <<PROF_WSL
+#!/bin/sh
+[ -x "${DATA_DIR}/ensure-running.sh" ] && "${DATA_DIR}/ensure-running.sh" >/dev/null 2>&1
+PROF_WSL
+        chmod 0755 /etc/profile.d/omnipulse-autostart.sh
+      fi
+      touch /root/.bashrc 2>/dev/null || true
+      if ! grep -q "# >>> omnipulse-wsl-autostart >>>" /root/.bashrc 2>/dev/null; then
+        cat >> /root/.bashrc <<RC_WSL
+
+# >>> omnipulse-wsl-autostart >>>
+[ -x "${DATA_DIR}/ensure-running.sh" ] && "${DATA_DIR}/ensure-running.sh" >/dev/null 2>&1
+# <<< omnipulse-wsl-autostart <<<
+RC_WSL
+      fi
+      echo "✅ OmniPulse Agent 已在 WSL 后台启动，并写入无 systemd 自启钩子！"
     else
-      nohup "${INSTALL_BIN}" agent --config "${CONF_DIR}/agent.yaml" > "${DATA_DIR}/agent.log" 2>&1 &
+      echo "✅ OmniPulse Agent 已在后台启动！"
     fi
-    echo "✅ OmniPulse Agent 已在后台启动！"
   fi
   echo "🗑️  手动卸载命令: /usr/local/lib/omnipulse-uninstall.sh"
 else

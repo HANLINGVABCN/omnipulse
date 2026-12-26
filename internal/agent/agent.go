@@ -99,6 +99,7 @@ type Agent struct {
 	logger             *slog.Logger
 	startedAt          time.Time
 	insecureSkipVerify bool
+	clockOffsetSec     atomic.Int64
 
 	runCtx context.Context
 
@@ -313,12 +314,55 @@ func (a *Agent) stopAllProfiles() {
 	}
 }
 
+func parseServerTimeFromResponse(resp *http.Response) (int64, bool) {
+	if resp == nil {
+		return 0, false
+	}
+	if raw := strings.TrimSpace(resp.Header.Get(protocol.HeaderServerTime)); raw != "" {
+		if sec, err := strconv.ParseInt(raw, 10, 64); err == nil && sec > 1_500_000_000 {
+			return sec, true
+		}
+	}
+	if rawDate := strings.TrimSpace(resp.Header.Get("Date")); rawDate != "" {
+		if t, err := http.ParseTime(rawDate); err == nil {
+			return t.UTC().Unix(), true
+		}
+	}
+	return 0, false
+}
+
+func (a *Agent) syncClockOffsetFromResponse(resp *http.Response) {
+	serverSec, ok := parseServerTimeFromResponse(resp)
+	if !ok {
+		return
+	}
+	localSec := time.Now().UTC().Unix()
+	diff := serverSec - localSec
+	prev := a.clockOffsetSec.Load()
+	if diff >= -15 && diff <= 15 {
+		if prev != 0 {
+			a.clockOffsetSec.Store(0)
+			a.logger.Info("local clock aligned with master; cleared handshake clock offset")
+		}
+		return
+	}
+	delta := diff - prev
+	if delta < 0 {
+		delta = -delta
+	}
+	if delta > 5 {
+		a.clockOffsetSec.Store(diff)
+		a.logger.Warn("detected clock skew against master; applying automatic handshake time offset",
+			"offset_sec", diff, "local_unix", localSec, "master_unix", serverSec)
+	}
+}
+
 func (a *Agent) connectAndServe(ctx context.Context) error {
 	nonce, err := security.GenerateSecretHex(16)
 	if err != nil {
 		return err
 	}
-	ts := time.Now().UTC().Unix()
+	ts := time.Now().UTC().Unix() + a.clockOffsetSec.Load()
 	sig := security.ComputeHandshakeHMAC(a.cfg.Master.Secret, a.cfg.NodeID, ts, nonce)
 
 	headers := http.Header{}
@@ -343,6 +387,9 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 	ws, resp, err := dialer.DialContext(ctx, a.cfg.Master.URL, headers)
 	if err != nil {
 		if resp != nil {
+			if resp.StatusCode == http.StatusUnauthorized {
+				a.syncClockOffsetFromResponse(resp)
+			}
 			return fmt.Errorf("wss dial status %d: %w", resp.StatusCode, err)
 		}
 		return err

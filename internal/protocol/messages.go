@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	HeaderNodeID    = "X-OmniPulse-Node-ID"
-	HeaderTimestamp = "X-OmniPulse-Timestamp"
-	HeaderNonce     = "X-OmniPulse-Nonce"
-	HeaderSignature = "X-OmniPulse-Signature"
+	HeaderNodeID     = "X-OmniPulse-Node-ID"
+	HeaderTimestamp  = "X-OmniPulse-Timestamp"
+	HeaderNonce      = "X-OmniPulse-Nonce"
+	HeaderSignature  = "X-OmniPulse-Signature"
+	HeaderServerTime = "X-OmniPulse-Server-Time"
 )
 
 type MessageType string

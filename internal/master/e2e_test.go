@@ -952,3 +952,21 @@ func TestSession30DaySlidingRenewalAndFallbackE2E(t *testing.T) {
 		t.Fatalf("expected rotated token accepted after password change, got %d", newCode)
 	}
 }
+
+func TestInstallerIncludesTermuxAndWSLAutostart(t *testing.T) {
+	script := renderInstallScript("https://panel.example.com", "wss://panel.example.com/ws/agent", "node-termux-1", "secret123", "", "managed", "", "", "tok123")
+	if strings.Contains(script, "%!(") {
+		t.Fatalf("install script has fmt.Sprintf formatting defect")
+	}
+	for _, want := range []string{
+		"ensure-running.sh",
+		"# >>> omnipulse-termux-autostart >>>",
+		"/.termux/boot/omnipulse-agent.sh",
+		"# >>> omnipulse-wsl-autostart >>>",
+		"sed -i '/# >>> omnipulse-termux-autostart >>>/",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("install script missing expected autostart snippet %q", want)
+		}
+	}
+}

@@ -769,6 +769,9 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	secret := h.resolveNodeSecret(nodeID)
 	if err := h.nonceGuard.Verify(secret, nodeID, tsStr, nonce, sig); err != nil {
 		h.logger.Warn("agent ws handshake rejected", "node_id", nodeID, "remote", r.RemoteAddr, "error", err)
+		if errors.Is(err, security.ErrExpiredRequest) {
+			w.Header().Set(protocol.HeaderServerTime, strconv.FormatInt(time.Now().UTC().Unix(), 10))
+		}
 		http.Error(w, "401 Unauthorized: "+err.Error(), http.StatusUnauthorized)
 		return
 	}

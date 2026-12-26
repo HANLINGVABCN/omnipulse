@@ -78,6 +78,7 @@ func (e *Engine) HandleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(wsMaxMsgBytes)
 
 	outCh := make(chan string, wsOutboundCap)
+	doneCh := make(chan struct{})
 	e.wsMu.Lock()
 	e.wsClients[outCh] = struct{}{}
 	e.wsMu.Unlock()
@@ -94,7 +95,7 @@ func (e *Engine) HandleWS(w http.ResponseWriter, r *http.Request) {
 			ts.removeSub(outCh)
 		}
 		subMu.Unlock()
-		close(outCh)
+		close(doneCh)
 	}()
 
 	// Send initial chat state if active
@@ -118,10 +119,9 @@ func (e *Engine) HandleWS(w http.ResponseWriter, r *http.Request) {
 		defer ticker.Stop()
 		for {
 			select {
-			case msg, ok := <-outCh:
-				if !ok {
-					return
-				}
+			case <-doneCh:
+				return
+			case msg := <-outCh:
 				_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 				if err := conn.WriteMessage(websocket.TextMessage, []byte(msg)); err != nil {
 					return
