@@ -81,6 +81,20 @@ func (s *Server) newNativeSSHEngine() *sshengine.Engine {
 			}
 			return ""
 		},
+		LocalBaseURL: func() string {
+			scheme := "http"
+			if s.cfg.TLS.Enabled {
+				scheme = "https"
+			}
+			host, port, err := net.SplitHostPort(strings.TrimSpace(s.cfg.Listen))
+			if err != nil || port == "" {
+				return scheme + "://127.0.0.1:8443"
+			}
+			if host == "" || host == "0.0.0.0" || host == "::" {
+				host = "127.0.0.1"
+			}
+			return scheme + "://" + net.JoinHostPort(host, port)
+		},
 		PublicBaseURL: func() string {
 			return s.DefaultInstallBaseURL()
 		},

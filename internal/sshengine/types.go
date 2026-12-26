@@ -83,6 +83,7 @@ type ManagedHostHooks struct {
 	DialManagedSSH    func(ctx context.Context, nodeID string, sshPort int) (net.Conn, error)
 	MasterPrivateKey  func() string
 	MasterPublicKey   func() string
+	LocalBaseURL      func() string
 	PublicBaseURL     func() string
 	AuthenticateAdmin func(r any) (username string, ok bool)
 	OnMCPAuthEvent    func(ip string, ok bool)

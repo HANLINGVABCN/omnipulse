@@ -731,23 +731,30 @@ func (h *mcpHub) ConfigSnapshot() (map[string]any, error) {
 		return nil, err
 	}
 	localOrigin := "http://127.0.0.1:8443"
-	if h.engine.hooks.PublicBaseURL != nil {
-		if pub := strings.TrimRight(strings.TrimSpace(h.engine.hooks.PublicBaseURL()), "/"); pub != "" {
-			localOrigin = pub
+	if h.engine.hooks.LocalBaseURL != nil {
+		if loc := strings.TrimRight(strings.TrimSpace(h.engine.hooks.LocalBaseURL()), "/"); loc != "" {
+			localOrigin = loc
 		}
 	}
 	localEp := h.BuildEndpointConfig(localOrigin, cfg)
+	normalizedDomains := make([]string, 0, len(cfg.AllowedDomains))
 	remotes := make([]map[string]any, 0, len(cfg.AllowedDomains))
-	for _, dom := range cfg.AllowedDomains {
+	for _, rawDom := range cfg.AllowedDomains {
+		dom := strings.TrimRight(strings.TrimSpace(rawDom), "/")
+		if dom == "" {
+			continue
+		}
+		normalizedDomains = append(normalizedDomains, dom)
 		remotes = append(remotes, h.BuildEndpointConfig(dom, cfg))
 	}
 	return map[string]any{
 		"embeddedMode":    true,
 		"serverName":      mcpServerName,
 		"supported":       []string{"http", "sse", "cli", "oauth"},
+		"localBaseUrl":    localOrigin,
 		"pathPrefix":      cfg.PathPrefix,
 		"token":           cfg.Token,
-		"allowedDomains":  cfg.AllowedDomains,
+		"allowedDomains":  normalizedDomains,
 		"http":            localEp["http"],
 		"sse":             localEp["sse"],
 		"cli":             localEp["cli"],
