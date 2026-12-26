@@ -105,7 +105,10 @@
   to { transform: rotate(360deg); }
 }
 
-/* Multi-Tab Floating Drive Assistant Dock */
+/* Compact Edge-Docked Floating Drive Assistant Tab */
+.drive-shelf.collapsed {
+  right: 0 !important;
+}
 .dock-capsule {
   position: relative;
   display: inline-flex;
@@ -119,20 +122,79 @@
   cursor: grab;
   touch-action: none;
   overflow: hidden;
-  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+  transition: width 0.15s ease, opacity 0.15s ease, border-color 0.15s, transform 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.dock-capsule.dock-edge-tab {
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  width: 34px;
+  min-height: 40px;
+  padding: 8px 4px 8px 6px;
+  border-radius: 11px 0 0 11px;
+  border-right: 0;
+  background: color-mix(in srgb, var(--ui-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: -3px 4px 16px rgba(0, 0, 0, 0.32);
+  color: var(--ui-text);
+  cursor: pointer;
+}
+.dock-capsule.dock-edge-tab.is-idle {
+  opacity: 0.68;
+}
+.dock-capsule.dock-edge-tab:hover,
+.dock-capsule.dock-edge-tab:focus-visible {
+  opacity: 1;
+  width: 40px;
+  border-color: var(--ui-accent);
+  box-shadow: -4px 6px 22px rgba(0, 0, 0, 0.44);
+}
+.dock-edge-ic {
+  font-size: 14.5px;
+  line-height: 1;
+  display: block;
+}
+.dock-edge-badge {
+  min-width: 17px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: var(--ui-mono);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.dock-edge-badge.has {
+  background: var(--ui-accent);
+  color: #111318;
+}
+.dock-edge-badge.has-xfr {
+  background: var(--ui-ok);
+  color: #fff;
 }
 .dock-capsule:hover {
   border-color: var(--ui-accent);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.44);
 }
 .drive-shelf.shelf-drop-ready .dock-capsule {
+  opacity: 1;
   border-color: var(--ui-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 26%, transparent), 0 14px 34px rgba(0, 0, 0, 0.42);
 }
+.drive-shelf.shelf-drop-ready .dock-capsule.dock-edge-tab {
+  width: 42px;
+}
 .drive-shelf.shelf-drop-hot .dock-capsule {
+  opacity: 1;
   border-color: var(--ui-accent);
   background: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-surface));
   transform: scale(1.04);
+}
+.drive-shelf.shelf-drop-hot .dock-capsule.dock-edge-tab {
+  width: 46px;
 }
 .drive-shelf.shelf-drop-ready .dock-panel {
   border-color: var(--ui-accent);
@@ -174,6 +236,11 @@
   background: var(--ui-border);
   border-radius: 999px;
   overflow: hidden;
+}
+.dock-edge-tab .dock-cap-progress {
+  left: 4px;
+  right: 0;
+  border-radius: 0;
 }
 .dock-cap-progress-fill {
   height: 100%;

@@ -27,6 +27,11 @@ export function useAndroidViewport() {
     let fullHeight = window.innerHeight;
     let lastWidth = window.innerWidth;
     let frame;
+    let settleTimers = [];
+    const clearSettle = () => {
+      for (const id of settleTimers) clearTimeout(id);
+      settleTimers = [];
+    };
     const update = () => {
       // 保留用户的双指放大，不把缩放误判成软键盘。
       if (viewport && viewport.scale > 1.05) return;
@@ -37,8 +42,17 @@ export function useAndroidViewport() {
       }
       fullHeight = Math.max(fullHeight, window.innerHeight, height);
       const keyboard = fullHeight - height > 120;
-      html.style.setProperty('--sp-viewport-height', `${height}px`);
-      html.style.setProperty('--sp-viewport-top', `${viewport?.offsetTop || 0}px`);
+      if (keyboard) {
+        html.style.setProperty('--sp-viewport-height', `${Math.round(height)}px`);
+        html.style.setProperty('--sp-viewport-top', `${Math.round(viewport?.offsetTop || 0)}px`);
+      } else {
+        // 键盘收起时恢复原生 100dvh，避免残留过期像素高度或页面偏移
+        html.style.removeProperty('--sp-viewport-height');
+        html.style.removeProperty('--sp-viewport-top');
+        if (window.scrollY !== 0 || document.documentElement.scrollTop !== 0) {
+          window.scrollTo(0, 0);
+        }
+      }
       html.classList.toggle('sp-keyboard-open', keyboard);
       setKeyboardOpen(keyboard);
     };
@@ -46,15 +60,26 @@ export function useAndroidViewport() {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(update);
     };
+    const scheduleWithSettle = () => {
+      schedule();
+      clearSettle();
+      settleTimers.push(
+        setTimeout(() => { update(); window.dispatchEvent(new Event('omnipulse-viewport-settled')); }, 150),
+        setTimeout(() => { update(); window.dispatchEvent(new Event('omnipulse-viewport-settled')); }, 360),
+      );
+    };
     update();
-    window.addEventListener('resize', schedule);
-    viewport?.addEventListener('resize', schedule);
+    window.addEventListener('resize', scheduleWithSettle);
+    viewport?.addEventListener('resize', scheduleWithSettle);
     viewport?.addEventListener('scroll', schedule);
+    document.addEventListener('focusout', scheduleWithSettle, true);
     return () => {
       cancelAnimationFrame(frame);
-      window.removeEventListener('resize', schedule);
-      viewport?.removeEventListener('resize', schedule);
+      clearSettle();
+      window.removeEventListener('resize', scheduleWithSettle);
+      viewport?.removeEventListener('resize', scheduleWithSettle);
       viewport?.removeEventListener('scroll', schedule);
+      document.removeEventListener('focusout', scheduleWithSettle, true);
       html.classList.remove('sp-keyboard-open');
       html.style.removeProperty('--sp-viewport-height');
       html.style.removeProperty('--sp-viewport-top');

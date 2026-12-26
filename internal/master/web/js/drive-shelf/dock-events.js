@@ -10,6 +10,7 @@ import {
   hideGhost,
   itemKey,
   jumpToDriveLocation,
+  loadPosition,
   notifyShelfSubscribers,
   saveDockSize,
   saveJSON,
@@ -43,8 +44,10 @@ export function attachWindowRepositionDrag(handleEl, onPureClick) {
   if (!handleEl) return;
 
   const beginDrag = (startX, startY, isTouch, pureClickTarget) => {
-    const initRight = parseFloat(shelfState.shelfEl.style.right) || 20;
-    const initBottom = parseFloat(shelfState.shelfEl.style.bottom) || 20;
+    const isEdgeDock = !shelfState.expanded;
+    const savedPos = loadPosition();
+    const initRight = parseFloat(shelfState.shelfEl.style.right) || savedPos.right || 12;
+    const initBottom = parseFloat(shelfState.shelfEl.style.bottom) || savedPos.bottom || 148;
     let moved = false;
 
     const applyMove = (cx, cy) => {
@@ -53,16 +56,25 @@ export function attachWindowRepositionDrag(handleEl, onPureClick) {
       if (!moved && Math.hypot(dx, dy) < (isTouch ? 8 : 6)) return false;
       moved = true;
       const rect = shelfState.shelfEl.getBoundingClientRect();
-      const maxRight = Math.max(8, window.innerWidth - rect.width - 8);
-      const maxBottom = Math.max(8, window.innerHeight - rect.height - 8);
-      shelfState.shelfEl.style.right = `${Math.max(8, Math.min(initRight - dx, maxRight))}px`;
-      shelfState.shelfEl.style.bottom = `${Math.max(8, Math.min(initBottom - dy, maxBottom))}px`;
+      if (isEdgeDock) {
+        const minBottom = window.innerWidth <= 820 ? 24 : 20;
+        const maxBottom = Math.max(minBottom, window.innerHeight - rect.height - 56);
+        shelfState.shelfEl.style.right = '0px';
+        shelfState.shelfEl.style.bottom = `${Math.max(minBottom, Math.min(initBottom - dy, maxBottom))}px`;
+      } else {
+        const maxRight = Math.max(8, window.innerWidth - rect.width - 8);
+        const maxBottom = Math.max(8, window.innerHeight - rect.height - 8);
+        shelfState.shelfEl.style.right = `${Math.max(8, Math.min(initRight - dx, maxRight))}px`;
+        shelfState.shelfEl.style.bottom = `${Math.max(8, Math.min(initBottom - dy, maxBottom))}px`;
+      }
       return true;
     };
 
     const finish = () => {
       if (moved) {
-        savePosition(parseFloat(shelfState.shelfEl.style.right) || 20, parseFloat(shelfState.shelfEl.style.bottom) || 20);
+        const nextBottom = parseFloat(shelfState.shelfEl.style.bottom) || 148;
+        const nextRight = isEdgeDock ? (savedPos.right || 12) : (parseFloat(shelfState.shelfEl.style.right) || 12);
+        savePosition(nextRight, nextBottom);
       } else if (typeof onPureClick === 'function') {
         onPureClick(pureClickTarget);
       }
@@ -116,13 +128,10 @@ export function attachWindowRepositionDrag(handleEl, onPureClick) {
 
 export function bindCollapsedEvents() {
   const pill = shelfState.shelfEl.querySelector('#shelfPill');
-  attachWindowRepositionDrag(pill, (target) => {
-    if (target && target.closest('#dockCapTransfers')) {
+  attachWindowRepositionDrag(pill, () => {
+    const hasRunning = shelfState.transferJobs.some((j) => j.status === 'running' || j.status === 'paused');
+    if (hasRunning && shelfState.items.length === 0) {
       shelfState.activeTab = 'transfers';
-      fetchTransferJobs(true);
-    } else if (target && target.closest('#dockCapProgress')) {
-      shelfState.activeTab = 'progress';
-      fetchArchiveJobs(true);
       fetchTransferJobs(true);
     } else {
       shelfState.activeTab = 'basket';

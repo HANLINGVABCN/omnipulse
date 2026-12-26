@@ -431,7 +431,7 @@
   user-select: all;
 }
 
-/* ==================== Mobile SSH Workbench Toolbar, Drawer & Empty States ==================== */
+/* ==================== SSH Workbench Toolbar (Desktop + Mobile), Drawer & Empty States ==================== */
 .op-ssh-wb .tabs {
   display: flex;
   flex-wrap: nowrap;
@@ -440,6 +440,101 @@
   border-bottom: 0;
   padding-bottom: 0;
   margin: 0;
+}
+
+.op-ssh-wb .tabbar.wb-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.op-ssh-wb .tabbar.wb-toolbar .tab-left {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.op-ssh-wb .tabbar.wb-toolbar .tab-left::-webkit-scrollbar {
+  display: none;
+}
+
+.op-ssh-wb .tabbar.wb-toolbar .tabs {
+  width: max-content;
+  flex-shrink: 0;
+}
+
+.op-ssh-wb .tabbar.wb-toolbar .tab {
+  padding: 0 11px;
+  height: 34px;
+  min-height: 34px;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.op-ssh-wb .desktop-page-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.op-ssh-wb .desktop-page-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.op-ssh-wb .chat-head.has-collapse {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0 10px;
+}
+
+.op-ssh-wb .chat-head.has-collapse > .chat-menu-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.op-ssh-wb .chat-head.has-collapse > .scope-wrap {
+  flex-shrink: 0;
+  margin-right: 0;
+}
+
+.op-ssh-wb .chat-collapse-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  flex-shrink: 0;
 }
 
 .op-ssh-wb #app.android-app {
@@ -453,58 +548,23 @@
   padding-top: 0;
 }
 
+/* Prevent mobile browser focus auto-zoom when tapping xterm terminal */
+.op-ssh-wb #app.android-app .xterm-helper-textarea {
+  font-size: 16px !important;
+}
+
 .op-ssh-wb #app.android-app .tabbar.mobile-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  height: 48px;
-  min-height: 48px;
-  padding: 0 8px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
-  overflow: hidden;
-}
-
-.op-ssh-wb #app.android-app .tabbar.mobile-toolbar .tab-left {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  overflow-x: auto;
-  overflow-y: hidden;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-
-.op-ssh-wb #app.android-app .tabbar.mobile-toolbar .tab-left::-webkit-scrollbar {
-  display: none;
-}
-
-.op-ssh-wb #app.android-app .tabbar.mobile-toolbar .tabs {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 2px;
-  width: max-content;
-  flex-shrink: 0;
-  border-bottom: 0;
-  padding-bottom: 0;
+  gap: 5px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0 6px;
 }
 
 .op-ssh-wb #app.android-app .tabbar.mobile-toolbar .tab {
   padding: 0 7px;
-  height: 34px;
-  min-height: 34px;
-  line-height: 1;
+  height: 32px;
+  min-height: 32px;
   font-size: 12px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .op-ssh-wb .mobile-header {
@@ -512,8 +572,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 48px;
-  min-height: 48px;
+  height: 46px;
+  min-height: 46px;
   padding: 0 8px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
@@ -531,8 +591,8 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 34px;
-  min-height: 34px;
+  height: 32px;
+  min-height: 32px;
   padding: 0 8px;
   flex-shrink: 0;
   border-radius: var(--radius);
@@ -547,10 +607,16 @@
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 
+.op-ssh-wb .mob-wb-btn:hover,
 .op-ssh-wb .mob-wb-btn:active {
   background: var(--accent-dim);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.op-ssh-wb .mob-wb-servers.on {
+  border-color: rgba(226, 168, 92, 0.45);
+  color: var(--text);
 }
 
 .op-ssh-wb .mob-wb-ic {

@@ -21,10 +21,10 @@ import WorkspacePanel from './components/WorkspacePanel.jsx';
 
 // 工作台一级标签：终端 / 性能监控 / 文件管理 / 工作区；二级标签是机器（多开、×关闭、图钉固定、拖拽排序）
 const L1S = [
-  { id: 'terminal', label: '终端' },
-  { id: 'monitor', label: '性能监控' },
-  { id: 'files', label: '文件管理' },
-  { id: 'workspace', label: '📁 工作区' },
+  { id: 'terminal', label: '终端', mobileLabel: '终端' },
+  { id: 'monitor', label: '性能监控', mobileLabel: '监控' },
+  { id: 'files', label: '文件管理', mobileLabel: '文件' },
+  { id: 'workspace', label: '📁 工作区', mobileLabel: '工作区' },
 ];
 
 const newSessionId = () => 's_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -711,9 +711,32 @@ function Workbench({ controller, initialView, onViewChange }) {
 
       <div className="main" inert={android && mobileSidebarOpen ? '' : undefined}>
         {!android && view !== 'work' && (
-          <div className="page-fold-controls">
-            {showSideEntry && <EdgeHandle panel="sidebar" expanded={false} placement="edge-corner-left" onClick={openSidebar} />}
-            {showAIEntry && <EdgeHandle panel="ai" expanded={false} placement="edge-corner-right" onClick={toggleAI} />}
+          <div className="desktop-page-bar">
+            <button
+              type="button"
+              className={'mob-wb-btn mob-wb-servers' + (sidebarOpen ? ' on' : '')}
+              aria-label={sidebarOpen ? '收起 SSH 机器列表' : '展开 SSH 机器列表'}
+              aria-expanded={sidebarOpen}
+              aria-controls="sidebar-panel"
+              onClick={openSidebar}
+            >
+              <span className="mob-wb-ic" aria-hidden="true">{sidebarOpen ? '«' : '☰'}</span>
+              <span>机器</span>
+              {hosts.length > 0 && <span className="mob-wb-cnt">{hosts.length}</span>}
+            </button>
+            <strong className="desktop-page-title">{view === 'home' ? '机器总览' : '配置与密钥'}</strong>
+            {!storageError ? (
+              <button
+                type="button"
+                className={'mob-wb-btn mob-wb-ai' + (chatOpen ? ' on' : '')}
+                aria-label={chatOpen ? '收起 AI 助手' : '展开 AI 助手'}
+                aria-expanded={chatOpen}
+                aria-controls="ai-panel"
+                onClick={toggleAI}
+              >
+                <span>AI</span>
+              </button>
+            ) : <span />}
           </div>
         )}
 
@@ -730,29 +753,27 @@ function Workbench({ controller, initialView, onViewChange }) {
           <HomeView onOpenHost={openMonitor} onOpenIdentity={openFromSidebar(openTerminal)} connectionMap={connectionMap} />
         ) : view === 'work' ? (
           <>
-            <div className={'tabbar ' + (android ? 'mobile-toolbar' : 'fold-toolbar' + (showSideEntry ? ' has-side-entry' : '') + (showAIEntry ? ' has-ai-entry' : ''))}>
-              {android ? (
-                <button
-                  type="button"
-                  className="mob-wb-btn mob-wb-servers"
-                  aria-label="展开 SSH 机器与导航"
-                  aria-expanded={mobileSidebarOpen}
-                  aria-controls="sidebar-panel"
-                  onClick={openSidebar}
-                >
-                  <span className="mob-wb-ic" aria-hidden="true">☰</span>
-                  <span>机器</span>
-                  {hosts.length > 0 && <span className="mob-wb-cnt">{hosts.length}</span>}
-                </button>
-              ) : (
-                showSideEntry && <EdgeHandle panel="sidebar" expanded={false} placement="edge-inline-left" onClick={openSidebar} />
-              )}
+            <div className={'tabbar wb-toolbar' + (android ? ' mobile-toolbar' : ' desktop-toolbar')}>
+              <button
+                type="button"
+                className={'mob-wb-btn mob-wb-servers' + (!android && sidebarOpen ? ' on' : '')}
+                aria-label={sidebarShown ? '收起 SSH 机器与导航' : '展开 SSH 机器与导航'}
+                aria-expanded={sidebarShown}
+                aria-controls="sidebar-panel"
+                onClick={openSidebar}
+                title={sidebarShown ? '收起左侧机器列表' : '展开左侧机器列表'}
+              >
+                <span className="mob-wb-ic" aria-hidden="true">{!android && sidebarOpen ? '«' : '☰'}</span>
+                <span>机器</span>
+                {hosts.length > 0 && <span className="mob-wb-cnt">{hosts.length}</span>}
+              </button>
               <div className="tab-left">
                 <div className="tabs" ref={l1TabsRef} title="长按拖动可调整顺序，第一位的为进入工作台时的默认页">
                   {l1Order.map((id) => {
                     const t = L1S.find((x) => x.id === id);
                     if (!t) return null;
                     const n = id === 'terminal' ? termSessions.length : id === 'monitor' ? monSessions.length : id === 'files' ? fileSessions.length : 0;
+                    const lbl = android ? t.mobileLabel : t.label;
                     return (
                       <button
                         key={id}
@@ -760,27 +781,24 @@ function Workbench({ controller, initialView, onViewChange }) {
                         onMouseDown={android ? undefined : startL1Drag(id)}
                         onClick={() => { if (!l1Suppress.current.isSuppressed()) setL1(id); }}
                       >
-                        {t.label}{n > 0 ? ` (${n})` : ''}
+                        {lbl}{n > 0 ? (android ? `(${n})` : ` (${n})`) : ''}
                       </button>
                     );
                   })}
                 </div>
               </div>
-              {android ? (
-                showAIEntry && (
-                  <button
-                    type="button"
-                    className={'mob-wb-btn mob-wb-ai' + (mobileChatOpen ? ' on' : '')}
-                    aria-label="打开 AI 助手"
-                    aria-expanded={mobileChatOpen}
-                    aria-controls="ai-panel"
-                    onClick={toggleAI}
-                  >
-                    <span>AI</span>
-                  </button>
-                )
-              ) : (
-                showAIEntry && <EdgeHandle panel="ai" expanded={false} placement="edge-inline-right" onClick={toggleAI} />
+              {!storageError && (
+                <button
+                  type="button"
+                  className={'mob-wb-btn mob-wb-ai' + (aiShown ? ' on' : '')}
+                  aria-label={aiShown ? '收起 AI 助手' : '打开 AI 助手'}
+                  aria-expanded={aiShown}
+                  aria-controls="ai-panel"
+                  onClick={toggleAI}
+                  title={aiShown ? '收起右侧 AI 助手' : '展开右侧 AI 助手'}
+                >
+                  <span>AI</span>
+                </button>
               )}
             </div>
 

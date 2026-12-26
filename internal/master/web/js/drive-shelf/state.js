@@ -89,7 +89,7 @@ export function normalizeShelfBookmarks(rawList) {
 export function loadPosition() {
   const p = loadJSON(POS_STORAGE_KEY, null);
   if (p && typeof p.right === 'number' && typeof p.bottom === 'number') return p;
-  return { right: 20, bottom: 20 };
+  return { right: 12, bottom: 148 };
 }
 
 export function savePosition(right, bottom) {
@@ -388,10 +388,24 @@ export function clampShelfIntoViewport() {
     panel.style.height = `${clamped.height}px`;
   }
   const rect = shelfState.shelfEl.getBoundingClientRect();
+  if (!shelfState.expanded) {
+    // 收起状态始终吸附在右侧边缘，纵向留出底部虚拟键盘与顶栏安全间距
+    const minBottom = window.innerWidth <= 820 ? 108 : 24;
+    const maxBottom = Math.max(minBottom, window.innerHeight - rect.height - 60);
+    const saved = loadPosition();
+    const rawBottom = parseFloat(shelfState.shelfEl.style.bottom);
+    const curBottom = Number.isFinite(rawBottom) ? rawBottom : saved.bottom;
+    shelfState.shelfEl.style.right = '0px';
+    shelfState.shelfEl.style.bottom = `${Math.max(minBottom, Math.min(curBottom, maxBottom))}px`;
+    return;
+  }
   const maxRight = Math.max(8, window.innerWidth - rect.width - 8);
   const maxBottom = Math.max(8, window.innerHeight - rect.height - 8);
-  const curRight = parseFloat(shelfState.shelfEl.style.right) || 20;
-  const curBottom = parseFloat(shelfState.shelfEl.style.bottom) || 20;
+  const saved = loadPosition();
+  const rawRight = parseFloat(shelfState.shelfEl.style.right);
+  const curRight = (Number.isFinite(rawRight) && rawRight >= 8) ? rawRight : Math.max(8, saved.right || 12);
+  const rawBottom = parseFloat(shelfState.shelfEl.style.bottom);
+  const curBottom = Number.isFinite(rawBottom) ? rawBottom : (saved.bottom || 148);
   shelfState.shelfEl.style.right = `${Math.max(8, Math.min(curRight, maxRight))}px`;
   shelfState.shelfEl.style.bottom = `${Math.max(8, Math.min(curBottom, maxBottom))}px`;
 }

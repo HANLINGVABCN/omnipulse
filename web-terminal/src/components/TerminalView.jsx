@@ -249,6 +249,12 @@ function TerminalView({ session, host=null, active, pendingCwd, onClearPendingCw
           const size = Math.round(fontRef.current * uiZoom * 10) / 10;
           if (term.options.fontSize !== size) term.options.fontSize = size;
           fit.fit();
+          if (mobile) {
+            try {
+              term.refresh(0, Math.max(0, term.rows - 1));
+              term.scrollToBottom();
+            } catch {}
+          }
           ws.send({ type: 'term-resize', sessionId: sid, cols: term.cols, rows: term.rows });
         }
       } catch {}
@@ -263,6 +269,7 @@ function TerminalView({ session, host=null, active, pendingCwd, onClearPendingCw
     ro.observe(ref.current);
     window.addEventListener('resize', scheduleFit);
     window.addEventListener('omnipulse-ssh-zoom', scheduleFit);
+    window.addEventListener('omnipulse-viewport-settled', scheduleFit);
     document.fonts?.addEventListener('loadingdone', scheduleFit);
     let live = true;
     document.fonts?.ready.then(() => { if (live) scheduleFit(); });
@@ -277,6 +284,7 @@ function TerminalView({ session, host=null, active, pendingCwd, onClearPendingCw
       cancelAnimationFrame(fitFrame.current);
       window.removeEventListener('resize', scheduleFit);
       window.removeEventListener('omnipulse-ssh-zoom', scheduleFit);
+      window.removeEventListener('omnipulse-viewport-settled', scheduleFit);
       document.fonts?.removeEventListener('loadingdone', scheduleFit);
       window.removeEventListener('omnipulse-theme-changed', onThemeSync);
       term.dispose();
@@ -286,7 +294,13 @@ function TerminalView({ session, host=null, active, pendingCwd, onClearPendingCw
     };
   }, [session?.id]);
 
-  useEffect(() => {scheduleFitRef.current?.();},[fontSize,keyboardOpen,searchOpen,modifiers.ctrl,modifiers.alt]);
+  useEffect(() => {
+    scheduleFitRef.current?.();
+    if (!mobile) return;
+    const t1 = setTimeout(() => scheduleFitRef.current?.(), 160);
+    const t2 = setTimeout(() => scheduleFitRef.current?.(), 360);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [fontSize, keyboardOpen, searchOpen, modifiers.ctrl, modifiers.alt, mobile]);
 
   // 每次切回该终端或有新的目录跳转请求时：重新 attach 并重算尺寸
   const didMountAttach = useRef(false);

@@ -333,28 +333,22 @@ export function buildCollapsedDockHTML() {
     ? jobProgressPct(leadJob)
     : (runningArchiveJob ? Math.max(0, Math.min(100, Number(runningArchiveJob.percent) || 0)) : 0);
   const showCapProgress = !!(leadJob || runningArchiveJob);
+  const itemCnt = shelfState.items.length;
+  const hasActiveXfr = activeCount > 0 || progressActiveCount > 0;
+  const isIdle = itemCnt === 0 && !hasActiveXfr;
+  const tipParts = [`中转篮 ${itemCnt} 项`];
+  if (runningJobs.length > 0) tipParts.push(`传输中 ${runningJobs.length} (${fmtSpeed(totalBps)})`);
+  else if (pausedJobs.length > 0) tipParts.push(`已暂停 ${pausedJobs.length}`);
+  if (progressActiveCount > 0) tipParts.push(`进度 ${progressActiveCount}`);
 
   return `
-    <div class="dock-capsule" id="shelfPill" title="网盘悬浮助手（可拖拽移动位置；拖入文件直接放入中转篮）">
-      <button type="button" class="dock-cap-seg" id="dockCapBasket" title="打开中转篮">
-        <span>🧺</span>
-        <span class="dock-cap-txt">中转篮</span>
-        <span class="shelf-pill-badge ${shelfState.items.length > 0 ? 'has' : ''}">${shelfState.items.length}</span>
-      </button>
-      <span class="dock-cap-sep"></span>
-      <button type="button" class="dock-cap-seg ${activeCount > 0 ? 'active-xfr' : ''}" id="dockCapTransfers" title="查看跨盘移动/复制列表（实时速度/暂停/取消）">
-        <span>⇅</span>
-        <span class="dock-cap-txt">${runningJobs.length > 0 ? esc(fmtSpeed(totalBps)) : (pausedJobs.length > 0 ? '已暂停' : '移动中')}</span>
-        <span class="shelf-pill-badge ${activeCount > 0 ? 'has-xfr' : ''}">${activeCount}</span>
-      </button>
-      <span class="dock-cap-sep"></span>
-      <button type="button" class="dock-cap-seg ${progressActiveCount > 0 ? 'active-xfr' : ''}" id="dockCapProgress" title="查看下载、上传、压缩等全部进度">
-        <span>📊</span>
-        <span class="dock-cap-txt">进度</span>
-        <span class="shelf-pill-badge ${progressActiveCount > 0 ? 'has-xfr' : ''}">${progressActiveCount}</span>
-      </button>
-      ${showCapProgress ? `<div class="dock-cap-progress"><div class="dock-cap-progress-fill ${leadJob && leadJob.status === 'paused' ? 'paused' : ''}" style="width:${leadPct.toFixed(1)}%"></div></div>` : ''}
-    </div>
+    <button type="button" class="dock-capsule dock-edge-tab${isIdle ? ' is-idle' : ''}${hasActiveXfr ? ' has-active' : ''}" id="shelfPill" title="网盘悬浮助手：${esc(tipParts.join(' · '))}（点击展开，上下拖动贴边定位，拖入文件直接暂存）" aria-label="展开网盘悬浮助手">
+      <span class="dock-edge-ic" aria-hidden="true">${hasActiveXfr ? '⇅' : '🧺'}</span>
+      ${hasActiveXfr
+        ? `<span class="dock-edge-badge has-xfr">${activeCount || progressActiveCount}</span>`
+        : (itemCnt > 0 ? `<span class="dock-edge-badge has">${itemCnt}</span>` : '')}
+      ${showCapProgress ? `<span class="dock-cap-progress"><span class="dock-cap-progress-fill ${leadJob && leadJob.status === 'paused' ? 'paused' : ''}" style="width:${leadPct.toFixed(1)}%"></span></span>` : ''}
+    </button>
   `;
 }
 

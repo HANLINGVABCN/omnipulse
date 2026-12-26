@@ -149,22 +149,15 @@ function Sidebar({
       aria-modal={mobile && mobileOpen ? true : undefined}
       inert={mobile && !mobileOpen ? '' : undefined}
     >
-      {mobile ? (
-        <div className="mobile-side-head">
-          <div className="mobile-side-title">
-            <strong>SSH 机器与导航</strong>
-            <span>{hosts.length} 台</span>
-          </div>
-          <button type="button" className="mob-wb-btn mob-wb-close" aria-label="收起侧栏" onClick={onHide}>
-            ✕ 收起
-          </button>
+      <div className="mobile-side-head">
+        <div className="mobile-side-title">
+          <strong>SSH 机器与导航</strong>
+          <span>{hosts.length} 台</span>
         </div>
-      ) : (
-        <>
-          <EdgeHandle panel="sidebar" expanded={true} placement="edge-corner-left" className="side-edge-hide" onClick={onHide} />
-          <EdgeHandle panel="sidebar" expanded={true} placement="edge-corner-right" direct label="从右侧收起侧栏" onClick={onHide} />
-        </>
-      )}
+        <button type="button" className="mob-wb-btn mob-wb-close" aria-label="收起侧栏" title="收起侧栏" onClick={onHide}>
+          {mobile ? '✕ 收起' : '« 收起'}
+        </button>
+      </div>
 
       <div className="nav" ref={navRef} title="长按拖动可调整顺序">
         {order.map((id) => {

@@ -648,7 +648,11 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
             <div className="menu-note">AI 只会在勾选的机器上执行命令</div>
           </div>}
         </div>
-        {onCollapse && <EdgeHandle panel="ai" expanded={true} placement="edge-inline-right" onClick={onCollapse} />}
+        {onCollapse && (
+          <button type="button" className="mob-wb-btn mob-wb-close chat-collapse-btn" aria-label="收起 AI 助手" title="收起 AI 助手" onClick={onCollapse}>
+            收起 »
+          </button>
+        )}
       </div>
 
 
