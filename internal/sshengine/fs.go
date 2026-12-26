@@ -355,28 +355,73 @@ func (e *Engine) FSUpload(ctx context.Context, hostID, dir, name, b64Data string
 	return err
 }
 
+type FSPasteItem struct {
+	SrcHost string
+	Path    string
+	Op      string // "copy" | "cut"
+	AsName  string // optional deduplicated target leaf name
+}
+
 func (e *Engine) FSPaste(ctx context.Context, srcHost, dstHost, dstDir, op string, items []string) error {
-	if !validRemotePath(dstDir) || len(items) == 0 {
+	req := make([]FSPasteItem, 0, len(items))
+	for _, p := range items {
+		req = append(req, FSPasteItem{
+			SrcHost: srcHost,
+			Path:    p,
+			Op:      op,
+		})
+	}
+	return e.FSPasteItems(ctx, dstHost, dstDir, req)
+}
+
+func (e *Engine) FSPasteItems(ctx context.Context, dstHost, dstDir string, items []FSPasteItem) error {
+	if !validRemotePath(dstDir) || len(items) == 0 || strings.TrimSpace(dstHost) == "" {
 		return errors.New("粘贴参数不合法")
 	}
-	for _, p := range items {
-		if !validRemotePath(p) || p == "/" {
+	for _, it := range items {
+		if !validRemotePath(it.Path) || it.Path == "/" {
 			return errors.New("源路径不合法")
 		}
+		if it.AsName != "" && !validFileName(it.AsName) {
+			return errors.New("目标文件名不合法")
+		}
 	}
-	// Same-host fast path
-	if srcHost == dstHost {
-		for _, src := range items {
-			base := path.Base(src)
-			dst := strings.TrimRight(dstDir, "/") + "/" + base
+
+	dstDirClean := strings.TrimRight(dstDir, "/")
+	joinDst := func(name string) string {
+		if dstDirClean == "" {
+			return "/" + name
+		}
+		return dstDirClean + "/" + name
+	}
+
+	for _, it := range items {
+		srcHost := strings.TrimSpace(it.SrcHost)
+		if srcHost == "" {
+			srcHost = dstHost
+		}
+		op := strings.ToLower(strings.TrimSpace(it.Op))
+		if op != "cut" && op != "move" {
+			op = "copy"
+		}
+		src := it.Path
+		base := path.Base(src)
+		targetName := strings.TrimSpace(it.AsName)
+		if targetName == "" {
+			targetName = base
+		}
+		dst := joinDst(targetName)
+
+		// Same-host fast path
+		if srcHost == dstHost {
 			if src == dst {
-				if op == "cut" {
+				if op == "cut" || op == "move" {
 					continue
 				}
-				dst = strings.TrimRight(dstDir, "/") + "/" + base + ".copy"
+				dst = joinDst(base + ".copy")
 			}
 			var cmd string
-			if op == "cut" {
+			if op == "cut" || op == "move" {
 				cmd = fmt.Sprintf("mv -- %s %s", shq(src), shq(dst))
 			} else {
 				cmd = fmt.Sprintf("cp -a -- %s %s", shq(src), shq(dst))
@@ -384,14 +429,11 @@ func (e *Engine) FSPaste(ctx context.Context, srcHost, dstHost, dstDir, op strin
 			if _, err := e.pool.ExecString(ctx, dstHost, cmd, 5*time.Minute); err != nil {
 				return err
 			}
+			continue
 		}
-		return nil
-	}
 
-	// Cross-host streaming tar pipe (zero temp disk on Master!)
-	for _, src := range items {
+		// Cross-host streaming tar pipe (zero temp disk on Master!)
 		parent := path.Dir(src)
-		base := path.Base(src)
 		sess, stdout, stderr, err := e.pool.OpenExecPipe(ctx, srcHost, fmt.Sprintf("tar -cf - -C %s -- %s", shq(parent), shq(base)))
 		if err != nil {
 			return err
@@ -404,7 +446,17 @@ func (e *Engine) FSPaste(ctx context.Context, srcHost, dstHost, dstDir, op strin
 			b, _ := io.ReadAll(io.LimitReader(stderr, 4096))
 			errBuf.Write(b)
 		}()
-		writeErr := e.pool.StreamWriteCommand(ctx, dstHost, fmt.Sprintf("tar -xf - -C %s", shq(dstDir)), stdout)
+		var dstCmd string
+		if targetName == base {
+			dstCmd = fmt.Sprintf("tar -xf - -C %s", shq(dstDir))
+		} else {
+			// Stage into temp dir inside dstDir so an existing file named `base` is never clobbered
+			dstCmd = fmt.Sprintf(
+				`set -e; tmp=$(mktemp -d -- %s/.op-paste-XXXXXX); trap 'rm -rf -- "$tmp"' EXIT; tar -xf - -C "$tmp"; mv -- "$tmp/"%s %s`,
+				shq(dstDir), shq(base), shq(dst),
+			)
+		}
+		writeErr := e.pool.StreamWriteCommand(ctx, dstHost, dstCmd, stdout)
 		waitErr := sess.Wait()
 		_ = sess.Close()
 		wg.Wait()
@@ -418,7 +470,7 @@ func (e *Engine) FSPaste(ctx context.Context, srcHost, dstHost, dstDir, op strin
 			}
 			return errors.New(msg)
 		}
-		if op == "cut" {
+		if op == "cut" || op == "move" {
 			if _, err := e.pool.ExecString(ctx, srcHost, fmt.Sprintf("rm -rf -- %s", shq(src)), 60*time.Second); err != nil {
 				return err
 			}

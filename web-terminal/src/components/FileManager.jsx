@@ -67,11 +67,6 @@ export default function FileManager({
   const [clipState, setClipState] = useState({ op: fsClipboard.op, items: fsClipboard.items || [] });
   const [clipPop, setClipPop] = useState(false);
   const [clipDragging, setClipDragging] = useState(false);
-  const [shelfPop, setShelfPop] = useState(false);
-  const [shelfSnap, setShelfSnap] = useState(() => {
-    const ds = getDriveShelf();
-    return ds ? ds.getState() : { items: [], selectedKeys: [], transferMode: 'copy', activeTransfers: 0 };
-  });
   const [fmDrag, setFmDrag] = useState(false);
   const [dropFolder, setDropFolder] = useState(null);
   const [lasso, setLasso] = useState(null);
@@ -83,7 +78,6 @@ export default function FileManager({
 
   const uploadRef = useRef(null);
   const clipWrapRef = useRef(null);
-  const shelfWrapRef = useRef(null);
   const listRef = useRef(null);
   const pathInputRef = useRef(null);
   const editorGutterRef = useRef(null);
@@ -101,14 +95,6 @@ export default function FileManager({
     return subscribeFsClipboard((clip) => {
       setClipState({ op: clip.op, items: [...(clip.items || [])] });
     });
-  }, []);
-
-  // Subscribe live to global OmniPulse Drive Shelf
-  useEffect(() => {
-    const ds = getDriveShelf();
-    if (!ds) return;
-    setShelfSnap(ds.getState());
-    return ds.subscribe((snap) => setShelfSnap(snap));
   }, []);
 
   const cwdStorageKey = session?.id ? `omnipulse-ssh-fm-cwd-${session.id}` : null;
@@ -277,7 +263,6 @@ export default function FileManager({
       if (!e.target.closest('.fm-menu')) setMenu(null);
       if (!e.target.closest('.fm-new-wrap')) setNewMenu(false);
       if (clipWrapRef.current && !clipWrapRef.current.contains(e.target)) setClipPop(false);
-      if (shelfWrapRef.current && !shelfWrapRef.current.contains(e.target)) setShelfPop(false);
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
@@ -333,7 +318,6 @@ export default function FileManager({
       mountName: sshMountName,
       destDir: destDir || '/',
     };
-    setShelfPop(false);
     if (specificItems && specificItems.length) {
       ds.transferItems(specificItems, target, mode);
     } else {
@@ -450,7 +434,7 @@ export default function FileManager({
 
   const startRowDrag = (ev, e) => {
     const dragNames = sel.has(e.name) ? Array.from(sel) : [e.name];
-    if (!sel.has(e.name)) setSel(new Set([e.name]));
+    if (!sel.has(e.name)) requestAnimationFrame(() => setSel(new Set([e.name])));
     const dragItems = sorted
       .filter((x) => dragNames.includes(x.name))
       .map((x) => ({ host: hostId, path: full(x.name), name: x.name, type: x.type, size: Number(x.size) || 0, op: 'copy' }));
@@ -463,6 +447,16 @@ export default function FileManager({
     }
     ev.dataTransfer.setData('text/sp-fm-name', e.name);
     ev.dataTransfer.effectAllowed = 'copyMove';
+    window.dispatchEvent(new CustomEvent('omnipulse-shelf-native-drag', { detail: { active: true } }));
+  };
+
+  const startClipBatchDrag = (ev) => {
+    if (!clipState.items.length) return;
+    ev.stopPropagation();
+    ev.dataTransfer.setData('application/x-sp-clip-items', JSON.stringify(clipState.items));
+    ev.dataTransfer.setData('application/x-omnipulse-shelf-items', JSON.stringify(clipItemsToShelfPayload(clipState.items)));
+    ev.dataTransfer.setData('text/plain', clipState.items.map((x) => x.path).join('\n'));
+    ev.dataTransfer.effectAllowed = 'copy';
     window.dispatchEvent(new CustomEvent('omnipulse-shelf-native-drag', { detail: { active: true } }));
   };
 
@@ -909,8 +903,6 @@ export default function FileManager({
     window.addEventListener('mouseup', onMouseUp);
   };
 
-  const shelfItems = Array.isArray(shelfSnap.items) ? shelfSnap.items : [];
-  const shelfCount = shelfItems.length;
   const clipN = clipState.items.length;
   const pasteDisabled = clipN === 0;
 
@@ -929,6 +921,8 @@ export default function FileManager({
 
   const menuItems = () => {
     const m = [];
+    const curShelfSnap = getDriveShelf()?.getState();
+    const shelfCount = Array.isArray(curShelfSnap?.items) ? curShelfSnap.items.length : 0;
     if (menu?.name) {
       const e = entries.find((x) => x.name === menu.name);
       const targetNames = sel.has(menu.name) && sel.size > 1 ? Array.from(sel) : [menu.name];
@@ -1089,104 +1083,6 @@ export default function FileManager({
           <button className="btn btn-sm" onClick={openTrash}>回收站</button>
           <button className="btn btn-sm" disabled={!sel.size} onClick={() => doDelete(Array.from(sel))}>删除</button>
 
-          <span className="fm-divider" />
-
-          {/* 网盘中转站双向联动工具组 */}
-          <div className="fm-shelf-group" ref={shelfWrapRef}>
-            <button
-              type="button"
-              className="fm-shelf-btn"
-              disabled={!sel.size}
-              onClick={() => pushToDriveShelf()}
-              title="将当前选中的 SSH 文件/文件夹放入全局网盘中转站，随后可直接传输到 Google Drive / OneDrive / WebDAV / 节点磁盘或其他 SSH 主机"
-            >
-              🧺 放入中转站{sel.size > 0 ? ` (${sel.size})` : ''}
-            </button>
-
-            <div className="fm-shelf-pop-wrap">
-              <button
-                type="button"
-                className={'fm-shelf-btn' + (shelfCount > 0 ? ' primary' : '')}
-                onClick={() => {
-                  if (shelfCount === 0) {
-                    getDriveShelf()?.openShelf('basket');
-                  } else {
-                    setShelfPop((v) => !v);
-                  }
-                }}
-                title={shelfCount > 0 ? '查看中转站文件并一键流式复制/移动到当前 SSH 目录（零浏览器中转）' : '打开悬浮网盘中转站'}
-              >
-                📥 从中转站拉取
-                <span className="fm-shelf-badge">{shelfCount}</span>
-              </button>
-
-              {shelfPop && (
-                <div className="fm-shelf-popover" onMouseDown={(e) => e.stopPropagation()}>
-                  <div className="fm-shelf-pop-head">
-                    <span>🧺 网盘中转站（{shelfCount} 项）</span>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => { setShelfPop(false); getDriveShelf()?.openShelf('basket'); }}
-                    >
-                      打开悬浮窗
-                    </button>
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                    目标目录：<code>{hostName}:{cwd || '/'}</code>（服务端流式直传，不经浏览器下载）
-                  </div>
-                  <div className="fm-shelf-pop-list">
-                    {shelfItems.map((it) => (
-                      <div key={`${it.mount_id}::${it.path}`} className="fm-shelf-pop-item">
-                        <span>{it.is_dir ? '📁' : '📄'}</span>
-                        <div className="fm-shelf-pop-item-info">
-                          <div className="fm-shelf-pop-item-name" title={it.name}>{it.name}</div>
-                          <div className="fm-shelf-pop-item-sub" title={`${it.mount_name}:${it.path}`}>
-                            {it.mount_name}:{it.path}{!it.is_dir && it.size > 0 ? ` · ${fmtSize(it.size, false)}` : ''}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          title="仅复制此项到当前 SSH 目录"
-                          onClick={() => pullFromDriveShelf(cwd, 'copy', [it])}
-                        >
-                          复制
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="fm-shelf-pop-foot">
-                    <button
-                      type="button"
-                      className="btn btn-sm primary"
-                      onClick={() => pullFromDriveShelf(cwd, 'copy')}
-                    >
-                      📋 全部复制到此处
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => pullFromDriveShelf(cwd, 'move')}
-                    >
-                      ✂️ 全部移动到此处
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className="fm-shelf-btn"
-              disabled={!cwd}
-              onClick={bookmarkCurrentDir}
-              title="将当前 SSH 目录加入网盘中转站书签，随时一键回跳"
-            >
-              ⭐
-            </button>
-          </div>
-
           {clipN > 0 && (() => {
             const hostSet = new Set(clipState.items.map((it) => it.host));
             const firstIt = clipState.items[0];
@@ -1198,12 +1094,7 @@ export default function FileManager({
                 draggable
                 onDragStart={(ev) => {
                   if (ev.target.closest('.fm-clip-paths-dropdown, .fm-clip-cancel')) return;
-                  ev.stopPropagation();
-                  ev.dataTransfer.setData('application/x-sp-clip-items', JSON.stringify(clipState.items));
-                  ev.dataTransfer.setData('application/x-omnipulse-shelf-items', JSON.stringify(clipItemsToShelfPayload(clipState.items)));
-                  ev.dataTransfer.setData('text/plain', clipState.items.map((x) => x.path).join('\n'));
-                  ev.dataTransfer.effectAllowed = 'copy';
-                  window.dispatchEvent(new CustomEvent('omnipulse-shelf-native-drag', { detail: { active: true } }));
+                  startClipBatchDrag(ev);
                 }}
                 onDragOver={(ev) => { if (!isHostDrag(ev)) ev.preventDefault(); }}
                 onDrop={(ev) => {
@@ -1226,6 +1117,8 @@ export default function FileManager({
                 <button
                   type="button"
                   className="fm-clip-path-btn"
+                  draggable
+                  onDragStart={startClipBatchDrag}
                   onClick={() => setClipPop(!clipPop)}
                   title="展开/折叠跨机剪贴板列表（也可直接拖入右侧中转篮）"
                 >
@@ -1482,17 +1375,7 @@ export default function FileManager({
           {sel.size > 0 ? ` · 已选 ${sel.size} 项${selBytes > 0 ? ` (${fmtSize(selBytes, false)})` : ''}` : ''}
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
-          {shelfSnap.activeTransfers > 0 && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              style={{ padding: '1px 7px', fontSize: 11 }}
-              onClick={() => getDriveShelf()?.openTransferCenter()}
-            >
-              ⚡ 跨盘传输中 ({shelfSnap.activeTransfers})
-            </button>
-          )}
-          <span>支持直接从右下角网盘中转站拖入文件到此目录或任意子文件夹</span>
+          <span>支持与右下角网盘中转篮双向拖拽互传</span>
         </span>
       </div>
 

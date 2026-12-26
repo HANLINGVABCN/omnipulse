@@ -608,19 +608,48 @@ func (e *Engine) handleFSAPI(w http.ResponseWriter, r *http.Request, action stri
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case "paste":
 		b, _ := readJSONBody(r)
-		var items []string
-		if arr, ok := b["paths"].([]any); ok {
+		dstHost := firstNonEmpty(stringVal(b["dstHost"]), stringVal(b["host"]))
+		defaultSrcHost := firstNonEmpty(stringVal(b["srcHost"]), dstHost)
+		dstDir := firstNonEmpty(stringVal(b["destDir"]), stringVal(b["dstDir"]), stringVal(b["dir"]))
+		defaultOp := firstNonEmpty(stringVal(b["op"]), stringVal(b["kind"]), "copy")
+
+		var pasteItems []FSPasteItem
+		if arr, ok := b["items"].([]any); ok && len(arr) > 0 {
 			for _, v := range arr {
-				if s, ok := v.(string); ok {
-					items = append(items, s)
+				switch item := v.(type) {
+				case map[string]any:
+					p := stringVal(item["path"])
+					if p == "" {
+						continue
+					}
+					pasteItems = append(pasteItems, FSPasteItem{
+						SrcHost: firstNonEmpty(stringVal(item["host"]), stringVal(item["srcHost"]), defaultSrcHost),
+						Path:    p,
+						Op:      firstNonEmpty(stringVal(item["kind"]), stringVal(item["op"]), defaultOp),
+						AsName:  stringVal(item["asName"]),
+					})
+				case string:
+					if item != "" {
+						pasteItems = append(pasteItems, FSPasteItem{
+							SrcHost: defaultSrcHost,
+							Path:    item,
+							Op:      defaultOp,
+						})
+					}
+				}
+			}
+		} else if arr, ok := b["paths"].([]any); ok {
+			for _, v := range arr {
+				if s, ok := v.(string); ok && s != "" {
+					pasteItems = append(pasteItems, FSPasteItem{
+						SrcHost: defaultSrcHost,
+						Path:    s,
+						Op:      defaultOp,
+					})
 				}
 			}
 		}
-		srcHost := firstNonEmpty(stringVal(b["srcHost"]), stringVal(b["host"]))
-		dstHost := firstNonEmpty(stringVal(b["dstHost"]), stringVal(b["host"]))
-		dstDir := firstNonEmpty(stringVal(b["dstDir"]), stringVal(b["dir"]))
-		op := firstNonEmpty(stringVal(b["op"]), "copy")
-		if err := e.FSPaste(r.Context(), srcHost, dstHost, dstDir, op, items); err != nil {
+		if err := e.FSPasteItems(r.Context(), dstHost, dstDir, pasteItems); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}

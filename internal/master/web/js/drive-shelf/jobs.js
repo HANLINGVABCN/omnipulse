@@ -60,7 +60,13 @@ function dispatchTransferCompletionEffects(completedJobs, erroredJobs) {
   }
   for (const j of erroredJobs) {
     const firstErr = (Array.isArray(j.errors) && j.errors[0]) || '传输失败';
-    toast(firstErr, firstErr.includes('无需移动') ? 'info' : 'err');
+    if (firstErr.includes('无需移动')) {
+      toast(firstErr, 'info');
+    } else if (/no such file or directory|not found|不存在/i.test(firstErr)) {
+      toast(`源文件已不存在（可能已被改名、移动或删除），请移除中转篮中的失效条目：${firstErr}`, 'err');
+    } else {
+      toast(firstErr, 'err');
+    }
   }
   if (completedJobs.length > 0) {
     const fr = document.querySelector('iframe[data-embed-frame="drive"]');
