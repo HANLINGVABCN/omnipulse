@@ -15,8 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
@@ -82,6 +84,69 @@ func writeAssetIfChanged(dst string, data []byte, mode os.FileMode) error {
 	return nil
 }
 
+func findPython3Bin() (string, error) {
+	if p, err := exec.LookPath("python3"); err == nil && p != "" {
+		return p, nil
+	}
+	var cands []string
+	if prefix := strings.TrimSpace(os.Getenv("PREFIX")); prefix != "" {
+		cands = append(cands, filepath.Join(prefix, "bin", "python3"))
+	}
+	cands = append(cands, "/data/data/com.termux/files/usr/bin/python3")
+	for _, c := range cands {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c, nil
+		}
+	}
+	return "", errors.New("python3 executable not found in PATH")
+}
+
+func startPython3Process(ctx context.Context, pyBin, workDir string, env []string, args ...string) (*exec.Cmd, error) {
+	cmd := exec.CommandContext(ctx, pyBin, args...)
+	cmd.Dir = workDir
+	cmd.Env = env
+	err := cmd.Start()
+	if err == nil {
+		return cmd, nil
+	}
+	if !errors.Is(err, syscall.EACCES) && !errors.Is(err, os.ErrPermission) {
+		return nil, err
+	}
+	// On Google Play Termux (Android 10+ W^X SELinux), Go's direct execve into app-writable
+	// directories bypasses libtermux-exec.so and returns EACCES. Execute python3 through
+	// Android's system dynamic linker64 instead.
+	isAndroid := runtime.GOOS == "android" ||
+		strings.TrimSpace(os.Getenv("TERMUX_VERSION")) != "" ||
+		strings.Contains(os.Getenv("PREFIX"), "com.termux")
+	if !isAndroid {
+		return nil, err
+	}
+	realPy := pyBin
+	if resolved, rErr := filepath.EvalSymlinks(pyBin); rErr == nil && resolved != "" {
+		realPy = resolved
+	}
+	var linkers []string
+	if runtime.GOARCH == "arm" || runtime.GOARCH == "386" {
+		linkers = []string{"/system/bin/linker", "/apex/com.android.runtime/bin/linker"}
+	} else {
+		linkers = []string{"/system/bin/linker64", "/apex/com.android.runtime/bin/linker64", "/system/bin/linker"}
+	}
+	for _, linker := range linkers {
+		if st, sErr := os.Stat(linker); sErr != nil || st.IsDir() {
+			continue
+		}
+		lCmd := exec.CommandContext(ctx, linker, append([]string{realPy}, args...)...)
+		lCmd.Dir = workDir
+		lCmd.Env = env
+		if lErr := lCmd.Start(); lErr == nil {
+			return lCmd, nil
+		} else {
+			err = lErr
+		}
+	}
+	return nil, err
+}
+
 func (s *Service) ensureFileManagerLocked(ctx context.Context, rootDir string) error {
 	if s.dataDir == "" {
 		return errors.New("dataDir not configured for webdav-filemanager")
@@ -91,7 +156,7 @@ func (s *Service) ensureFileManagerLocked(ctx context.Context, rootDir string) e
 	}
 	s.stopFileManagerLocked()
 
-	pyBin, err := exec.LookPath("python3")
+	pyBin, err := findPython3Bin()
 	if err != nil {
 		return fmt.Errorf("python3 not found: %w", err)
 	}
@@ -134,18 +199,17 @@ func (s *Service) ensureFileManagerLocked(ctx context.Context, rootDir string) e
 	authHdr := "Basic " + base64.StdEncoding.EncodeToString([]byte(internalCred))
 
 	runCtx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(runCtx, pyBin, srvPath,
-		"-H", "127.0.0.1",
-		"-p", strconv.Itoa(port),
-		"-r", rootDir,
-	)
-	cmd.Dir = fmDir
-	cmd.Env = append(os.Environ(),
+	cmdEnv := append(os.Environ(),
 		"PYTHONUNBUFFERED=1",
 		"WEBDAV_TRUSTED_PROXIES=127.0.0.1",
 		"WEBDAV_AUTH="+internalCred,
 	)
-	if err := cmd.Start(); err != nil {
+	cmd, err := startPython3Process(runCtx, pyBin, fmDir, cmdEnv, srvPath,
+		"-H", "127.0.0.1",
+		"-p", strconv.Itoa(port),
+		"-r", rootDir,
+	)
+	if err != nil {
 		cancel()
 		return fmt.Errorf("start webdav-filemanager: %w", err)
 	}
