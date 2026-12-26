@@ -660,25 +660,6 @@ function initIPCareInstance(container) {
     if (autoRefreshOn) {
       autoRefreshTimer = setInterval(async () => {
         if (document.hidden || !isViewVisible()) return;
-        try {
-          const authHeaders = { 'X-Requested-With': 'OmniPulse-UI' };
-          if (sessionToken) authHeaders['Authorization'] = 'Bearer ' + sessionToken;
-          const r = await fetch('/api/auth/status', { credentials: 'same-origin', headers: authHeaders });
-          if (!r.ok) return; // Transient 502/503 during Master restart: never falsely log out parent shell
-          syncRenewedTokenFromResponse(r);
-          const st = await r.json().catch(() => null);
-          if (!st || typeof st.authenticated !== 'boolean') return;
-          if (st.authenticated) {
-            if (st.token) syncRenewedSession(st.token);
-          } else {
-            sessionToken = ''; cookieAuthed = false;
-            clearInterval(autoRefreshTimer); autoRefreshTimer = null;
-            if (window.parent && window.parent !== window) {
-              try { window.parent.postMessage({ type: 'omnipulse-auth-expired' }, window.location.origin); } catch {}
-            } else { showLogin('登录已失效，请重新输入账号密码'); }
-            return;
-          }
-        } catch { return; }
         refreshAll(true);
       }, 30000);
     }
@@ -890,10 +871,6 @@ function initIPCareInstance(container) {
 
   // ===== 主刷新逻辑 =====
   async function refreshAll(silent = false) {
-    if (!sessionToken && !cookieAuthed) {
-      showLogin();
-      return;
-    }
     try {
       await ensureRegions();
       const [ov, nodes, alerts] = await Promise.all([
@@ -901,7 +878,6 @@ function initIPCareInstance(container) {
         apiFetch('/api/nodes'),
         apiFetch('/api/alerts?scope=ipcare')
       ]);
-      hideLogin();
       masterVersion = ov.master_version || '';
       allMasterNodes = nodes || [];
       cachedNodes = allMasterNodes.filter(isIPCareNode);
