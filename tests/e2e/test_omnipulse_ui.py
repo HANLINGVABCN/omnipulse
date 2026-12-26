@@ -474,17 +474,20 @@ def test_mobile_login_drawer_navigation_and_responsive_layout(browser, master_se
             """() => {
                 const mb = document.querySelector('.mobile-bar')?.getBoundingClientRect();
                 const tb = document.querySelector('#paneTerminal .tabbar.mobile-toolbar')?.getBoundingClientRect();
+                const tabsEl = document.querySelector('#paneTerminal .tabbar.mobile-toolbar .tabs')?.getBoundingClientRect();
                 const srvBtn = document.querySelector('#paneTerminal .mob-wb-servers')?.getBoundingClientRect();
                 return {
                     mbBottom: mb ? mb.bottom : 0,
                     tbTop: tb ? tb.top : -1,
                     tbHeight: tb ? tb.height : 0,
+                    tabsHeight: tabsEl ? tabsEl.height : 999,
                     srvWidth: srvBtn ? srvBtn.width : 0,
                     srvHeight: srvBtn ? srvBtn.height : 0,
                 };
             }"""
         )
         assert layout["tbHeight"] >= 40, f"Mobile SSH tabbar too small: {layout}"
+        assert layout["tabsHeight"] <= 42, f"Mobile SSH tabs wrapped onto multiple rows: {layout}"
         assert layout["tbTop"] >= layout["mbBottom"] - 1, (
             f"Mobile SSH tabbar overlapped by .mobile-bar: {layout}"
         )
