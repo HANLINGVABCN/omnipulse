@@ -216,6 +216,7 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 		Features        *config.FeatureToggles     `json:"features,omitempty"`
 		Profiles        []config.ProfileConfig     `json:"profiles"`
 		Capabilities    *protocol.NodeCapabilities `json:"capabilities,omitempty"`
+		NodeRole        string                     `json:"node_role,omitempty"` // server | device | auto
 		ProtectedLock   bool                       `json:"protected_lock"`
 		StrictWhitelist bool                       `json:"strict_whitelist"`
 		DriveRootDir    string                     `json:"drive_root_dir"`
@@ -231,6 +232,10 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 		reg = strings.TrimSpace(req.DefaultRegion)
 	}
 	nodeTypeNorm := strings.ToLower(strings.TrimSpace(req.NodeType))
+	reqRole := ""
+	if strings.TrimSpace(req.NodeRole) != "" {
+		reqRole = protocol.NormalizeRequestedNodeRole(req.NodeRole)
+	}
 	var caps protocol.NodeCapabilities
 	if nodeTypeNorm != "proxy" {
 		caps = protocol.NodeCapabilities{IPCare: true, ShellPilot: true}
@@ -241,6 +246,10 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 			caps.Firewall = false
 			caps.ProxyDeploy = false
 			caps.Mesh = false
+		}
+		if reqRole == protocol.NodeRoleDevice {
+			caps.Firewall = false
+			caps.ProxyDeploy = false
 		}
 	}
 	provReg := reg
@@ -262,6 +271,9 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 	if res.NodeType == "agent" {
 		tier := caps.PrivilegeTier()
 		_ = s.store.SetNodeCapabilities(s.cfg.TenantID, res.NodeID, caps, req.ProtectedLock, tier, req.SSHPort, req.SSHUser)
+		if reqRole != "" {
+			_ = s.store.SetNodeRole(s.cfg.TenantID, res.NodeID, reqRole)
+		}
 		res.PrivilegeTier = tier
 
 		if caps.Mesh && s.ipam != nil {

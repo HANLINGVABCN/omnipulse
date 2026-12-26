@@ -79,6 +79,7 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		var req struct {
 			Capabilities   protocol.NodeCapabilities `json:"capabilities"`
+			NodeRole       *string                   `json:"node_role,omitempty"`
 			ProtectedLock  *bool                     `json:"protected_lock,omitempty"`
 			SSHPort        *int                      `json:"ssh_port,omitempty"`
 			SSHUser        *string                   `json:"ssh_user,omitempty"`
@@ -104,6 +105,9 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.SetNodeCapabilities(s.cfg.TenantID, nodeID, req.Capabilities, locked, "", sshPort, sshUser); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if req.NodeRole != nil && strings.TrimSpace(*req.NodeRole) != "" {
+			_ = s.store.SetNodeRole(s.cfg.TenantID, nodeID, *req.NodeRole)
 		}
 		if err := s.applyIPCareCapabilityTransition(node, req.Capabilities.IPCare, req.IPCareRegionID, req.IPCareFeatures); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -168,6 +172,7 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		}
 		var req struct {
 			Alias        string  `json:"alias"`
+			NodeRole     *string `json:"node_role,omitempty"`
 			SSHUser      *string `json:"ssh_user"`
 			SSHPort      *int    `json:"ssh_port"`
 			DriveRootDir string  `json:"drive_root_dir"`
@@ -204,6 +209,9 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		if err := s.store.UpdateNodeMeta(s.cfg.TenantID, nodeID, alias, sshPort, sshUser); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
+		}
+		if req.NodeRole != nil && strings.TrimSpace(*req.NodeRole) != "" {
+			_ = s.store.SetNodeRole(s.cfg.TenantID, nodeID, *req.NodeRole)
 		}
 		if dRoot := strings.TrimSpace(req.DriveRootDir); dRoot != "" {
 			var rec storage.DriveInstanceRecord

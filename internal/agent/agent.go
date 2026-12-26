@@ -154,6 +154,7 @@ type Options struct {
 }
 
 func New(cfg *config.AgentConfig, opts Options) (*Agent, error) {
+	InitAndroidDNSFallback()
 	if opts.Version == "" {
 		opts.Version = "1.0.0"
 	}
@@ -1214,12 +1215,16 @@ func (a *Agent) masterDownloadURL(filename string) (string, error) {
 // handleSelfUpdate downloads the matching architecture binary directly from the connected Master /dl/ endpoint,
 // verifies its SHA256 digest strictly, atomically replaces the current executable, and restarts in-place via syscall.Exec.
 func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol.CommandPayload) {
+	goos := runtime.GOOS
 	arch := runtime.GOARCH
-	binName := fmt.Sprintf("omnipulse-linux-%s", arch)
-	expectedSHA := strings.TrimSpace(cmd.Params["sha256_"+arch])
+	binName := fmt.Sprintf("omnipulse-%s-%s", goos, arch)
+	expectedSHA := strings.TrimSpace(cmd.Params["sha256_"+goos+"_"+arch])
+	if expectedSHA == "" && goos == "linux" {
+		expectedSHA = strings.TrimSpace(cmd.Params["sha256_"+arch])
+	}
 	if expectedSHA == "" {
 		_ = a.sendMessage(protocol.MsgCommandAck, "", protocol.CommandAckPayload{
-			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: "missing sha256 for arch " + arch,
+			CommandID: cmdID, NodeID: a.cfg.NodeID, OK: false, Message: fmt.Sprintf("missing sha256 for %s/%s", goos, arch),
 		})
 		return
 	}
@@ -1435,6 +1440,34 @@ func (a *Agent) handleSelfUninstall(cmdID string) {
 		exePath = realPath
 	}
 	homeDir, _ := os.UserHomeDir()
+	// Termux self-uninstall
+	if DetectPlatformEnv() == "termux" && homeDir != "" {
+		termuxBase := filepath.Join(homeDir, ".omnipulse")
+		cleanCmd := fmt.Sprintf("sleep 1; rm -rf %q", termuxBase)
+		shellBin := "/bin/sh"
+		if p := strings.TrimSpace(os.Getenv("PREFIX")); p != "" {
+			if _, err := os.Stat(filepath.Join(p, "bin", "sh")); err == nil {
+				shellBin = filepath.Join(p, "bin", "sh")
+			}
+		}
+		c := exec.Command(shellBin, "-c", cleanCmd)
+		_ = c.Start()
+		os.Exit(0)
+	}
+	// macOS launchd self-uninstall
+	if runtime.GOOS == "darwin" && homeDir != "" {
+		if os.Geteuid() == 0 {
+			cleanCmd := "sleep 1; launchctl bootout system /Library/LaunchDaemons/com.omnipulse.agent.plist 2>/dev/null || true; rm -rf /Library/LaunchDaemons/com.omnipulse.agent.plist /etc/omnipulse /var/lib/omnipulse /usr/local/bin/omnipulse"
+			_ = exec.Command("/bin/sh", "-c", cleanCmd).Start()
+		} else {
+			plist := filepath.Join(homeDir, "Library", "LaunchAgents", "com.omnipulse.agent.plist")
+			base := filepath.Join(homeDir, ".local", "share", "omnipulse")
+			bin := filepath.Join(homeDir, ".local", "bin", "omnipulse")
+			cleanCmd := fmt.Sprintf("sleep 1; launchctl unload -w %q 2>/dev/null || true; rm -rf %q %q %q", plist, plist, base, bin)
+			_ = exec.Command("/bin/sh", "-c", cleanCmd).Start()
+		}
+		os.Exit(0)
+	}
 	userBase := filepath.Join(homeDir, ".local", "share", "omnipulse")
 	userBin := filepath.Join(homeDir, ".local", "bin", "omnipulse")
 	userUnit := filepath.Join(homeDir, ".config", "systemd", "user", "omnipulse-agent.service")

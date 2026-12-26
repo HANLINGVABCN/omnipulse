@@ -218,6 +218,40 @@ func (s *Store) SetNodeProtectedLock(tenantID, nodeID string, locked bool) error
 	return nil
 }
 
+func (s *Store) SetNodeRole(tenantID, nodeID, role string) error {
+	norm := protocol.NormalizeRequestedNodeRole(role)
+	res, err := s.db.Exec(`UPDATE nodes SET node_role=?, config_revision=config_revision+1 WHERE tenant_id=? AND node_id=?`, norm, tenantID, nodeID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// ResolveAutoNodeRole finalizes a node whose role is "auto" upon first heartbeat based on its detected platform_env:
+// Termux / macOS / WSL2 default to "device"; standard Linux VPS defaults to "server".
+func (s *Store) ResolveAutoNodeRole(tenantID, nodeID, platformEnv string) (string, bool, error) {
+	var cur string
+	row := s.db.QueryRow(`SELECT node_role FROM nodes WHERE tenant_id=? AND node_id=?`, tenantID, nodeID)
+	if err := row.Scan(&cur); err != nil {
+		return "", false, err
+	}
+	if strings.ToLower(strings.TrimSpace(cur)) != protocol.NodeRoleAuto {
+		return protocol.NormalizeNodeRole(cur), false, nil
+	}
+	target := protocol.NodeRoleServer
+	switch strings.ToLower(strings.TrimSpace(platformEnv)) {
+	case "termux", "darwin", "wsl":
+		target = protocol.NodeRoleDevice
+	}
+	if _, err := s.db.Exec(`UPDATE nodes SET node_role=? WHERE tenant_id=? AND node_id=?`, target, tenantID, nodeID); err != nil {
+		return "", false, err
+	}
+	return target, true, nil
+}
+
 func (s *Store) UpdateNodeMeta(tenantID, nodeID, alias string, sshPort int, sshUser string) error {
 	if sshPort < 0 || sshPort > 65535 {
 		sshPort = 0

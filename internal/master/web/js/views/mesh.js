@@ -1,4 +1,5 @@
 import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js?v=81';
+import { renderPlatformRoleBadges, renderUnsupportedNodesDrawer, splitNodesByModuleSupport } from '../capabilities.js?v=1';
 
 let selectedMeshNodeID = '';
 
@@ -149,7 +150,8 @@ function summarizeMeshConn(n, allNodes) {
   return { state: 'isolated', badgeCls: 'warn', label: '⚠️ 仅本机运行', sub: reason, peers, bestPeer, relays };
 }
 
-function renderMeshOverview(container, data, nodes) {
+function renderMeshOverview(container, data, allNodes) {
+  const { supported: nodes, unsupported: hiddenNodes } = splitNodesByModuleSupport(allNodes, 'mesh');
   const defMode = data.default_ip_mode || 'ipam';
   const curSubnet = data.subnet || '10.66.0.0/16';
   const curNetName = data.network_name || 'omnipulse-net';
@@ -223,6 +225,7 @@ function renderMeshOverview(container, data, nodes) {
               <tr class="mesh-node-row" data-open-node="${esc(n.node_id)}" style="cursor:pointer">
                 <td>
                   <a class="row-link" data-nav href="/mesh/${encodeURIComponent(n.node_id)}">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.node_id)}</a>
+                  ${renderPlatformRoleBadges(n)}
                   <div class="muted mono" style="font-size:11px">
                     ${(() => {
                       const v4 = n.public_ipv4 || '';
@@ -275,6 +278,7 @@ function renderMeshOverview(container, data, nodes) {
         </table>
       </div>
     </div>
+    ${renderUnsupportedNodesDrawer(hiddenNodes, '私有组网')}
   `;
 
   document.getElementById('btnCopyMeshSec').onclick = () => copyText(document.getElementById('meshSecret').value);
@@ -708,6 +712,7 @@ function renderMeshNodeDetail(container, data, n) {
         </table>
       </div>
     </div>
+    ${renderUnsupportedNodesDrawer(hiddenNodes, '私有组网')}
   `;
 
   // Back link uses real <a data-nav href="/mesh">.

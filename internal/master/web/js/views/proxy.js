@@ -1,4 +1,5 @@
 import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js?v=81';
+import { renderUnsupportedNodesDrawer, splitNodesByModuleSupport } from '../capabilities.js?v=1';
 import { renderQRSvg } from '../qrcode.js?v=79';
 import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js?v=94';
 import {
@@ -128,6 +129,10 @@ function renderEnvBadges(sm, natRange, natCfg = null, publicIPv6 = '') {
       badges.push(`<span class="badge ok">sing-box 已安装</span>`);
     } else {
       badges.push(`<span class="badge">sing-box 未安装 (0占用)</span>`);
+    }
+    if (sm.has_tsubasa) {
+      const tLabel = sm.tsubasa_version ? `Tsubasa v${sm.tsubasa_version}${sm.tsubasa_fec ? ' · ' + sm.tsubasa_fec : ''}` : 'Tsubasa 已安装';
+      badges.push(`<span class="badge accent mono" title="wire protocol v${sm.tsubasa_wire_proto || '?'}">${esc(tLabel)}</span>`);
     }
   } else {
     if (natSum.short) {
@@ -281,6 +286,7 @@ function getProtoBadge(protoID) {
     case 'vmess_ws': return `<span class="badge">可套 CDN</span>`;
     case 'trojan': return `<span class="badge">兼容性好</span>`;
     case 'socks5': return `<span class="badge warn">无加密</span>`;
+    case 'tsubasa': return `<span class="badge accent">FEC 抗丢包</span>`;
     default: return '';
   }
 }
@@ -294,6 +300,7 @@ function getProtoPlainDesc(p) {
     case 'vmess_ws': return '兼容老客户端，支持套 Cloudflare CDN 中转';
     case 'trojan': return '标准 HTTPS 伪装，全平台客户端兼容性最好';
     case 'socks5': return '标准带账号密码的代理入口（无 TLS 加密）';
+    case 'tsubasa': return '独立进程 FEC 抗丢包 + 多路径 UDP 隧道（需 root + TUN，适配 Yamabiko 客户端）';
     default: return p.description || '';
   }
 }
@@ -499,6 +506,91 @@ function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
       `;
     }
 
+    case 'tsubasa': {
+      const tsubSup = natCtx.moduleSupport?.tsubasa;
+      const tsubUnsupported = tsubSup && tsubSup.supported === false;
+      const tDis = (locked || tsubUnsupported) ? 'disabled' : '';
+      const portEndVal = spec.port_end > 0 ? spec.port_end : (curPort ? Math.min(Number(curPort) + 7, 65535) : '');
+      const tunAddr = spec.tun_addr || '10.99.0.1/24';
+      const connWin = spec.conn_window || '64M';
+      const obfsPref = spec.obfs_prefix || 'tls';
+      const maxRate = spec.max_rate || '';
+      const extraArgs = spec.extra_args || '';
+      const prt = natCtx.proxyRuntime || {};
+      const verBadge = prt.tsubasa_version
+        ? `<span class="badge ok mono">v${esc(prt.tsubasa_version)}</span>`
+        : `<span class="badge">首次开启自动下载校验</span>`;
+      const wireBadge = prt.tsubasa_wire_proto
+        ? `<span class="badge accent mono" title="客户端 Yamabiko 需与服务端 wire protocol 兼容">wire v${prt.tsubasa_wire_proto}</span>`
+        : '';
+      const fecBadge = prt.tsubasa_fec
+        ? `<span class="badge mono" title="当前 CPU 硬件 FEC 加速指令集">FEC ${esc(prt.tsubasa_fec)}</span>`
+        : '';
+
+      return `
+        ${tsubUnsupported ? `
+          <div class="callout-danger" style="margin:0;padding:7px 10px;font-size:11.5px">
+            🚫 <strong>当前节点不支持 Tsubasa：</strong>${esc(tsubSup.reason || '缺少 root 或 /dev/net/tun 权限')}
+          </div>
+        ` : ''}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:6px 9px;border-radius:var(--ui-radius-sm);background:var(--ui-surface-2);border:1px solid var(--ui-border);font-size:11.5px">
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+            <span>内核状态：</span>${verBadge}${wireBadge}${fecBadge}
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn sm" id="btnNodeTsubasaUpgrade" ${tDis} title="从控制中枢 / 上游热更新 tsubasa-tun（自动备份 .bak 并启动自检，失败自动回滚）">⬆️ 热更内核</button>
+            <button type="button" class="btn sm" id="btnNodeTsubasaRollback" ${tDis} title="恢复上次备份的 tsubasa-tun.bak 并重启">↩️ 回滚</button>
+          </div>
+        </div>
+        <div class="proxy-row-2">
+          ${portField}
+          <div class="proxy-field">
+            <label><span>UDP 结束端口</span><span class="proxy-field-tag">默认 8 端口多路径</span></label>
+            <input class="input mono proxy-mini-input proto-tsubasa-portend" data-proto="${esc(p.id)}" type="number" min="1" max="65535" value="${portEndVal}" placeholder="留空自动 +7 (单端口填与起始相同)" ${tDis}>
+          </div>
+        </div>
+        <div class="proxy-row-2">
+          <div class="proxy-field">
+            <label><span>混淆伪装模式</span><span class="proxy-field-tag">推荐 TLS 前缀</span></label>
+            <select class="input proxy-mini-input proto-tsubasa-obfs" data-proto="${esc(p.id)}" ${tDis}>
+              <option value="tls" ${obfsPref === 'tls' ? 'selected' : ''}>TLS 前缀混淆 (-obfs -obfs-prefix tls)</option>
+              <option value="quic" ${obfsPref === 'quic' ? 'selected' : ''}>QUIC 浏览器伪装 (分享链接带 look=quic)</option>
+              <option value="none" ${obfsPref === 'none' ? 'selected' : ''}>关闭混淆 (none)</option>
+            </select>
+          </div>
+          <div class="proxy-field">
+            <label><span>连接窗口 (-conn-window)</span><span class="proxy-field-tag">推荐 64M</span></label>
+            <select class="input mono proxy-mini-input proto-tsubasa-window" data-proto="${esc(p.id)}" ${tDis}>
+              <option value="32M" ${connWin === '32M' ? 'selected' : ''}>32M (低内存 512M 机)</option>
+              <option value="64M" ${connWin === '64M' ? 'selected' : ''}>64M (推荐默认)</option>
+              <option value="128M" ${connWin === '128M' ? 'selected' : ''}>128M (高延迟大带宽)</option>
+              <option value="256M" ${connWin === '256M' ? 'selected' : ''}>256M (超大带宽)</option>
+            </select>
+          </div>
+        </div>
+        <details class="proxy-adv-box">
+          <summary>高级参数（TUN 网段 / 限速 / 上游新参数透传）</summary>
+          <div class="proxy-adv-body">
+            <div class="proxy-row-2">
+              <div class="proxy-field">
+                <label><span>TUN 虚拟网段 (-tun-addr)</span><span class="proxy-field-tag">tsub0</span></label>
+                <input class="input mono proxy-mini-input proto-tsubasa-tunaddr" data-proto="${esc(p.id)}" value="${esc(tunAddr)}" placeholder="10.99.0.1/24" ${tDis}>
+              </div>
+              <div class="proxy-field">
+                <label><span>限速上限 (-max-rate)</span><span class="proxy-field-tag">可选</span></label>
+                <input class="input mono proxy-mini-input proto-tsubasa-maxrate" data-proto="${esc(p.id)}" value="${esc(maxRate)}" placeholder="例如 500M，留空不限" ${tDis}>
+              </div>
+            </div>
+            <div class="proxy-field">
+              <label><span>透传附加 CLI 参数</span><span class="proxy-field-tag">兼容上游高频更新</span></label>
+              <input class="input mono proxy-mini-input proto-tsubasa-extra" data-proto="${esc(p.id)}" value="${esc(extraArgs)}" placeholder="例如：-mtu 1380 -fec-min 1（直接透传给 tsubasa-tun）" ${tDis}>
+              <div class="proxy-hint">上游新增参数无需等面板发版，可在此直接透传；防火墙已自动按 UDP 端口段联动放行。</div>
+            </div>
+          </div>
+        </details>
+      `;
+    }
+
     default:
       return portField;
   }
@@ -582,9 +674,147 @@ function collectProtocolPayload(container, proto, transport, natCtx) {
     if (!payload.tls_enabled) {
       payload.cert_id = '';
     }
+  } else if (proto === 'tsubasa') {
+    const peRaw = (container.querySelector(`.proto-tsubasa-portend[data-proto="${proto}"]`)?.value || '').trim();
+    if (peRaw !== '') {
+      const pe = Number(peRaw);
+      if (!Number.isInteger(pe) || pe < port || pe > 65535 || (pe - port + 1) > 64) {
+        throw new Error(`Tsubasa UDP 结束端口须在 ${port}~${Math.min(port + 63, 65535)} 之间（最多 64 个连续端口）`);
+      }
+      payload.port_end = pe;
+    }
+    const tunEl = container.querySelector(`.proto-tsubasa-tunaddr[data-proto="${proto}"]`);
+    if (tunEl && tunEl.value.trim()) payload.tun_addr = tunEl.value.trim();
+    const winEl = container.querySelector(`.proto-tsubasa-window[data-proto="${proto}"]`);
+    if (winEl && winEl.value.trim()) payload.conn_window = winEl.value.trim();
+    const obfsEl = container.querySelector(`.proto-tsubasa-obfs[data-proto="${proto}"]`);
+    if (obfsEl) payload.obfs_prefix = obfsEl.value;
+    const mrEl = container.querySelector(`.proto-tsubasa-maxrate[data-proto="${proto}"]`);
+    if (mrEl) payload.max_rate = mrEl.value.trim();
+    const exEl = container.querySelector(`.proto-tsubasa-extra[data-proto="${proto}"]`);
+    if (exEl) payload.extra_args = exEl.value.trim();
   }
 
   return payload;
+}
+
+async function openTsubasaKernelModal(onDone) {
+  const card = showModal(`
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <h3 style="margin:0">⚡ Tsubasa 内核版本管理与热更新</h3>
+      <div class="btn-row">
+        <button type="button" class="btn sm" id="tkCheckRemote">🔍 检查上游最新</button>
+        <button type="button" class="btn sm" id="tkClose">关闭</button>
+      </div>
+    </div>
+    <div id="tkBody" class="muted" style="padding:16px 0">正在读取中枢与全网节点 Tsubasa 内核版本...</div>
+  `);
+  card.style.maxWidth = '740px';
+  card.querySelector('#tkClose').onclick = closeModal;
+
+  const load = async (checkRemote = false) => {
+    const body = card.querySelector('#tkBody');
+    body.innerHTML = `<div class="muted" style="padding:14px 0">${checkRemote ? '正在连接 GitHub (AFK-in-RL/tsubasa) 检查最新 Release...' : '正在读取内核信息...'}</div>`;
+    try {
+      const st = await api(`/api/proxy/tsubasa/version${checkRemote ? '?check_remote=1' : ''}`);
+      const remote = st.remote || null;
+      const defaultVer = remote?.version || st.cached_version || st.default_version || '312.25';
+      const nodesList = Array.isArray(st.nodes) ? st.nodes : [];
+      const b64 = st.binaries?.amd64 || {};
+      const barm = st.binaries?.arm64 || {};
+
+      body.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
+            <span class="badge ${st.cached_version ? 'ok' : ''}">中枢已缓存：${esc(st.cached_version ? 'v' + st.cached_version : '未缓存（节点按需拉取）')}</span>
+            ${st.cached_wire_proto ? `<span class="badge accent mono">wire protocol v${st.cached_wire_proto}</span>` : ''}
+            <span class="badge mono">amd64: ${b64.available ? '✓ ' + esc(b64.short_sha || '') : '未缓存'}</span>
+            <span class="badge mono">arm64: ${barm.available ? '✓ ' + esc(barm.short_sha || '') : '未缓存'}</span>
+            ${remote ? `<span class="badge ok">上游最新：${esc(remote.tag)}</span>` : ''}
+          </div>
+          ${st.remote_error ? `<div class="callout-warn" style="margin:0;font-size:12px">检查上游失败：${esc(st.remote_error)}</div>` : ''}
+          ${st.wire_mismatch ? `<div class="callout-danger" style="margin:0;font-size:12px">⚠️ 检测到不同节点的 <strong>wire protocol</strong> 版本不一致！协议主版本变更时需同步升级 Yamabiko 客户端。</div>` : ''}
+
+          <div style="padding:10px 12px;border-radius:var(--ui-radius-sm);background:var(--ui-surface-2);border:1px solid var(--ui-border);display:flex;flex-direction:column;gap:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <label style="font-size:12px;white-space:nowrap">目标版本号：</label>
+              <input id="tkTargetVer" class="input mono sm" style="width:150px" value="${esc(defaultVer)}" placeholder="留空拉取最新">
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                <input type="checkbox" id="tkPushNodes" checked>
+                <span>下载并 SHA256 校验后，自动滚动热更所有在线 Tsubasa 节点（带 .bak 自检回滚）</span>
+              </label>
+            </div>
+            <div class="btn-row" style="justify-content:flex-end">
+              <button type="button" class="btn sm primary" id="tkDoUpgrade">⬆️ 下载校验并热更新</button>
+            </div>
+            <div id="tkUpgradeOut" style="display:none;font-size:12px;padding:7px 10px;border-radius:6px;white-space:pre-wrap"></div>
+          </div>
+
+          <div>
+            <div style="font-size:12px;font-weight:600;margin-bottom:6px">全网 Tsubasa 节点运行状态 (${nodesList.length})</div>
+            ${nodesList.length === 0 ? `<div class="muted" style="font-size:12px">暂无已安装或已启用 Tsubasa 的节点</div>` : `
+              <div class="table-wrap"><table class="table">
+                <thead><tr><th>节点</th><th>状态</th><th>版本 / Wire</th><th>硬件 FEC</th><th>UDP 端口段</th></tr></thead>
+                <tbody>
+                  ${nodesList.map(n => `
+                    <tr>
+                      <td><strong>${esc(n.alias || n.node_id)}</strong></td>
+                      <td>${n.running ? `<span class="badge ok">● 运行中</span>` : (n.enabled ? `<span class="badge warn">未运行</span>` : `<span class="badge">已停用</span>`)}</td>
+                      <td class="mono">${n.version ? `v${esc(n.version)}` : '-'}${n.wire_proto ? ` <span class="badge accent">wire v${n.wire_proto}</span>` : ''}</td>
+                      <td class="mono">${n.fec ? `<span class="badge">${esc(n.fec)}</span>` : '-'}</td>
+                      <td class="mono">${esc(n.port_range || '-')}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table></div>
+            `}
+          </div>
+        </div>
+      `;
+
+      const upBtn = body.querySelector('#tkDoUpgrade');
+      const upOut = body.querySelector('#tkUpgradeOut');
+      if (upBtn) {
+        upBtn.onclick = async () => {
+          const ver = (body.querySelector('#tkTargetVer')?.value || '').trim();
+          const push = !!body.querySelector('#tkPushNodes')?.checked;
+          upBtn.disabled = true;
+          upBtn.textContent = '⏳ 正在下载、SHA256 校验并推送...';
+          upOut.style.display = 'block';
+          upOut.style.background = 'var(--ui-surface)';
+          upOut.style.color = 'var(--ui-text)';
+          upOut.textContent = '正在从 GitHub 下载 amd64 & arm64 发行包并校验 SHA256SUMS，请稍候...';
+          try {
+            const res = await api('/api/proxy/tsubasa/upgrade', {
+              method: 'POST',
+              json: { version: ver, push_nodes: push },
+              timeoutMs: 240000,
+            });
+            const lines = [`✓ 中枢已缓存并校验 Tsubasa v${res.version}${res.wire_proto ? ` (wire v${res.wire_proto})` : ''}`];
+            if (res.wire_changed) {
+              lines.push('⚠️ 注意：Wire Protocol 主版本发生变化，请同步更新客户端 Yamabiko！');
+            }
+            for (const nr of (res.node_results || [])) {
+              lines.push(nr.ok ? `  ✓ ${nr.node_id}: 热更新并通过启动自检` : `  ✕ ${nr.node_id}: ${nr.error}`);
+            }
+            upOut.style.color = 'var(--ui-ok)';
+            upOut.textContent = lines.join('\n');
+            toast(`Tsubasa v${res.version} 热更新流程完成`, 'ok');
+            if (onDone) onDone();
+          } catch (err) {
+            upOut.style.color = 'var(--ui-danger)';
+            upOut.textContent = '✕ ' + err.message;
+            upBtn.disabled = false;
+            upBtn.textContent = '⬆️ 下载校验并热更新';
+          }
+        };
+      }
+    } catch (err) {
+      body.innerHTML = `<div class="callout-danger">${esc(err.message)}</div>`;
+    }
+  };
+  card.querySelector('#tkCheckRemote').onclick = () => load(true);
+  load(false);
 }
 
 export async function renderProxyView(container, ctx = {}) {
@@ -636,7 +866,8 @@ export async function renderProxyView(container, ctx = {}) {
 
 async function renderProxyNodeList(container, ctx, customNav) {
   const ov = await api('/api/proxy/overview');
-  const nodes = Array.isArray(ov.nodes) ? ov.nodes : [];
+  const rawNodes = Array.isArray(ov.nodes) ? ov.nodes : [];
+  const { supported: nodes, unsupported: hiddenNodes } = splitNodesByModuleSupport(rawNodes, 'proxy_deploy');
   const sub = ov.sub_urls || {};
   const totalActive = nodes.reduce((s, n) => s + (n.active_count || 0), 0);
   const cnLockedCount = nodes.filter(n => n.ip_health && n.ip_health.cn_locked).length;
@@ -645,12 +876,14 @@ async function renderProxyNodeList(container, ctx, customNav) {
     <div class="page-head">
       <div>
         <div class="page-title">代理协议部署（节点列表）</div>
-        <div class="page-desc">已联动 IP 养护风险评估与主控证书库；内置防 BT / 内网隔离安全路由，支持一键复制「纯净订阅」（自动剔除 Google 送中节点）</div>
+        <div class="page-desc">已联动 IP 养护风险评估与主控证书库；内置防 BT / 内网隔离安全路由，支持一键复制「纯净订阅」与独立 Tsubasa (Yamabiko) 抗丢包订阅</div>
       </div>
       <div class="btn-row" style="flex-wrap:wrap">
         <button class="btn sm accent" id="btnOpenCustomProxy" title="自由拖拽编排多套自定义订阅、导入外部代理、搭建链式代理并选机测速">🧩 自定义节点链接</button>
+        <button class="btn sm" id="btnOpenTsubasaMgr" title="检查 AFK-in-RL/tsubasa 最新版、SHA256 校验缓存并滚动热更新全部节点">⚡ Tsubasa 内核</button>
         <button class="btn sm primary" id="btnSubCleanB64" title="自动过滤 Google 送中/CN 锁定节点">复制纯净 Base64 订阅</button>
         <button class="btn sm primary" id="btnSubCleanClash" title="自动过滤 Google 送中/CN 锁定节点">复制纯净 Clash 订阅</button>
+        <button class="btn sm" id="btnSubTsubasa" title="复制独立 tsubasa:// 订阅（专供 Yamabiko 客户端导入，不污染 Clash）">Tsubasa 订阅</button>
         <button class="btn sm" id="btnSubB64">全量 Base64</button>
         <button class="btn sm" id="btnSubClash">全量 Clash</button>
         <button class="btn sm" id="btnSubRaw">Raw 链接池</button>
@@ -692,6 +925,7 @@ async function renderProxyNodeList(container, ctx, customNav) {
               </div>
 
               ${prt && prt.last_err ? `<div style="color:var(--ui-danger);font-size:11.5px;margin-bottom:8px">⚠️ sing-box: ${esc(prt.last_err)}</div>` : ''}
+              ${prt && prt.tsubasa_last_err ? `<div style="color:var(--ui-danger);font-size:11.5px;margin-bottom:8px">⚠️ tsubasa: ${esc(prt.tsubasa_last_err)}</div>` : ''}
 
               <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--ui-muted)">
                 <span class="mono">${ports.length ? '监听端口: ' + ports.join(', ') : '未开启任何代理协议'}</span>
@@ -702,11 +936,14 @@ async function renderProxyNodeList(container, ctx, customNav) {
         }).join('')}
       </div>
     `}
+    ${renderUnsupportedNodesDrawer(hiddenNodes, '代理协议')}
   `;
 
   document.getElementById('btnOpenCustomProxy').onclick = () => customNav.openCustomManager();
+  document.getElementById('btnOpenTsubasaMgr').onclick = () => openTsubasaKernelModal(() => renderProxyNodeList(container, ctx, customNav));
   document.getElementById('btnSubCleanB64').onclick = () => copyText(sub.clean_base64 || sub.base64 || '');
   document.getElementById('btnSubCleanClash').onclick = () => copyText(sub.clean_clash || sub.clash || '');
+  document.getElementById('btnSubTsubasa').onclick = () => copyText(sub.tsubasa || '');
   document.getElementById('btnSubB64').onclick = () => copyText(sub.base64 || '');
   document.getElementById('btnSubClash').onclick = () => copyText(sub.clash || '');
   document.getElementById('btnSubRaw').onclick = () => copyText(sub.raw || '');
@@ -740,17 +977,20 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     sshPort: Number(nodeData.ssh_port || 0),
     inbs,
     protocols: cat.protocols || [],
+    moduleSupport: nodeData.module_support || {},
+    proxyRuntime: nodeData.proxy_runtime || null,
   };
-  const renderActiveEndpointSummary = (rec, ep) => {
+  const renderActiveEndpointSummary = (rec, ep, spec = null) => {
     const connHost = ep?.connect_host || resolveEffectiveHostLocal(natCfg, natCtx.publicIPv4, natCtx.publicIPv6, natCtx.effectiveHost);
     const connPort = ep?.connect_port || rec.listen_port;
+    const rangeSuffix = (spec && spec.port_end > rec.listen_port) ? `-${spec.port_end}` : '';
     let html = '';
     if (ep?.is_mapped) {
-      html += `<span title="本机 sing-box 监听端口 ${rec.listen_port}，公网客户端连接 ${esc(fmtHostPort(connHost, connPort))}">内网 <strong class="mono">:${rec.listen_port}</strong> → 公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}</strong></span>`;
+      html += `<span title="本机监听端口 ${rec.listen_port}${rangeSuffix}，公网客户端连接 ${esc(fmtHostPort(connHost, connPort))}">内网 <strong class="mono">:${rec.listen_port}${rangeSuffix}</strong> → 公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}</strong></span>`;
     } else if (ep && (ep.entry_source === 'nat_custom' || ep.entry_source === 'nat_ipv6')) {
-      html += `<span>公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}</strong></span>`;
+      html += `<span>公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}${rangeSuffix}</strong></span>`;
     } else {
-      html += `<span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}</strong></span>`;
+      html += `<span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}${rangeSuffix}</strong></span>`;
     }
     if (ep?.nat_conflict) {
       html += `<span class="badge danger" title="该内网端口的 TCP 与 UDP 映射到了不同外网端口">⚠️ 映射冲突</span>`;
@@ -824,13 +1064,16 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
         const curPort = (rec && rec.listen_port) ? rec.listen_port : '';
         const transport = (p.transport || 'tcp').toLowerCase();
         const fwOpened = curPort && (fwStrict ? isPortCovered(strictExemptPorts, curPort, transport) : isPortCovered(pubPorts, curPort, transport));
+        const protoUnsup = p.id === 'tsubasa' && natCtx.moduleSupport?.tsubasa?.supported === false;
+        const protoUnsupReason = protoUnsup ? (natCtx.moduleSupport.tsubasa.reason || '当前节点不支持 Tsubasa') : '';
+        const protoDis = (locked || protoUnsup) ? 'disabled' : '';
 
         return `
-          <div class="proxy-list-row ${isOn ? 'is-on' : ''}" data-proto-card="${esc(p.id)}">
+          <div class="proxy-list-row ${isOn ? 'is-on' : ''}" data-proto-card="${esc(p.id)}" ${protoUnsup ? `title="${esc(protoUnsupReason)}"` : ''}>
             <div class="proxy-list-main">
               <div class="proxy-list-left">
-                <label class="switch" style="flex-shrink:0">
-                  <input type="checkbox" class="proto-toggle" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${isOn ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+                <label class="switch" style="flex-shrink:0" ${protoUnsup ? `title="${esc(protoUnsupReason)}"` : ''}>
+                  <input type="checkbox" class="proto-toggle" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${isOn ? 'checked' : ''} ${protoDis}>
                   <span class="slider"></span>
                 </label>
                 <div class="proxy-list-meta">
@@ -841,10 +1084,12 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
                   </div>
                   <div class="proxy-list-summary">
                     ${isOn ? `
-                      ${renderActiveEndpointSummary(rec, ep)}
+                      ${renderActiveEndpointSummary(rec, ep, spec)}
                       ${spec.sni ? `<span>· SNI <code class="mono">${esc(spec.sni)}</code></span>` : ''}
                       ${spec.cert_trusted ? `<span class="badge ok">🔒 真证书</span>` : ''}
                       ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR</span>` : ''}
+                      ${p.id === 'tsubasa' && prt?.tsubasa_fec ? `<span class="badge accent mono">${esc(prt.tsubasa_fec)}</span>` : ''}
+                      ${p.id === 'tsubasa' && prt?.tsubasa_wire_proto ? `<span class="badge mono">wire v${prt.tsubasa_wire_proto}</span>` : ''}
                       ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '白名单未放行' : '待放行'}</span>`) : ''}
                     ` : `
                       <span>${esc(getProtoPlainDesc(p))}</span>
@@ -860,7 +1105,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
                   </button>
                   <button type="button" class="btn sm primary proto-copy" data-uri="${esc(rec.share_uri)}">复制链接</button>
                 ` : `
-                  <button type="button" class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${locked ? 'disabled' : ''}>检测并开启</button>
+                  <button type="button" class="btn sm primary proto-open-btn" data-proto="${esc(p.id)}" data-transport="${esc(transport)}" ${protoDis} ${protoUnsup ? `title="${esc(protoUnsupReason)}"` : ''}>${protoUnsup ? '不支持' : '检测并开启'}</button>
                 `}
                 <button type="button" class="btn sm proxy-row-expand-btn" data-drawer="proto:${esc(p.id)}">⚙️ 配置</button>
               </div>
@@ -953,9 +1198,11 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
               <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--ui-border)">
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;flex-wrap:wrap;gap:6px">
                   <span style="display:flex;align-items:center;flex-wrap:wrap;gap:5px">
-                    ${renderActiveEndpointSummary(rec, ep)}
+                    ${renderActiveEndpointSummary(rec, ep, spec)}
                     ${spec.cert_trusted ? `<span class="badge ok">🔒 真证书</span>` : ''}
                     ${p.id === 'hysteria2' && spec.ignore_client_bandwidth !== false ? `<span class="badge ok">BBR</span>` : ''}
+                    ${p.id === 'tsubasa' && prt?.tsubasa_fec ? `<span class="badge accent mono">${esc(prt.tsubasa_fec)}</span>` : ''}
+                    ${p.id === 'tsubasa' && prt?.tsubasa_wire_proto ? `<span class="badge mono">wire v${prt.tsubasa_wire_proto}</span>` : ''}
                     ${fwTakeover ? (fwOpened ? `<span class="badge ok">${fwStrict ? '白名单已放行' : '防火墙已放行'}</span>` : `<span class="badge warn">${fwStrict ? '白名单未放行' : '待放行'}</span>`) : ''}
                   </span>
                   <div class="btn-row">
@@ -1058,6 +1305,12 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     ${prt && prt.last_err ? `
       <div class="callout-danger">
         ⚠️ <strong>sing-box 运行异常</strong>：<div class="code-box" style="margin-top:6px;font-size:11.5px">${esc(prt.last_err)}</div>
+      </div>
+    ` : ''}
+
+    ${prt && prt.tsubasa_last_err ? `
+      <div class="callout-danger">
+        ⚠️ <strong>Tsubasa 隧道运行异常</strong>：<div class="code-box" style="margin-top:6px;font-size:11.5px">${esc(prt.tsubasa_last_err)}</div>
       </div>
     ` : ''}
 
@@ -1393,7 +1646,8 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     const isSameActivePort = !!(isApplyExisting && prevRec && prevRec.enabled && prevRec.listen_port === port);
 
     try {
-      const chk = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/check-port?port=${port}&proto=${encodeURIComponent(transport)}&exclude_proto=${encodeURIComponent(proto)}`);
+      const peParam = payload.port_end > port ? `&port_end=${payload.port_end}` : '';
+      const chk = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/check-port?port=${port}${peParam}&proto=${encodeURIComponent(transport)}&exclude_proto=${encodeURIComponent(proto)}`);
       if (chk.in_use && !isSameActivePort) {
         if (chk.occupied_by_proxy && chk.occupied_protocol) {
           const occProto = chk.occupied_protocol;
@@ -1665,4 +1919,47 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   container.querySelectorAll('.proto-copy').forEach(btn => {
     btn.onclick = () => copyText(btn.dataset.uri);
   });
+
+  const btnTsubUp = document.getElementById('btnNodeTsubasaUpgrade');
+  if (btnTsubUp) {
+    btnTsubUp.onclick = async () => {
+      const orig = btnTsubUp.textContent;
+      btnTsubUp.disabled = true;
+      btnTsubUp.textContent = '⏳ 热更自检中...';
+      try {
+        const res = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/tsubasa/upgrade`, {
+          method: 'POST',
+          timeoutMs: 180000,
+        });
+        const inf = res?.info || {};
+        toast(`Tsubasa 内核已热更至 v${inf.version || '?'}${inf.fec ? ' (' + inf.fec + ')' : ''} 并通过自检`, 'ok');
+        renderProxyView(container, ctx);
+      } catch (err) {
+        btnTsubUp.disabled = false;
+        btnTsubUp.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
+  const btnTsubRb = document.getElementById('btnNodeTsubasaRollback');
+  if (btnTsubRb) {
+    btnTsubRb.onclick = async () => {
+      if (!confirm('确定将该节点的 tsubasa-tun 回滚到上次备份的 .bak 版本吗？')) return;
+      const orig = btnTsubRb.textContent;
+      btnTsubRb.disabled = true;
+      btnTsubRb.textContent = '⏳ 回滚中...';
+      try {
+        const res = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/tsubasa/rollback`, {
+          method: 'POST',
+        });
+        const inf = res?.info || {};
+        toast(`已回滚至 Tsubasa v${inf.version || '?'}`, 'ok');
+        renderProxyView(container, ctx);
+      } catch (err) {
+        btnTsubRb.disabled = false;
+        btnTsubRb.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
 }

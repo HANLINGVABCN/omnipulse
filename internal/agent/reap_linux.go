@@ -21,7 +21,7 @@ import (
 func reapExecInheritedChildren(dataDir string, logger *slog.Logger) {
 	preserved := make(map[int]string)
 	if strings.TrimSpace(dataDir) != "" {
-		for _, name := range []string{"easytier", "singbox", "caddy"} {
+		for _, name := range []string{"easytier", "singbox", "tsubasa", "caddy"} {
 			if st, ok := procadopt.ReadState(procadopt.StatePath(dataDir, name)); ok && st.PID > 1 {
 				if procadopt.VerifyAlive(st.PID, st.BinPath) {
 					preserved[st.PID] = name
@@ -74,6 +74,7 @@ func reapExecInheritedChildren(dataDir string, logger *slog.Logger) {
 		cmdLine := strings.ReplaceAll(string(cmdRaw), "\x00", " ")
 		if !strings.Contains(cmdLine, "easytier-core") &&
 			!strings.Contains(cmdLine, "sing-box") &&
+			!strings.Contains(cmdLine, "tsubasa-tun") &&
 			!strings.Contains(cmdLine, "webdav-fm") {
 			continue
 		}

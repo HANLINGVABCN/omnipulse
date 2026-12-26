@@ -268,6 +268,44 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 							BodyBase64: base64.StdEncoding.EncodeToString(outBytes),
 						}
 					}
+				} else if req.Method == "tsubasa_upgrade" && a.proxyMgr != nil {
+					if a.isProtectedLocked() {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "节点已开启高敏保护锁，拒绝热更 Tsubasa 内核"}
+					} else {
+						uCtx, uCancel := context.WithTimeout(ctx, 180*time.Second)
+						info, uErr := a.proxyMgr.UpgradeTsubasa(uCtx)
+						uCancel()
+						go func() { _ = a.sendHeartbeat() }()
+						if uErr != nil {
+							resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: uErr.Error()}
+						} else {
+							outBytes, _ := json.Marshal(map[string]any{"ok": true, "info": info})
+							resp = protocol.RPCResponsePayload{
+								RequestID:  req.RequestID,
+								OK:         true,
+								BodyBase64: base64.StdEncoding.EncodeToString(outBytes),
+							}
+						}
+					}
+				} else if req.Method == "tsubasa_rollback" && a.proxyMgr != nil {
+					if a.isProtectedLocked() {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "节点已开启高敏保护锁，拒绝回滚 Tsubasa 内核"}
+					} else {
+						rCtx, rCancel := context.WithTimeout(ctx, 30*time.Second)
+						info, rErr := a.proxyMgr.RollbackTsubasa(rCtx)
+						rCancel()
+						go func() { _ = a.sendHeartbeat() }()
+						if rErr != nil {
+							resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: rErr.Error()}
+						} else {
+							outBytes, _ := json.Marshal(map[string]any{"ok": true, "info": info})
+							resp = protocol.RPCResponsePayload{
+								RequestID:  req.RequestID,
+								OK:         true,
+								BodyBase64: base64.StdEncoding.EncodeToString(outBytes),
+							}
+						}
+					}
 				} else {
 					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown proxy rpc method"}
 				}
@@ -626,6 +664,10 @@ func (a *Agent) masterHTTPBase() string {
 }
 
 func (a *Agent) startThreatSensorLoop(ctx context.Context) {
+	// Skip Linux-server log/journal threat sensors on Termux, macOS, and WSL2 personal terminals.
+	if env := DetectPlatformEnv(); env == "termux" || env == "darwin" || env == "wsl" {
+		return
+	}
 	if a.fwSensor == nil {
 		a.fwSensor = firewall.NewSensorAnalyzer(a.cfg.NodeID)
 	}

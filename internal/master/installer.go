@@ -57,15 +57,42 @@ case "$ARCH_RAW" in
     ;;
 esac
 
-BIN_NAME="omnipulse-linux-${ARCH}"
+OS_RAW="$(uname -s | tr '[:upper:]' '[:lower:]')"
+IS_TERMUX=0
+if [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == *"com.termux"* ]]; then
+  IS_TERMUX=1
+fi
+IS_WSL=0
+if [ -n "${WSL_DISTRO_NAME:-}" ] || [ -f /proc/sys/fs/binfmt_misc/WSLInterop ] || grep -qi microsoft /proc/version 2>/dev/null; then
+  IS_WSL=1
+fi
+
+if [ "$IS_TERMUX" -eq 1 ]; then
+  BIN_NAME="omnipulse-android-${ARCH}"
+elif [ "$OS_RAW" = "darwin" ]; then
+  BIN_NAME="omnipulse-darwin-${ARCH}"
+else
+  BIN_NAME="omnipulse-linux-${ARCH}"
+fi
+
+calc_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    echo ""
+  fi
+}
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "⬇️  [1/3] 正在从控制中枢拉取 ${BIN_NAME} 并校验 SHA256..."
 EXPECTED_SHA=""
-if [ "$ARCH" = "amd64" ] && [ -n "$PINNED_SHA_AMD64" ]; then
+if [ "$BIN_NAME" = "omnipulse-linux-amd64" ] && [ -n "$PINNED_SHA_AMD64" ]; then
   EXPECTED_SHA="$PINNED_SHA_AMD64"
-elif [ "$ARCH" = "arm64" ] && [ -n "$PINNED_SHA_ARM64" ]; then
+elif [ "$BIN_NAME" = "omnipulse-linux-arm64" ] && [ -n "$PINNED_SHA_ARM64" ]; then
   EXPECTED_SHA="$PINNED_SHA_ARM64"
 else
   curl ${CURL_TLS}--http1.1 -fsSL --connect-timeout 15 --retry 4 --retry-delay 2 "${BASE_URL}/dl/checksums.sha256${DL_QS}" -o "${TMP_DIR}/checksums.sha256" || true
@@ -75,9 +102,9 @@ else
 fi
 
 NEED_DL=1
-if [ -n "$EXPECTED_SHA" ] && command -v sha256sum >/dev/null 2>&1; then
-  for CAND in /var/lib/omnipulse/omnipulse /usr/local/bin/omnipulse "${HOME}/.local/bin/omnipulse"; do
-    if [ -x "$CAND" ] && [ "$(sha256sum "$CAND" | awk '{print $1}')" = "$EXPECTED_SHA" ]; then
+if [ -n "$EXPECTED_SHA" ]; then
+  for CAND in /var/lib/omnipulse/omnipulse /usr/local/bin/omnipulse "${HOME}/.local/bin/omnipulse" "${HOME}/.omnipulse/omnipulse"; do
+    if [ -x "$CAND" ] && [ "$(calc_sha256 "$CAND")" = "$EXPECTED_SHA" ]; then
       cp -f "$CAND" "${TMP_DIR}/omnipulse"
       NEED_DL=0
       echo "✅ 本地已是最新二进制 (SHA256 一致)，跳过重复下载"
@@ -97,14 +124,14 @@ if [ "$NEED_DL" -eq 1 ]; then
     sleep 2
   done
   if [ "$DL_OK" -ne 1 ]; then
-    echo "❌ 下载 ${BIN_NAME} 失败，请稍后重试同一安装命令" >&2
+    echo "❌ 下载 ${BIN_NAME} 失败（请确认中枢 dist/ 已包含该平台二进制后重试）" >&2
     exit 1
   fi
 fi
 
-if [ -n "$EXPECTED_SHA" ] && command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL_SHA="$(sha256sum "${TMP_DIR}/omnipulse" | awk '{print $1}')"
-  if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+if [ -n "$EXPECTED_SHA" ]; then
+  ACTUAL_SHA="$(calc_sha256 "${TMP_DIR}/omnipulse")"
+  if [ -n "$ACTUAL_SHA" ] && [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
     echo "❌ SHA256 校验失败，终止安装！(期望: $EXPECTED_SHA 实际: $ACTUAL_SHA)" >&2
     exit 1
   fi
@@ -112,7 +139,131 @@ if [ -n "$EXPECTED_SHA" ] && command -v sha256sum >/dev/null 2>&1; then
 fi
 chmod 0755 "${TMP_DIR}/omnipulse"
 
-if [ "$(id -u)" -eq 0 ]; then
+if [ "$IS_TERMUX" -eq 1 ]; then
+  echo "📱 [2/3] 检测到 Android Termux 环境，正在以个人终端模式部署到 ~/.omnipulse ..."
+  BASE_DIR="${HOME}/.omnipulse"
+  mkdir -p "$BASE_DIR" "${BASE_DIR}/data"
+  INSTALL_BIN="${BASE_DIR}/omnipulse"
+  mv -f "${TMP_DIR}/omnipulse" "$INSTALL_BIN"
+  chmod 0755 "$INSTALL_BIN"
+
+  cat > "${BASE_DIR}/agent.yaml" <<YAML
+# OmniPulse Edge Agent (Android Termux Device Mode)
+node_id: "${NODE_ID}"
+master:
+  url: "${WS_URL}"
+  secret: "${NODE_SECRET}"
+%sstorage:
+  data_dir: "${BASE_DIR}/data"
+YAML
+  chmod 0600 "${BASE_DIR}/agent.yaml"
+
+  if ! command -v sshd >/dev/null 2>&1 && command -v pkg >/dev/null 2>&1; then
+    echo "🔧 未检测到 openssh，正在自动安装以支持 WSS 反向 SSH 终端..."
+    pkg install -y openssh >/dev/null 2>&1 || true
+  fi
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    ssh-keygen -A >/dev/null 2>&1 || true
+  fi
+  if command -v sshd >/dev/null 2>&1 && ! pgrep -x sshd >/dev/null 2>&1; then
+    sshd >/dev/null 2>&1 || true
+    echo "✅ Termux sshd 已启动（默认端口 8022，已自动接入中枢免密隧道）"
+  fi
+
+  cat > "${BASE_DIR}/uninstall.sh" <<'UNINST_TMX'
+#!/usr/bin/env bash
+set -euo pipefail
+BASE_DIR="${HOME}/.omnipulse"
+if [ -f "${BASE_DIR}/agent.pid" ]; then
+  kill "$(cat "${BASE_DIR}/agent.pid" 2>/dev/null || true)" 2>/dev/null || true
+fi
+rm -rf "$BASE_DIR"
+echo "✅ OmniPulse Termux Agent 已卸载"
+UNINST_TMX
+  chmod 0755 "${BASE_DIR}/uninstall.sh"
+
+  echo "🚀 [3/3] 正在后台启动 OmniPulse Termux Agent..."
+  if [ -f "${BASE_DIR}/agent.pid" ]; then
+    OLD_PID="$(cat "${BASE_DIR}/agent.pid" 2>/dev/null || true)"
+    [ -n "$OLD_PID" ] && kill "$OLD_PID" 2>/dev/null || true
+    sleep 1
+  fi
+  termux-wake-lock >/dev/null 2>&1 || true
+  nohup "${INSTALL_BIN}" agent --config "${BASE_DIR}/agent.yaml" > "${BASE_DIR}/agent.log" 2>&1 &
+  echo $! > "${BASE_DIR}/agent.pid"
+  echo "✅ OmniPulse Agent 已在 Termux 后台启动 (PID: $(cat "${BASE_DIR}/agent.pid"))！"
+  echo "💡 提示: 如需锁屏保活请在系统设置中关闭 Termux 电池优化；卸载命令: ~/.omnipulse/uninstall.sh"
+elif [ "$OS_RAW" = "darwin" ]; then
+  echo "🍎 [2/3] 检测到 macOS 环境，正在配置 launchd 后台服务..."
+  if [ "$(id -u)" -eq 0 ]; then
+    CONF_DIR="/etc/omnipulse"
+    DATA_DIR="/var/lib/omnipulse"
+    INSTALL_BIN="/usr/local/bin/omnipulse"
+    mkdir -p "$CONF_DIR" "$DATA_DIR" /usr/local/bin
+    install -m 0755 "${TMP_DIR}/omnipulse" "$INSTALL_BIN"
+    cat > "${CONF_DIR}/agent.yaml" <<YAML
+node_id: "${NODE_ID}"
+master:
+  url: "${WS_URL}"
+  secret: "${NODE_SECRET}"
+%sstorage:
+  data_dir: "${DATA_DIR}"
+YAML
+    chmod 0600 "${CONF_DIR}/agent.yaml"
+    PLIST="/Library/LaunchDaemons/com.omnipulse.agent.plist"
+    cat > "$PLIST" <<PLISTXML
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.omnipulse.agent</string>
+  <key>ProgramArguments</key><array>
+    <string>${INSTALL_BIN}</string><string>agent</string><string>--config</string><string>${CONF_DIR}/agent.yaml</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${DATA_DIR}/agent.log</string>
+  <key>StandardErrorPath</key><string>${DATA_DIR}/agent.log</string>
+</dict></plist>
+PLISTXML
+    launchctl bootout system "$PLIST" 2>/dev/null || launchctl unload "$PLIST" 2>/dev/null || true
+    launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST" 2>/dev/null || true
+    echo "✅ [3/3] OmniPulse macOS LaunchDaemon 已启动！"
+  else
+    BASE_DIR="${HOME}/.local/share/omnipulse"
+    BIN_DIR="${HOME}/.local/bin"
+    mkdir -p "$BASE_DIR" "${BASE_DIR}/data" "$BIN_DIR" "${HOME}/Library/LaunchAgents"
+    INSTALL_BIN="${BIN_DIR}/omnipulse"
+    mv -f "${TMP_DIR}/omnipulse" "$INSTALL_BIN"
+    chmod 0755 "$INSTALL_BIN"
+    cat > "${BASE_DIR}/agent.yaml" <<YAML
+node_id: "${NODE_ID}"
+master:
+  url: "${WS_URL}"
+  secret: "${NODE_SECRET}"
+%sstorage:
+  data_dir: "${BASE_DIR}/data"
+YAML
+    chmod 0600 "${BASE_DIR}/agent.yaml"
+    PLIST="${HOME}/Library/LaunchAgents/com.omnipulse.agent.plist"
+    cat > "$PLIST" <<PLISTXML
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.omnipulse.agent</string>
+  <key>ProgramArguments</key><array>
+    <string>${INSTALL_BIN}</string><string>agent</string><string>--config</string><string>${BASE_DIR}/agent.yaml</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>${BASE_DIR}/agent.log</string>
+  <key>StandardErrorPath</key><string>${BASE_DIR}/agent.log</string>
+</dict></plist>
+PLISTXML
+    launchctl unload "$PLIST" 2>/dev/null || true
+    launchctl load -w "$PLIST" 2>/dev/null || (nohup "${INSTALL_BIN}" agent --config "${BASE_DIR}/agent.yaml" > "${BASE_DIR}/agent.log" 2>&1 &)
+    echo "✅ [3/3] OmniPulse macOS LaunchAgent 已启动！"
+  fi
+elif [ "$(id -u)" -eq 0 ]; then
   CONF_DIR="/etc/omnipulse"
   DATA_DIR="/var/lib/omnipulse"
   INSTALL_BIN="${DATA_DIR}/omnipulse"
@@ -147,7 +298,7 @@ YAML
   else
     echo "🛡️ [2/3] 已勾选 SSH 免密/网络/防火墙/网盘/代理托管能力，正在配置受控系统服务..."
     chown -R root:root "$CONF_DIR" "$DATA_DIR"
-    if ! command -v nft >/dev/null 2>&1 && [ ! -x /usr/sbin/nft ] && [ ! -x /sbin/nft ] && [ ! -x /usr/bin/nft ]; then
+    if [ "$IS_WSL" -eq 0 ] && ! command -v nft >/dev/null 2>&1 && [ ! -x /usr/sbin/nft ] && [ ! -x /sbin/nft ] && [ ! -x /usr/bin/nft ]; then
       echo "🔧 检测到系统缺少 nftables（防火墙联防依赖），正在自动静默安装..."
       if command -v apt-get >/dev/null 2>&1; then
         DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none apt-get update -qq >/dev/null 2>&1 || true
@@ -328,5 +479,5 @@ UNIT
 fi
 
 echo "🎉 部署完成！请回到 OmniPulse 中枢面板查看节点 [${NODE_ID}] 状态。"
-`, nodeID, privilegeTier, base, wsURL, nodeID, nodeSecret, curlTLSFlag, privilegeTier, strings.TrimSpace(pinnedAMD64SHA), strings.TrimSpace(pinnedARM64SHA), strings.TrimSpace(installToken), certLine, certLine)
+`, nodeID, privilegeTier, base, wsURL, nodeID, nodeSecret, curlTLSFlag, privilegeTier, strings.TrimSpace(pinnedAMD64SHA), strings.TrimSpace(pinnedARM64SHA), strings.TrimSpace(installToken), certLine, certLine, certLine, certLine, certLine)
 }

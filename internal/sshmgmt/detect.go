@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,9 +31,33 @@ func DetectLocalSSHFull() (int, string, []protocol.SSHListener) {
 	return pickPrimarySSHPort(listeners), detectSSHUser(), listeners
 }
 
+func isTermuxEnv() bool {
+	return runtime.GOOS == "android" ||
+		strings.TrimSpace(os.Getenv("TERMUX_VERSION")) != "" ||
+		strings.Contains(os.Getenv("PREFIX"), "com.termux")
+}
+
 // DetectLocalSSHListeners returns all active public SSH listener endpoints (port + IP stack)
 // configured on the host (e.g. ListenAddress 0.0.0.0:22 + ListenAddress [::]:23425).
 func DetectLocalSSHListeners() []protocol.SSHListener {
+	if isTermuxEnv() {
+		prefix := strings.TrimSpace(os.Getenv("PREFIX"))
+		if prefix == "" {
+			prefix = "/data/data/com.termux/files/usr"
+		}
+		var files []string
+		if entries, err := filepath.Glob(filepath.Join(prefix, "etc", "ssh", "sshd_config.d", "*.conf")); err == nil {
+			sort.Strings(entries)
+			files = append(files, entries...)
+		}
+		files = append(files, filepath.Join(prefix, "etc", "ssh", "sshd_config"))
+		if listeners := parseSSHListenersFromFiles(files); len(listeners) > 0 {
+			return listeners
+		}
+		// Termux OpenSSH defaults to port 8022 when no explicit Port directive is uncommented.
+		return []protocol.SSHListener{{Port: 8022}}
+	}
+
 	for _, cand := range []string{"sshd", "/usr/sbin/sshd", "/sbin/sshd"} {
 		bin := cand
 		if !strings.Contains(cand, "/") {
@@ -106,6 +131,11 @@ func detectSSHUser() string {
 	}
 	if name == "" {
 		name = strings.TrimSpace(os.Getenv("USER"))
+	}
+	if name == "" {
+		if out, err := exec.Command("id", "-un").Output(); err == nil {
+			name = strings.TrimSpace(string(out))
+		}
 	}
 	if name == "" || name == "omnipulse" {
 		if env := strings.TrimSpace(os.Getenv("OMNIPULSE_SSH_USER")); env != "" {

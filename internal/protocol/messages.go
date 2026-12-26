@@ -63,6 +63,173 @@ func Wrap(msgType MessageType, id string, payload any) ([]byte, error) {
 	return json.Marshal(env)
 }
 
+const (
+	NodeRoleServer = "server"
+	NodeRoleDevice = "device"
+	NodeRoleAuto   = "auto"
+)
+
+// NormalizeNodeRole canonicalizes a persisted node role ("server" | "device").
+func NormalizeNodeRole(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case NodeRoleDevice:
+		return NodeRoleDevice
+	default:
+		return NodeRoleServer
+	}
+}
+
+// NormalizeRequestedNodeRole allows "server", "device", or "auto" (auto-detected on first heartbeat).
+func NormalizeRequestedNodeRole(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case NodeRoleDevice:
+		return NodeRoleDevice
+	case NodeRoleAuto:
+		return NodeRoleAuto
+	default:
+		return NodeRoleServer
+	}
+}
+
+// ModuleSupport describes whether a given OmniPulse functional module is supported on a node,
+// and the human-readable reason when unsupported.
+type ModuleSupport struct {
+	Supported bool   `json:"supported"`
+	Reason    string `json:"reason,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// EffectivePlatformEnv infers platform_env ("linux" | "wsl" | "darwin" | "termux") from SysMetrics,
+// keeping backwards compatibility with older agents that only reported SysMetrics.OS.
+func EffectivePlatformEnv(sm *SysMetrics) string {
+	if sm == nil {
+		return ""
+	}
+	if env := strings.ToLower(strings.TrimSpace(sm.PlatformEnv)); env != "" {
+		return env
+	}
+	osLow := strings.ToLower(strings.TrimSpace(sm.OS))
+	kernLow := strings.ToLower(strings.TrimSpace(sm.Kernel))
+	switch {
+	case strings.Contains(osLow, "termux") || strings.Contains(osLow, "android"):
+		return "termux"
+	case strings.Contains(osLow, "darwin") || strings.Contains(osLow, "macos"):
+		return "darwin"
+	case strings.Contains(osLow, "wsl") || strings.Contains(kernLow, "microsoft"):
+		return "wsl"
+	case osLow != "":
+		return "linux"
+	default:
+		return ""
+	}
+}
+
+// EvaluateNodeModules computes per-module support from the node role ("server" | "device")
+// and runtime hardware/OS probes in SysMetrics.
+func EvaluateNodeModules(role string, sm *SysMetrics) map[string]ModuleSupport {
+	effRole := NormalizeNodeRole(role)
+	env := EffectivePlatformEnv(sm)
+	out := map[string]ModuleSupport{
+		"mesh":         {Supported: true},
+		"firewall":     {Supported: true},
+		"proxy_deploy": {Supported: true},
+		"tsubasa":      {Supported: true},
+		"sites":        {Supported: true},
+		"docker":       {Supported: true},
+		"drive":        {Supported: true},
+		"ip_care":      {Supported: true},
+		"shellpilot":   {Supported: true},
+	}
+
+	// 1. Role-based baseline rules (personal terminal "device" vs production "server")
+	if effRole == NodeRoleDevice {
+		out["firewall"] = ModuleSupport{
+			Supported: false,
+			Reason:    "个人终端角色 (device) 默认不参与集群防火墙与黑名单联防",
+		}
+		out["proxy_deploy"] = ModuleSupport{
+			Supported: false,
+			Reason:    "个人终端角色 (device) 不作为代理服务端部署节点",
+		}
+		out["tsubasa"] = ModuleSupport{
+			Supported: false,
+			Reason:    "个人终端角色 (device) 不作为 Tsubasa 服务端节点",
+		}
+		out["sites"] = ModuleSupport{
+			Supported: false,
+			Reason:    "个人终端角色 (device) 不作为公网网站托管节点",
+		}
+	}
+
+	if sm == nil {
+		return out
+	}
+
+	// 2. Platform & atomic capability overrides
+	switch env {
+	case "termux":
+		out["mesh"] = ModuleSupport{Supported: false, Reason: "Android Termux 非 root 环境不支持内核 TUN 私有组网"}
+		out["firewall"] = ModuleSupport{Supported: false, Reason: "Android Termux 环境不支持 Linux nftables 防火墙接管"}
+		out["proxy_deploy"] = ModuleSupport{Supported: false, Reason: "Android Termux 移动端不作为代理服务端节点"}
+		out["tsubasa"] = ModuleSupport{Supported: false, Reason: "Android Termux 无 root 与内核 TUN 权限，不支持 Tsubasa 服务端"}
+		out["sites"] = ModuleSupport{Supported: false, Reason: "Android Termux 移动端不支持 Caddy 网站托管"}
+		out["docker"] = ModuleSupport{Supported: false, Reason: "Android Termux 环境不支持 Docker 守护进程"}
+		out["drive"] = ModuleSupport{Supported: true, Detail: "仅限 Termux 用户目录 ($HOME)"}
+		out["shellpilot"] = ModuleSupport{Supported: true, Detail: "通过 WSS 反向隧道连接本地 Termux sshd (默认 8022)"}
+		return out
+
+	case "wsl":
+		out["firewall"] = ModuleSupport{Supported: false, Reason: "WSL2 与 Windows 宿主机共享网络栈，不支持 Linux nftables 防火墙接管"}
+		if out["proxy_deploy"].Supported {
+			out["proxy_deploy"] = ModuleSupport{Supported: false, Reason: "WSL2 位于宿主机 NAT 内网，不作为公网代理服务端节点"}
+		}
+		out["tsubasa"] = ModuleSupport{Supported: false, Reason: "WSL2 位于宿主机 NAT 内网，不作为 Tsubasa 服务端节点"}
+		if !sm.IsRoot && !sm.HasTun {
+			out["mesh"] = ModuleSupport{Supported: false, Reason: "WSL2 缺少 root 或 /dev/net/tun 权限，不支持私有组网"}
+		} else if effRole == NodeRoleDevice {
+			out["mesh"] = ModuleSupport{Supported: true, Detail: "支持 EasyTier 客户端模式接入内网"}
+		}
+		if !sm.HasDocker && effRole == NodeRoleDevice {
+			out["docker"] = ModuleSupport{Supported: false, Reason: "当前 WSL2 未检测到可用的 Docker Engine / Docker Desktop"}
+		}
+
+	case "darwin":
+		out["firewall"] = ModuleSupport{Supported: false, Reason: "macOS 使用 PF 防火墙，暂不支持 Linux nftables 接管"}
+		out["proxy_deploy"] = ModuleSupport{Supported: false, Reason: "macOS 终端暂不支持服务端代理协议托管"}
+		out["tsubasa"] = ModuleSupport{Supported: false, Reason: "macOS 终端暂不支持 Tsubasa 服务端托管"}
+		out["sites"] = ModuleSupport{Supported: false, Reason: "macOS 终端暂不支持 Caddy 服务端网站托管"}
+		if !sm.IsRoot {
+			out["mesh"] = ModuleSupport{Supported: false, Reason: "macOS 创建 utun 虚拟网卡需要 root 权限"}
+		} else {
+			out["mesh"] = ModuleSupport{Supported: true, Detail: "支持 macOS EasyTier 客户端组网"}
+		}
+		if !sm.HasDocker {
+			out["docker"] = ModuleSupport{Supported: false, Reason: "当前 macOS 未检测到运行中的 Docker Desktop"}
+		}
+
+	default: // linux (VPS / server / container)
+		if !sm.IsRoot {
+			out["firewall"] = ModuleSupport{Supported: false, Reason: "当前 Agent 为非 root 权限，无法操作内核 nftables 防火墙"}
+			if !sm.HasTun {
+				out["mesh"] = ModuleSupport{Supported: false, Reason: "当前为非 root 且无 /dev/net/tun 权限，不支持私有组网"}
+			}
+			out["tsubasa"] = ModuleSupport{Supported: false, Reason: "Tsubasa 服务端需要 root 权限创建 TUN 网卡与路由转发"}
+		} else if !sm.HasTun && sm.PlatformEnv != "" {
+			// Only enforce HasTun check when agent is new enough to report PlatformEnv/HasTun.
+			out["mesh"] = ModuleSupport{Supported: false, Reason: "主机缺少 /dev/net/tun 内核设备，不支持 EasyTier 组网"}
+			out["tsubasa"] = ModuleSupport{Supported: false, Reason: "主机缺少 /dev/net/tun 内核设备，不支持 Tsubasa TUN 隧道"}
+		}
+		if out["tsubasa"].Supported && sm.Arch != "" && sm.Arch != "amd64" && sm.Arch != "arm64" {
+			out["tsubasa"] = ModuleSupport{Supported: false, Reason: fmt.Sprintf("Tsubasa 仅支持 Linux amd64/arm64（当前架构: %s）", sm.Arch)}
+		}
+	}
+
+	if !sm.IsRoot && out["drive"].Detail == "" {
+		out["drive"] = ModuleSupport{Supported: true, Detail: "非 root 权限，仅可访问用户有权限的目录"}
+	}
+	return out
+}
+
 type NodeCapabilities struct {
 	Mesh        bool `json:"mesh"`
 	Firewall    bool `json:"firewall"`
@@ -133,10 +300,19 @@ type SysMetrics struct {
 	LocalIPv4s      []string `json:"local_ipv4s,omitempty"`
 	HasNft          bool     `json:"has_nft,omitempty"`
 	HasPython3      bool     `json:"has_python3,omitempty"`
-	HasEasyTier     bool     `json:"has_easytier,omitempty"`
-	HasSingBox      bool     `json:"has_singbox,omitempty"`
-	IsRoot          bool     `json:"is_root,omitempty"`
-	TunnelSupported bool     `json:"tunnel_supported,omitempty"`
+	HasEasyTier      bool                     `json:"has_easytier,omitempty"`
+	HasSingBox       bool                     `json:"has_singbox,omitempty"`
+	IsRoot           bool                     `json:"is_root,omitempty"`
+	TunnelSupported  bool                     `json:"tunnel_supported,omitempty"`
+	PlatformEnv      string                   `json:"platform_env,omitempty"` // linux | wsl | darwin | termux
+	HasSystemd       bool                     `json:"has_systemd,omitempty"`
+	HasTun           bool                     `json:"has_tun,omitempty"`
+	HasDocker        bool                     `json:"has_docker,omitempty"`
+	HasTsubasa       bool                     `json:"has_tsubasa,omitempty"`
+	TsubasaVersion   string                   `json:"tsubasa_version,omitempty"`
+	TsubasaWireProto int                      `json:"tsubasa_wire_proto,omitempty"`
+	TsubasaFEC       string                   `json:"tsubasa_fec,omitempty"`
+	ModuleSupport    map[string]ModuleSupport `json:"module_support,omitempty"`
 }
 
 type DiskPartitionMetric struct {
@@ -320,10 +496,16 @@ type DriveRuntimeStatus struct {
 }
 
 type ProxyRuntimeStatus struct {
-	Running     bool     `json:"running"`
-	ActiveCount int      `json:"active_count"`
-	Protocols   []string `json:"protocols,omitempty"`
-	LastErr     string   `json:"last_err,omitempty"`
+	Running          bool     `json:"running"`
+	ActiveCount      int      `json:"active_count"`
+	Protocols        []string `json:"protocols,omitempty"`
+	LastErr          string   `json:"last_err,omitempty"`
+	TsubasaRunning   bool     `json:"tsubasa_running,omitempty"`
+	TsubasaVersion   string   `json:"tsubasa_version,omitempty"`
+	TsubasaWireProto int      `json:"tsubasa_wire_proto,omitempty"`
+	TsubasaFEC       string   `json:"tsubasa_fec,omitempty"`
+	TsubasaPortRange string   `json:"tsubasa_port_range,omitempty"`
+	TsubasaLastErr   string   `json:"tsubasa_last_err,omitempty"`
 }
 
 type ProfileStatus struct {
@@ -748,6 +930,7 @@ type ProxyAgentConfig struct {
 type ConfigSyncPayload struct {
 	Revision       int64                  `json:"revision"`
 	NodeAlias      string                 `json:"node_alias"`
+	NodeRole       string                 `json:"node_role,omitempty"`
 	Tags           []string               `json:"tags"`
 	ProtectedLock  bool                   `json:"protected_lock"`
 	Capabilities   NodeCapabilities       `json:"capabilities"`

@@ -12,10 +12,11 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 	var items []SubItem
 
 	cat := Catalog()
-	if len(cat) != 7 {
-		t.Fatalf("expected 7 protocols in catalog, got %d", len(cat))
+	if len(cat) != 8 {
+		t.Fatalf("expected 8 protocols in catalog, got %d", len(cat))
 	}
 
+	singBoxCount := 0
 	for _, meta := range cat {
 		spec, uri, err := GenerateInbound("vps-1", "Tokyo", "198.51.100.2", meta.ID, 0, "www.apple.com")
 		if err != nil {
@@ -23,6 +24,9 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 		}
 		if uri == "" {
 			t.Fatalf("expected non-empty URI for %s", meta.ID)
+		}
+		if meta.ID != "tsubasa" {
+			singBoxCount++
 		}
 		switch meta.ID {
 		case "vless_reality":
@@ -65,6 +69,10 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 			if !strings.HasPrefix(uri, "socks5://") || spec.Username == "" || spec.Transport != "both" {
 				t.Fatalf("invalid socks5: %s (transport=%s)", uri, spec.Transport)
 			}
+		case "tsubasa":
+			if !strings.HasPrefix(uri, "tsubasa://") || spec.Password == "" || spec.Transport != "udp" || spec.PortEnd <= spec.ListenPort {
+				t.Fatalf("invalid tsubasa: %s (port=%d-%d transport=%s)", uri, spec.ListenPort, spec.PortEnd, spec.Transport)
+			}
 		}
 		specs = append(specs, spec)
 		items = append(items, SubItem{
@@ -84,8 +92,8 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 		t.Fatalf("invalid sing-box JSON: %v", err)
 	}
 	inb, _ := parsed["inbounds"].([]any)
-	if len(inb) != len(cat) {
-		t.Fatalf("expected %d inbounds, got %d", len(cat), len(inb))
+	if len(inb) != singBoxCount {
+		t.Fatalf("expected %d sing-box inbounds (excluding tsubasa sidecar), got %d", singBoxCount, len(inb))
 	}
 
 	cfgText := string(rawCfg)
@@ -109,11 +117,18 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode base64 sub: %v", err)
 	}
-	if len(strings.Split(strings.TrimSpace(string(decoded)), "\n")) != len(cat) {
-		t.Fatalf("expected %d lines in decoded sub", len(cat))
+	if len(strings.Split(strings.TrimSpace(string(decoded)), "\n")) != singBoxCount {
+		t.Fatalf("expected %d lines in decoded base64 sub (excluding tsubasa), got %d", singBoxCount, len(strings.Split(strings.TrimSpace(string(decoded)), "\n")))
+	}
+	tsubasaSub := strings.TrimSpace(RenderSubscription(items, "tsubasa"))
+	if !strings.HasPrefix(tsubasaSub, "tsubasa://") || len(strings.Split(tsubasaSub, "\n")) != 1 {
+		t.Fatalf("expected 1 tsubasa:// line in tsubasa sub, got %q", tsubasaSub)
 	}
 
 	clashYAML := RenderSubscription(items, "clash")
+	if strings.Contains(clashYAML, "tsubasa://") || strings.Contains(clashYAML, "Tsubasa") {
+		t.Fatalf("expected clash YAML to exclude tsubasa:\n%s", clashYAML)
+	}
 	for _, kw := range []string{"proxies:", "reality-opts:", "type: tuic", "congestion-controller: bbr", "type: hysteria2"} {
 		if !strings.Contains(clashYAML, kw) {
 			t.Fatalf("expected clash YAML to contain %q:\n%s", kw, clashYAML)

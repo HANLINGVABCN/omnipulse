@@ -102,35 +102,52 @@ func Catalog() []ProtocolMeta {
 			SupportsCert: false,
 			SecurityNote: "⚠️ 明文传输协议，无 TLS 加密！仅建议配合防火墙严格白名单或内网中转使用",
 		},
+		{
+			ID:           "tsubasa",
+			Name:         "Tsubasa 抗丢包隧道",
+			Transport:    "udp",
+			Description:  "独立二进制 FEC 抗丢包 + 多路径 UDP 隧道（Yamabiko 客户端）",
+			SupportsSNI:  false,
+			SupportsCert: false,
+			SecurityNote: "独立于 sing-box 运行，需 root 与 /dev/net/tun；开启自动放行 UDP 端口段，支持中枢一键热更与启动失败自动回滚",
+		},
 	}
 }
 
 // InboundOptions carries user-configurable protocol parameters passed from the API/UI.
 type InboundOptions struct {
-	Port                  int    `json:"port,omitempty"`
-	SNI                   string `json:"sni,omitempty"`
-	Fingerprint           string `json:"fingerprint,omitempty"`
-	Method                string `json:"method,omitempty"`
-	WSPath                string `json:"ws_path,omitempty"`
-	WSHost                string `json:"ws_host,omitempty"`
-	TLSEnabled            *bool  `json:"tls_enabled,omitempty"`
-	IgnoreClientBandwidth *bool  `json:"ignore_client_bandwidth,omitempty"`
-	UpMbps                *int   `json:"up_mbps,omitempty"`
-	DownMbps              *int   `json:"down_mbps,omitempty"`
+	Port                  int     `json:"port,omitempty"`
+	PortEnd               int     `json:"port_end,omitempty"`
+	SNI                   string  `json:"sni,omitempty"`
+	Fingerprint           string  `json:"fingerprint,omitempty"`
+	Method                string  `json:"method,omitempty"`
+	WSPath                string  `json:"ws_path,omitempty"`
+	WSHost                string  `json:"ws_host,omitempty"`
+	TLSEnabled            *bool   `json:"tls_enabled,omitempty"`
+	IgnoreClientBandwidth *bool   `json:"ignore_client_bandwidth,omitempty"`
+	UpMbps                *int    `json:"up_mbps,omitempty"`
+	DownMbps              *int    `json:"down_mbps,omitempty"`
 	Masquerade            *string `json:"masquerade,omitempty"`
 	ObfsPassword          *string `json:"obfs_password,omitempty"`
-	CongestionControl     string `json:"congestion_control,omitempty"`
-	CertID                string `json:"cert_id,omitempty"`
-	CertPEM               string `json:"cert_pem,omitempty"`
-	KeyPEM                string `json:"key_pem,omitempty"`
-	CertTrusted           bool   `json:"cert_trusted,omitempty"`
+	CongestionControl     string  `json:"congestion_control,omitempty"`
+	CertID                string  `json:"cert_id,omitempty"`
+	CertPEM               string  `json:"cert_pem,omitempty"`
+	KeyPEM                string  `json:"key_pem,omitempty"`
+	CertTrusted           bool    `json:"cert_trusted,omitempty"`
+	// Tsubasa anti-packet-loss sidecar options
+	TunAddr    string  `json:"tun_addr,omitempty"`
+	ConnWindow string  `json:"conn_window,omitempty"`
+	ObfsPrefix *string `json:"obfs_prefix,omitempty"` // tls | quic | none
+	MaxRate    *string `json:"max_rate,omitempty"`
+	ExtraArgs  *string `json:"extra_args,omitempty"`
 }
 
 type InboundSpec struct {
 	Protocol   string `json:"protocol"`
 	Tag        string `json:"tag"`
 	ListenPort int    `json:"listen_port"`
-	Transport  string `json:"transport"` // tcp | udp | both
+	PortEnd    int    `json:"port_end,omitempty"` // optional end port for UDP range protocols (tsubasa)
+	Transport  string `json:"transport"`          // tcp | udp | both
 
 	// Credentials / params depending on protocol
 	UUID       string `json:"uuid,omitempty"`
@@ -157,6 +174,13 @@ type InboundSpec struct {
 	TLSEnabled            bool   `json:"tls_enabled,omitempty"`             // vmess_ws: optional TLS
 	CertID                string `json:"cert_id,omitempty"`                 // optional shared OmniPulse cert library ID
 	CertTrusted           bool   `json:"cert_trusted,omitempty"`            // true when backed by real CA cert from library
+
+	// Tsubasa sidecar parameters
+	TunAddr    string `json:"tun_addr,omitempty"`    // e.g. 10.99.0.1/24
+	ConnWindow string `json:"conn_window,omitempty"` // e.g. 64M
+	ObfsPrefix string `json:"obfs_prefix,omitempty"` // tls | quic | none
+	MaxRate    string `json:"max_rate,omitempty"`    // optional e.g. 500M
+	ExtraArgs  string `json:"extra_args,omitempty"`  // optional pass-through flags for upstream updates
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -387,6 +411,30 @@ func GenerateInboundWithOptions(nodeID, nodeAlias, serverHost, proto string, opt
 		spec.Password = randomBase64URL(14)
 		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
 
+	case "tsubasa":
+		spec.Password = randomBase64URL(20)
+		spec.TunAddr = DefaultTsubasaTunAddr
+		spec.ConnWindow = DefaultTsubasaConnWindow
+		spec.ObfsPrefix = "tls"
+		if opts.PortEnd > 0 {
+			pe, err := validateTsubasaPortRange(port, opts.PortEnd)
+			if err != nil {
+				return spec, "", err
+			}
+			spec.PortEnd = pe
+		} else {
+			// Default to 8 consecutive UDP ports for multipath stability unless near 65535.
+			pe := port + DefaultTsubasaPortSpan - 1
+			if pe > 65535 {
+				pe = 65535
+			}
+			spec.PortEnd = pe
+		}
+		if err := applyTsubasaOptions(&spec, opts); err != nil {
+			return spec, "", err
+		}
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
+
 	default:
 		return spec, "", fmt.Errorf("unsupported protocol: %s", proto)
 	}
@@ -561,6 +609,30 @@ func ApplyInboundOptions(existing InboundSpec, nodeAlias, serverHost string, opt
 
 	case "socks5":
 		// Port update only; credentials preserved
+
+	case "tsubasa":
+		prevPort := existing.ListenPort
+		prevEnd := existing.PortEnd
+		if opts.PortEnd > 0 {
+			pe, err := validateTsubasaPortRange(spec.ListenPort, opts.PortEnd)
+			if err != nil {
+				return spec, "", err
+			}
+			spec.PortEnd = pe
+		} else if opts.Port > 0 && prevPort > 0 && prevEnd >= prevPort {
+			// Preserve previous port range width when only the start port was changed.
+			span := prevEnd - prevPort
+			pe := spec.ListenPort + span
+			if pe > 65535 {
+				pe = 65535
+			}
+			spec.PortEnd = pe
+		} else if spec.PortEnd < spec.ListenPort {
+			spec.PortEnd = spec.ListenPort
+		}
+		if err := applyTsubasaOptions(&spec, opts); err != nil {
+			return spec, "", err
+		}
 	}
 
 	return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
@@ -719,6 +791,28 @@ func BuildShareURIWithPort(spec InboundSpec, nodeAlias, serverHost string, exter
 	case "socks5":
 		return fmt.Sprintf("socks5://%s:%s@%s:%d#%s",
 			url.QueryEscape(spec.Username), url.QueryEscape(spec.Password), hostBracket(serverHost), port, url.QueryEscape(nodeAlias+"-SOCKS5"))
+
+	case "tsubasa":
+		q := url.Values{}
+		switch strings.ToLower(strings.TrimSpace(spec.ObfsPrefix)) {
+		case "none", "off":
+			// No obfuscation query parameter
+		case "quic":
+			q.Set("look", "quic")
+			sni := strings.TrimSpace(spec.SNI)
+			if sni == "" {
+				sni = DefaultTLSFakeSNI
+			}
+			q.Set("sni", sni)
+		default: // "tls"
+			q.Set("obfs", "tls")
+		}
+		qs := ""
+		if enc := q.Encode(); enc != "" {
+			qs = "?" + enc
+		}
+		return fmt.Sprintf("tsubasa://%s@%s:%d%s#%s",
+			url.QueryEscape(spec.Password), hostBracket(serverHost), port, qs, url.QueryEscape(nodeAlias+"-Tsubasa"))
 
 	default:
 		return ""

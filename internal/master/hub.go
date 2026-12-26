@@ -674,6 +674,16 @@ func (h *Hub) IngestHeartbeat(hb protocol.HeartbeatPayload) {
 	if err := h.store.UpsertHeartbeat(h.cfg.TenantID, hb, time.Now().UTC()); err != nil && h.logger != nil {
 		h.logger.Error("upsert heartbeat failed", "node_id", hb.NodeID, "error", err)
 	}
+	if prevNode != nil && prevNode.NodeRole == protocol.NodeRoleAuto && hb.SysMetrics != nil {
+		if env := protocol.EffectivePlatformEnv(hb.SysMetrics); env != "" {
+			if resolved, changed, rErr := h.store.ResolveAutoNodeRole(h.cfg.TenantID, hb.NodeID, env); rErr == nil && changed {
+				prevNode.NodeRole = resolved
+				if h.logger != nil {
+					h.logger.Info("auto-resolved node role from platform probe", "node_id", hb.NodeID, "platform_env", env, "node_role", resolved)
+				}
+			}
+		}
+	}
 	h.ingestHubHeartbeat(prevNode, hb)
 	if needResyncEmptyProfiles {
 		go func(id string) { _ = h.PushConfigSync(id) }(hb.NodeID)
@@ -806,9 +816,15 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	// Auto-burn any pending enrollment install token the instant this agent connects securely!
 	_ = h.store.RevokeInstallToken(h.cfg.TenantID, nodeID)
 	if wasOffline {
-		al := h.diffEng.EvaluateNodeOffline(nodeID, nodeID, false)
-		_ = h.store.SaveAlert(al)
-		h.dispatchAlerts([]diffalert.Alert{al})
+		isDevice := false
+		if n, gErr := h.store.GetNodeByID(h.cfg.TenantID, nodeID); gErr == nil && protocol.NormalizeNodeRole(n.NodeRole) == protocol.NodeRoleDevice {
+			isDevice = true
+		}
+		if !isDevice {
+			al := h.diffEng.EvaluateNodeOffline(nodeID, nodeID, false)
+			_ = h.store.SaveAlert(al)
+			h.dispatchAlerts([]diffalert.Alert{al})
+		}
 	}
 
 	// Immediately push centrally-managed profiles to the zero-config Agent!
@@ -1141,6 +1157,11 @@ func (h *Hub) checkOfflineNodes(timeout time.Duration) {
 		if now.Sub(n.LastHeartbeatAt) > timeout {
 			if n.Status != "offline" {
 				_ = h.store.SetNodeStatus(h.cfg.TenantID, n.ID, "offline")
+			}
+			// Personal terminal devices ("device" role: phones/laptops/WSL) sleep frequently;
+			// still mark them offline in the dashboard, but suppress noisy offline alerts.
+			if protocol.NormalizeNodeRole(n.NodeRole) == protocol.NodeRoleDevice {
+				continue
 			}
 			h.mu.Lock()
 			already := h.offlineNot[n.ID]

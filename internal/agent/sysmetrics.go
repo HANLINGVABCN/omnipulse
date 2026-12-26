@@ -12,10 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
+	"github.com/HANLINGVABCN/omnipulse/internal/proxydeploy"
 )
 
 type ifaceCounter struct {
@@ -37,15 +37,17 @@ type MetricsCollector struct {
 	prevAt         time.Time
 	prevIfaces     map[string]ifaceCounter
 	prevIfaceAt    time.Time
-	cachedOS       string
-	cachedKernel   string
-	cachedCPUModel string
-	cachedVirt     string
-	cachedCloudVPC bool
-	cachedNft      bool
-	cachedPy3      bool
-	cachedStatic   bool
-	binDir         string
+	cachedOS          string
+	cachedPlatformEnv string
+	cachedKernel      string
+	cachedCPUModel    string
+	cachedVirt        string
+	cachedCloudVPC    bool
+	cachedNft         bool
+	cachedPy3         bool
+	cachedSystemd     bool
+	cachedStatic      bool
+	binDir            string
 }
 
 func (c *MetricsCollector) SetBinDir(dir string) {
@@ -69,19 +71,22 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 
 	c.mu.Lock()
 	if !c.cachedStatic {
-		c.cachedOS = readOSPrettyName()
+		c.cachedPlatformEnv = DetectPlatformEnv()
+		c.cachedOS = readOSPrettyNameForEnv(c.cachedPlatformEnv)
 		c.cachedKernel = readKernelRelease()
 		c.cachedCPUModel = readCPUModelName()
 		c.cachedVirt = detectVirtualization()
 		c.cachedCloudVPC = detectCloudVPCFromDMI()
+		c.cachedSystemd = ProbeHasSystemd()
 		c.cachedStatic = true
 	}
-	if !c.cachedNft {
+	if !c.cachedNft && c.cachedPlatformEnv == "linux" {
 		c.cachedNft = hasAnyBin("nft", "/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft")
 	}
 	if !c.cachedPy3 {
 		c.cachedPy3 = hasAnyBin("python3")
 	}
+	platformEnv := c.cachedPlatformEnv
 	osName := c.cachedOS
 	kernel := c.cachedKernel
 	cpuModel := c.cachedCPUModel
@@ -89,9 +94,13 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 	cloudVPC := c.cachedCloudVPC
 	hasNft := c.cachedNft
 	hasPy3 := c.cachedPy3
+	hasSystemd := c.cachedSystemd
 	binDir := c.binDir
 	c.mu.Unlock()
 
+	isRoot := os.Geteuid() == 0
+	hasTun := ProbeHasTun(platformEnv, isRoot)
+	hasDocker := ProbeHasDocker(platformEnv)
 	hasEasyTier := hasAnyBin("easytier-core")
 	if !hasEasyTier && binDir != "" {
 		hasEasyTier = hasAnyBin(filepath.Join(binDir, "easytier-core"))
@@ -100,32 +109,59 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 	if !hasSingBox && binDir != "" {
 		hasSingBox = hasAnyBin(filepath.Join(binDir, "sing-box"))
 	}
+	hasTsubasa := hasAnyBin("tsubasa-tun")
+	if !hasTsubasa && binDir != "" {
+		hasTsubasa = hasAnyBin(filepath.Join(binDir, "tsubasa-tun"))
+	}
+	var tsubasaVer, tsubasaFEC string
+	var tsubasaWire int
+	if hasTsubasa {
+		if tInfo, ok := proxydeploy.ProbeTsubasaBinary(binDir); ok {
+			tsubasaVer = tInfo.Version
+			tsubasaWire = tInfo.WireProto
+			tsubasaFEC = tInfo.FEC
+		}
+	}
 
 	localV4s, hasGlobalV6 := collectLocalAddrs()
 	isNAT := detectIsNATWithCloud(pubV4, localV4s, cloudVPC)
 
 	m := &protocol.SysMetrics{
-		Hostname:        host,
-		OS:              osName,
-		Arch:            runtime.GOARCH,
-		Kernel:          kernel,
-		CPUModel:        cpuModel,
-		Virtualization:  virt,
-		BootUptimeSec:   readBootUptimeSec(),
-		CPUCores:        runtime.NumCPU(),
-		IsNAT:           isNAT,
-		HasPublicIPv6:   hasGlobalV6 || strings.TrimSpace(pubV6) != "",
-		LocalIPv4s:      localV4s,
-		HasNft:          hasNft,
-		HasPython3:      hasPy3,
-		HasEasyTier:     hasEasyTier,
-		HasSingBox:      hasSingBox,
-		IsRoot:          os.Geteuid() == 0,
-		TunnelSupported: true,
+		Hostname:         host,
+		OS:               osName,
+		Arch:             runtime.GOARCH,
+		Kernel:           kernel,
+		CPUModel:         cpuModel,
+		Virtualization:   virt,
+		BootUptimeSec:    readBootUptimeSec(),
+		CPUCores:         runtime.NumCPU(),
+		IsNAT:            isNAT,
+		HasPublicIPv6:    hasGlobalV6 || strings.TrimSpace(pubV6) != "",
+		LocalIPv4s:       localV4s,
+		HasNft:           hasNft,
+		HasPython3:       hasPy3,
+		HasEasyTier:      hasEasyTier,
+		HasSingBox:       hasSingBox,
+		IsRoot:           isRoot,
+		TunnelSupported:  true,
+		PlatformEnv:      platformEnv,
+		HasSystemd:       hasSystemd,
+		HasTun:           hasTun,
+		HasDocker:        hasDocker,
+		HasTsubasa:       hasTsubasa,
+		TsubasaVersion:   tsubasaVer,
+		TsubasaWireProto: tsubasaWire,
+		TsubasaFEC:       tsubasaFEC,
 	}
 
 	m.Load1, m.Load5, m.Load15, m.ProcsRunning, m.ProcsTotal = readLoadAvgFull()
+	if platformEnv == "darwin" && m.Load1 == 0 && m.Load5 == 0 && m.Load15 == 0 {
+		m.Load1, m.Load5, m.Load15 = readDarwinLoadAvg()
+	}
 	memInfo := readMemInfoFull()
+	if platformEnv == "darwin" && memInfo.total == 0 {
+		memInfo.total = readDarwinMemTotal()
+	}
 	m.MemTotal = memInfo.total
 	m.MemUsed = memInfo.used
 	m.MemCached = memInfo.cached
@@ -141,12 +177,16 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 		m.DiskTotal = diskTotal
 		m.DiskUsed = diskUsed
 	} else {
-		var st syscall.Statfs_t
-		if err := syscall.Statfs("/", &st); err == nil {
-			m.DiskTotal = st.Blocks * uint64(st.Bsize)
-			avail := st.Bavail * uint64(st.Bsize)
-			if m.DiskTotal >= avail {
-				m.DiskUsed = m.DiskTotal - avail
+		fallbackPath := "/"
+		if platformEnv == "termux" {
+			if h := strings.TrimSpace(os.Getenv("HOME")); h != "" {
+				fallbackPath = h
+			}
+		}
+		if st, err := statfsInfo(fallbackPath); err == nil {
+			m.DiskTotal = st.Total
+			if st.Total >= st.Avail {
+				m.DiskUsed = st.Total - st.Avail
 			}
 		}
 	}
@@ -210,6 +250,23 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 	c.prevDiskWrite = diskW
 	c.prevAt = now
 	return m
+}
+
+func readOSPrettyNameForEnv(platformEnv string) string {
+	switch platformEnv {
+	case "termux":
+		if v := strings.TrimSpace(os.Getenv("TERMUX_VERSION")); v != "" {
+			return "Android Termux " + v
+		}
+		return "Android Termux"
+	case "darwin":
+		return readDarwinOSPrettyName()
+	}
+	name := readOSPrettyName()
+	if platformEnv == "wsl" && !strings.Contains(strings.ToLower(name), "wsl") {
+		return name + " (WSL2)"
+	}
+	return name
 }
 
 func readOSPrettyName() string {
@@ -863,18 +920,7 @@ func (c *MetricsCollector) CollectDiskPartitions() []protocol.DiskPartitionMetri
 	}
 	defer func() { _ = f.Close() }()
 
-	statfsFn := func(mount string) (diskStatfsResult, error) {
-		var st syscall.Statfs_t
-		if err := syscall.Statfs(mount, &st); err != nil {
-			return diskStatfsResult{}, err
-		}
-		return diskStatfsResult{
-			Total: st.Blocks * uint64(st.Bsize),
-			Avail: st.Bavail * uint64(st.Bsize),
-			Fsid:  st.Fsid.X__val,
-		}, nil
-	}
-	return collectDiskPartitionsFrom(f, statfsFn, filepath.EvalSymlinks)
+	return collectDiskPartitionsFrom(f, statfsInfo, filepath.EvalSymlinks)
 }
 
 func (c *MetricsCollector) CollectNetInterfaces() []protocol.NetInterfaceMetric {

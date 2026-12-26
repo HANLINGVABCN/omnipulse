@@ -684,10 +684,14 @@ func (s *Server) handleSitesOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type siteNodeView struct {
-		NodeID             string                      `json:"node_id"`
-		Alias              string                      `json:"alias"`
-		Online             bool                        `json:"online"`
-		PublicIPv4         string                      `json:"public_ipv4"`
+		NodeID             string                            `json:"node_id"`
+		Alias              string                            `json:"alias"`
+		Online             bool                              `json:"online"`
+		NodeRole           string                            `json:"node_role,omitempty"`
+		PlatformEnv        string                            `json:"platform_env,omitempty"`
+		ModuleSupport      map[string]protocol.ModuleSupport `json:"module_support,omitempty"`
+		SysMetrics         *protocol.SysMetrics              `json:"sys_metrics,omitempty"`
+		PublicIPv4         string                            `json:"public_ipv4"`
 		PublicIPv6         string                      `json:"public_ipv6"`
 		Settings           protocol.SiteNodeSettings   `json:"settings"`
 		Sites              []protocol.SiteRecord       `json:"sites"`
@@ -730,6 +734,10 @@ func (s *Server) handleSitesOverview(w http.ResponseWriter, r *http.Request) {
 			NodeID:             n.ID,
 			Alias:              n.Alias,
 			Online:             s.hub.IsNodeOnline(n.ID),
+			NodeRole:           n.NodeRole,
+			PlatformEnv:        protocol.EffectivePlatformEnv(n.SysMetrics),
+			ModuleSupport:      n.ModuleSupport,
+			SysMetrics:         n.SysMetrics,
 			PublicIPv4:         n.PublicIPv4,
 			PublicIPv6:         n.PublicIPv6,
 			Settings:           st,

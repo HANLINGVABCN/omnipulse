@@ -103,7 +103,7 @@ func (s *Server) collectProjectProxyNodes() ([]projectProxyNodeView, map[string]
 	activeProtosByNode := make(map[string][]string)
 
 	for _, inb := range inbs {
-		if !inb.Enabled {
+		if !inb.Enabled || inb.Protocol == "tsubasa" {
 			continue
 		}
 		n, ok := nodeMap[inb.NodeID]

@@ -58,9 +58,12 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		Peers           []protocol.MeshPeerInfo          `json:"peers,omitempty"`
 		PortForwards    []protocol.MeshPortForwardRule   `json:"port_forwards,omitempty"`
 		ForwardStatuses []protocol.MeshPortForwardStatus `json:"forward_statuses,omitempty"`
-		PrivilegeTier   string                           `json:"privilege_tier,omitempty"`
-		SysMetrics      *protocol.SysMetrics             `json:"sys_metrics,omitempty"`
-		LastErr         string                           `json:"last_err,omitempty"`
+		PrivilegeTier   string                            `json:"privilege_tier,omitempty"`
+		NodeRole        string                            `json:"node_role,omitempty"`
+		PlatformEnv     string                            `json:"platform_env,omitempty"`
+		ModuleSupport   map[string]protocol.ModuleSupport `json:"module_support,omitempty"`
+		SysMetrics      *protocol.SysMetrics              `json:"sys_metrics,omitempty"`
+		LastErr         string                            `json:"last_err,omitempty"`
 	}
 	var agentNodes []storage.NodeRecord
 	for _, n := range nodes {
@@ -116,8 +119,10 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 			Enabled: m.Enabled, IPMode: ipMode, MeshIP: m.MeshIP, Role: role,
 			ListenPort: m.ListenPort, Status: st, SelfPeer: selfPeer, Peers: m.Peers,
 			PortForwards: m.PortForwards, ForwardStatuses: fwdStatuses,
-			PrivilegeTier: n.PrivilegeTier, SysMetrics: n.SysMetrics,
-			LastErr: lastErr,
+			PrivilegeTier: n.PrivilegeTier, NodeRole: n.NodeRole,
+			PlatformEnv: protocol.EffectivePlatformEnv(n.SysMetrics), ModuleSupport: n.ModuleSupport,
+			SysMetrics: n.SysMetrics,
+			LastErr:    lastErr,
 		})
 	}
 	subnet, netName := s.hub.meshConfigSnapshot()

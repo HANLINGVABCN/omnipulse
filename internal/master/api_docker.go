@@ -59,12 +59,16 @@ func (s *Server) handleDockerOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type nodeItem struct {
-		NodeID       string                        `json:"node_id"`
-		Alias        string                        `json:"alias"`
-		Online       bool                          `json:"online"`
-		PublicIPv4   string                        `json:"public_ipv4"`
-		PublicIPv6   string                        `json:"public_ipv6"`
-		DockerStatus *protocol.DockerRuntimeStatus `json:"docker_status,omitempty"`
+		NodeID        string                            `json:"node_id"`
+		Alias         string                            `json:"alias"`
+		Online        bool                              `json:"online"`
+		NodeRole      string                            `json:"node_role,omitempty"`
+		PlatformEnv   string                            `json:"platform_env,omitempty"`
+		ModuleSupport map[string]protocol.ModuleSupport `json:"module_support,omitempty"`
+		SysMetrics    *protocol.SysMetrics              `json:"sys_metrics,omitempty"`
+		PublicIPv4    string                            `json:"public_ipv4"`
+		PublicIPv6    string                            `json:"public_ipv6"`
+		DockerStatus  *protocol.DockerRuntimeStatus     `json:"docker_status,omitempty"`
 	}
 	out := make([]nodeItem, 0, len(nodes))
 	for _, n := range nodes {
@@ -73,12 +77,16 @@ func (s *Server) handleDockerOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		snap := s.hub.NodeRuntime(n.ID)
 		out = append(out, nodeItem{
-			NodeID:       n.ID,
-			Alias:        n.Alias,
-			Online:       s.hub.IsNodeOnline(n.ID),
-			PublicIPv4:   n.PublicIPv4,
-			PublicIPv6:   n.PublicIPv6,
-			DockerStatus: snap.Docker,
+			NodeID:        n.ID,
+			Alias:         n.Alias,
+			Online:        s.hub.IsNodeOnline(n.ID),
+			NodeRole:      n.NodeRole,
+			PlatformEnv:   protocol.EffectivePlatformEnv(n.SysMetrics),
+			ModuleSupport: n.ModuleSupport,
+			SysMetrics:    n.SysMetrics,
+			PublicIPv4:    n.PublicIPv4,
+			PublicIPv6:    n.PublicIPv6,
+			DockerStatus:  snap.Docker,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": out})

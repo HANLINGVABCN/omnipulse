@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,6 +50,8 @@ func (s *Server) registerHubRoutes() {
 	// One-Click Proxy Protocols & Subscription
 	s.mux.HandleFunc("/api/proxy/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyOverview)))
 	s.mux.HandleFunc("/api/proxy/catalog", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyCatalog)))
+	s.mux.HandleFunc("/api/proxy/tsubasa/version", s.requireWebEnabled(s.requireAPIAuth(s.handleTsubasaVersion)))
+	s.mux.HandleFunc("/api/proxy/tsubasa/upgrade", s.requireWebEnabled(s.requireAPIAuth(s.handleTsubasaUpgrade)))
 	s.mux.HandleFunc("/api/proxy/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyNodeRoutes)))
 	s.mux.HandleFunc("/api/proxy/subscription/", s.handleProxySubscription)
 	s.registerCustomProxyRoutes()
@@ -340,20 +343,35 @@ func (s *Server) handleOTAStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	masterVer := s.BuildVersion()
-	releases := make(map[string]map[string]any, 2)
-	relSHA := make(map[string]string, 2)
-	for _, arch := range []string{"amd64", "arm64"} {
-		fp := filepath.Join(s.cfg.ReleasesDir, "omnipulse-linux-"+arch)
+	releases := make(map[string]map[string]any, 5)
+	relSHA := make(map[string]string, 5)
+	for _, pair := range [][2]string{
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+		{"darwin", "amd64"},
+		{"darwin", "arm64"},
+		{"android", "arm64"},
+	} {
+		goos, arch := pair[0], pair[1]
+		key := goos + "_" + arch
+		fp := filepath.Join(s.cfg.ReleasesDir, fmt.Sprintf("omnipulse-%s-%s", goos, arch))
 		if sha, sz, mt, ok := fileSHA256Meta(fp); ok {
-			relSHA[arch] = sha
-			releases[arch] = map[string]any{
+			relSHA[key] = sha
+			if goos == "linux" {
+				relSHA[arch] = sha
+			}
+			entry := map[string]any{
 				"available":  true,
 				"sha256":     sha,
 				"short_sha":  sha[:12],
 				"size":       sz,
 				"updated_at": mt,
 			}
-		} else {
+			releases[key] = entry
+			if goos == "linux" {
+				releases[arch] = entry
+			}
+		} else if goos == "linux" {
 			releases[arch] = map[string]any{"available": false}
 		}
 	}
@@ -389,7 +407,19 @@ func (s *Server) handleOTAStatus(w http.ResponseWriter, r *http.Request) {
 		if arch == "" {
 			arch = "amd64"
 		}
-		targetSHA := relSHA[arch]
+		targetOS := "linux"
+		if n.SysMetrics != nil {
+			switch strings.ToLower(strings.TrimSpace(n.SysMetrics.PlatformEnv)) {
+			case "darwin":
+				targetOS = "darwin"
+			case "termux":
+				targetOS = "android"
+			}
+		}
+		targetSHA := relSHA[targetOS+"_"+arch]
+		if targetSHA == "" && targetOS == "linux" {
+			targetSHA = relSHA[arch]
+		}
 		updateAvail := false
 		if n.Status == "online" {
 			onlineAgents++

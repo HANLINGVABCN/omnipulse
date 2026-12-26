@@ -275,8 +275,11 @@ func (s *Server) handleProxyOverview(w http.ResponseWriter, r *http.Request) {
 		NodeID           string                `json:"node_id"`
 		Alias            string                `json:"alias"`
 		Status           string                `json:"status"`
-		ProtectedLock    bool                  `json:"protected_lock"`
-		PublicIPv4       string                `json:"public_ipv4"`
+		ProtectedLock    bool                              `json:"protected_lock"`
+		NodeRole         string                            `json:"node_role,omitempty"`
+		PlatformEnv      string                            `json:"platform_env,omitempty"`
+		ModuleSupport    map[string]protocol.ModuleSupport `json:"module_support,omitempty"`
+		PublicIPv4       string                            `json:"public_ipv4"`
 		PublicIPv6       string                `json:"public_ipv6"`
 		SysMetrics       *protocol.SysMetrics         `json:"sys_metrics,omitempty"`
 		NATPortRange     string                       `json:"nat_port_range"`
@@ -310,6 +313,9 @@ func (s *Server) handleProxyOverview(w http.ResponseWriter, r *http.Request) {
 			Alias:            n.Alias,
 			Status:           n.Status,
 			ProtectedLock:    n.ProtectedLock,
+			NodeRole:         n.NodeRole,
+			PlatformEnv:      protocol.EffectivePlatformEnv(n.SysMetrics),
+			ModuleSupport:    n.ModuleSupport,
 			PublicIPv4:       n.PublicIPv4,
 			PublicIPv6:       n.PublicIPv6,
 			SysMetrics:       n.SysMetrics,
@@ -330,11 +336,13 @@ func (s *Server) handleProxyOverview(w http.ResponseWriter, r *http.Request) {
 		"nodes":     list,
 		"protocols": proxydeploy.Catalog(),
 		"sub_urls": map[string]string{
-			"base64":       subBase + "?format=base64",
-			"clash":        subBase + "?format=clash",
-			"raw":          subBase + "?format=raw",
-			"clean_base64": subBase + "?format=base64&exclude_cn_locked=1",
-			"clean_clash":  subBase + "?format=clash&exclude_cn_locked=1",
+			"base64":        subBase + "?format=base64",
+			"clash":         subBase + "?format=clash",
+			"raw":           subBase + "?format=raw",
+			"tsubasa":       subBase + "?format=tsubasa",
+			"clean_base64":  subBase + "?format=base64&exclude_cn_locked=1",
+			"clean_clash":   subBase + "?format=clash&exclude_cn_locked=1",
+			"clean_tsubasa": subBase + "?format=tsubasa&exclude_cn_locked=1",
 		},
 	})
 }
@@ -346,6 +354,7 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 		return
 	}
 	port, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("port")))
+	portEnd, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("port_end")))
 	proto := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("proto")))
 	excludeProto := strings.TrimSpace(r.URL.Query().Get("exclude_proto"))
 	if proto == "" {
@@ -354,6 +363,9 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 	if port <= 0 || port > 65535 {
 		http.Error(w, "invalid port", http.StatusBadRequest)
 		return
+	}
+	if portEnd < port || portEnd > 65535 {
+		portEnd = port
 	}
 
 	transportsOverlap := func(a, b string) bool {
@@ -382,10 +394,17 @@ func (s *Server) handleProxyCheckPort(w http.ResponseWriter, r *http.Request, no
 			catByID[m.ID] = m
 		}
 		for _, ib := range inbs {
-			if !ib.Enabled || ib.ListenPort != port {
+			if !ib.Enabled || ib.ListenPort <= 0 {
 				continue
 			}
 			if excludeProto != "" && ib.Protocol == excludeProto {
+				continue
+			}
+			ibEnd := ib.ListenPort
+			if sp, sErr := proxydeploy.ParseInboundSpec(ib.ConfigJSON); sErr == nil && sp.PortEnd > ib.ListenPort {
+				ibEnd = sp.PortEnd
+			}
+			if portEnd < ib.ListenPort || port > ibEnd {
 				continue
 			}
 			m := catByID[ib.Protocol]

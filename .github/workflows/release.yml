@@ -78,7 +78,7 @@ jobs:
       - name: Run Go unit verification
         run: go vet ./... && go test -count=1 ./...
 
-      - name: Build OmniPulse static binaries (amd64 & arm64)
+      - name: Build OmniPulse binaries (Linux, macOS, Android Termux)
         run: make build-all VERSION="${{ steps.ver.outputs.version }}"
 
       - name: Setup Node.js
@@ -120,7 +120,9 @@ jobs:
       - name: Generate combined checksums.sha256
         run: |
           cd dist
-          sha256sum omnipulse-linux-amd64 omnipulse-linux-arm64 shellpilot-linux-amd64 shellpilot-linux-arm64 > checksums.sha256
+          FILES=(omnipulse-linux-amd64 omnipulse-linux-arm64 omnipulse-darwin-amd64 omnipulse-darwin-arm64 shellpilot-linux-amd64 shellpilot-linux-arm64)
+          [ -f omnipulse-android-arm64 ] && FILES+=(omnipulse-android-arm64)
+          sha256sum "${FILES[@]}" > checksums.sha256
           ls -lh
           cat checksums.sha256
 
@@ -132,10 +134,13 @@ jobs:
           ASSETS=(
             dist/omnipulse-linux-amd64
             dist/omnipulse-linux-arm64
+            dist/omnipulse-darwin-amd64
+            dist/omnipulse-darwin-arm64
             dist/shellpilot-linux-amd64
             dist/shellpilot-linux-arm64
             dist/checksums.sha256
           )
+          [ -f dist/omnipulse-android-arm64 ] && ASSETS+=(dist/omnipulse-android-arm64)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else

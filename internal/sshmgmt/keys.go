@@ -92,6 +92,19 @@ func InjectAuthorizedKey(username string, pubKeys []string) error {
 		}
 	} else if uClean == "root" {
 		homeDir = "/root"
+	} else if os.Geteuid() != 0 {
+		// On Android/Termux (and minimal non-root containers without /etc/passwd entries),
+		// user.Lookup fails for the current UID (e.g. u0_a595); fall back to current $HOME
+		// when targeting the running user.
+		curName := detectSSHUser()
+		if uClean == curName || uClean == strings.TrimSpace(os.Getenv("USER")) {
+			if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
+				homeDir = h
+			}
+		}
+		if homeDir == "" {
+			return fmt.Errorf("user %q does not exist on host", uClean)
+		}
 	} else {
 		return fmt.Errorf("user %q does not exist on host", uClean)
 	}

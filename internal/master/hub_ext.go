@@ -623,6 +623,11 @@ func (h *Hub) broadcastBlacklistDiffNow(diff protocol.BlacklistDiffPayload) {
 		if !fp.TakeoverEnabled || h.isPendingFirstTakeover(fp.NodeID) {
 			continue
 		}
+		if node, nErr := h.store.GetNodeByID(h.cfg.TenantID, fp.NodeID); nErr == nil {
+			if sup, ok := node.ModuleSupport["firewall"]; ok && !sup.Supported {
+				continue
+			}
+		}
 		h.mu.RLock()
 		ac, ok := h.conns[fp.NodeID]
 		h.mu.RUnlock()
@@ -647,16 +652,26 @@ func (h *Hub) BroadcastMeshWhitelist() {
 		if !fp.TakeoverEnabled || h.isPendingFirstTakeover(fp.NodeID) {
 			continue
 		}
+		if node, nErr := h.store.GetNodeByID(h.cfg.TenantID, fp.NodeID); nErr == nil {
+			if sup, ok := node.ModuleSupport["firewall"]; ok && !sup.Supported {
+				continue
+			}
+		}
 		_ = h.PushFirewallNode(fp.NodeID, false)
 	}
 }
 
 func (h *Hub) enrichConfigSync(nodeID string, p *protocol.ConfigSyncPayload) {
 	node, err := h.store.GetNodeByID(h.cfg.TenantID, nodeID)
+	fwAllowed := true
 	if err == nil {
+		p.NodeRole = protocol.NormalizeNodeRole(node.NodeRole)
 		p.ProtectedLock = node.ProtectedLock
 		p.Capabilities = node.Capabilities
 		p.SSHUser = node.SSHUser
+		if sup, ok := node.ModuleSupport["firewall"]; ok && !sup.Supported {
+			fwAllowed = false
+		}
 	}
 	if kp := h.SSHKeyPair(); kp != nil && (node == nil || node.Capabilities.ShellPilot) {
 		p.SSHPublicKeys = []string{kp.PublicAuth}
@@ -664,7 +679,7 @@ func (h *Hub) enrichConfigSync(nodeID string, p *protocol.ConfigSyncPayload) {
 	if mc := h.buildMeshAgentConfig(nodeID); mc != nil {
 		p.MeshConfig = mc
 	}
-	if !h.isPendingFirstTakeover(nodeID) {
+	if fwAllowed && !h.isPendingFirstTakeover(nodeID) {
 		if fc := h.buildFirewallAgentConfig(nodeID, false); fc != nil {
 			p.FirewallConfig = fc
 		}

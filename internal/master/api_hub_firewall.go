@@ -40,8 +40,11 @@ func (s *Server) handleFirewallOverview(w http.ResponseWriter, r *http.Request) 
 		StrictWhitelist bool                        `json:"strict_whitelist"`
 		State           string                      `json:"state"`
 		PublicPorts     []protocol.FirewallPortRule `json:"public_ports"`
-		PrivilegeTier   string                      `json:"privilege_tier,omitempty"`
-		SysMetrics      *protocol.SysMetrics        `json:"sys_metrics,omitempty"`
+		PrivilegeTier   string                            `json:"privilege_tier,omitempty"`
+		NodeRole        string                            `json:"node_role,omitempty"`
+		PlatformEnv     string                            `json:"platform_env,omitempty"`
+		ModuleSupport   map[string]protocol.ModuleSupport `json:"module_support,omitempty"`
+		SysMetrics      *protocol.SysMetrics              `json:"sys_metrics,omitempty"`
 		BlockedPackets  uint64                      `json:"blocked_packets"`
 		ConfirmDeadline *time.Time                  `json:"confirm_deadline,omitempty"`
 		PendingRevision int64                       `json:"pending_revision,omitempty"`
@@ -64,7 +67,8 @@ func (s *Server) handleFirewallOverview(w http.ResponseWriter, r *http.Request) 
 		fwNodes = append(fwNodes, fwNode{
 			NodeID: n.ID, Alias: n.Alias, Status: n.Status, ProtectedLock: n.ProtectedLock,
 			PublicIPv4: n.PublicIPv4, TakeoverEnabled: fp.TakeoverEnabled, StrictWhitelist: fp.StrictWhitelist,
-			State: st, PublicPorts: ports, PrivilegeTier: n.PrivilegeTier, SysMetrics: n.SysMetrics,
+			State: st, PublicPorts: ports, PrivilegeTier: n.PrivilegeTier, NodeRole: n.NodeRole,
+			PlatformEnv: protocol.EffectivePlatformEnv(n.SysMetrics), ModuleSupport: n.ModuleSupport, SysMetrics: n.SysMetrics,
 			BlockedPackets: func() uint64 {
 				if rt := s.hub.NodeRuntime(n.ID); rt.Firewall != nil {
 					return rt.Firewall.BlockedPackets

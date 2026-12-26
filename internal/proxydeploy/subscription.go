@@ -19,9 +19,21 @@ type SubItem struct {
 
 func RenderSubscription(items []SubItem, format string) string {
 	switch strings.ToLower(strings.TrimSpace(format)) {
+	case "tsubasa", "yamabiko":
+		var lines []string
+		for _, it := range items {
+			if it.Spec.Protocol == "tsubasa" && it.ShareURI != "" {
+				lines = append(lines, it.ShareURI)
+			}
+		}
+		return strings.Join(lines, "\n")
+
 	case "raw":
 		var lines []string
 		for _, it := range items {
+			if it.Spec.Protocol == "tsubasa" {
+				continue
+			}
 			if it.ShareURI != "" {
 				lines = append(lines, it.ShareURI)
 			}
@@ -55,6 +67,9 @@ func RenderSubscription(items []SubItem, format string) string {
 	default: // base64
 		var lines []string
 		for _, it := range items {
+			if it.Spec.Protocol == "tsubasa" {
+				continue
+			}
 			if it.ShareURI != "" {
 				lines = append(lines, it.ShareURI)
 			}

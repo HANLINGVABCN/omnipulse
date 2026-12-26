@@ -16,10 +16,11 @@ import (
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
 
-// Manager manages the local sing-box daemon on edge nodes.
+// Manager manages the local sing-box daemon and optional Tsubasa sidecar on edge nodes.
 type Manager struct {
 	dataDir string
 	logger  *slog.Logger
+	tsubasa *TsubasaSidecar
 
 	mu            sync.Mutex
 	cmd           *exec.Cmd
@@ -86,7 +87,11 @@ func NewManager(dataDir string, logger *slog.Logger) *Manager {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Manager{dataDir: dataDir, logger: logger}
+	return &Manager{
+		dataDir: dataDir,
+		logger:  logger,
+		tsubasa: NewTsubasaSidecar(dataDir, logger),
+	}
 }
 
 func (m *Manager) SetMasterFetch(baseURL, certSHA256 string, insecureSkipVerify bool) {
@@ -95,13 +100,29 @@ func (m *Manager) SetMasterFetch(baseURL, certSHA256 string, insecureSkipVerify 
 	m.certSHA256 = certSHA256
 	m.insecureTLS = insecureSkipVerify
 	m.mu.Unlock()
+	if m.tsubasa != nil {
+		m.tsubasa.SetMasterFetch(baseURL, certSHA256, insecureSkipVerify)
+	}
+}
+
+func (m *Manager) UpgradeTsubasa(ctx context.Context) (TsubasaBinaryInfo, error) {
+	if m.tsubasa == nil {
+		return TsubasaBinaryInfo{}, fmt.Errorf("tsubasa sidecar unavailable")
+	}
+	return m.tsubasa.UpgradeAndVerify(ctx)
+}
+
+func (m *Manager) RollbackTsubasa(ctx context.Context) (TsubasaBinaryInfo, error) {
+	if m.tsubasa == nil {
+		return TsubasaBinaryInfo{}, fmt.Errorf("tsubasa sidecar unavailable")
+	}
+	return m.tsubasa.Rollback(ctx)
 }
 
 func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) error {
-	m.mu.Lock()
-
-	var enabledSpecs []InboundSpec
-	var protos []string
+	var singboxSpecs []InboundSpec
+	var singboxProtos []string
+	var tsubasaSpec *InboundSpec
 	if cfg != nil {
 		for _, inb := range cfg.Inbounds {
 			if !inb.Enabled {
@@ -111,22 +132,34 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 			if err != nil {
 				continue
 			}
-			enabledSpecs = append(enabledSpecs, spec)
-			protos = append(protos, inb.Protocol)
+			if spec.Protocol == "tsubasa" || inb.Protocol == "tsubasa" {
+				cp := spec
+				tsubasaSpec = &cp
+				continue
+			}
+			singboxSpecs = append(singboxSpecs, spec)
+			singboxProtos = append(singboxProtos, inb.Protocol)
 		}
 	}
 
-	if len(enabledSpecs) == 0 {
+	// Apply independent Tsubasa sidecar first/independently so sing-box and tsubasa never interfere.
+	var tsubasaErr error
+	if m.tsubasa != nil {
+		tsubasaErr = m.tsubasa.Apply(ctx, tsubasaSpec)
+	}
+
+	m.mu.Lock()
+	if len(singboxSpecs) == 0 {
 		m.stopLocked()
 		m.protocols = nil
 		m.lastErr = ""
 		m.lastHash = ""
 		m.mu.Unlock()
-		return nil
+		return tsubasaErr
 	}
 
 	sbDir := filepath.Join(m.dataDir, "singbox")
-	if err := WriteCertFiles(enabledSpecs, sbDir); err != nil {
+	if err := WriteCertFiles(singboxSpecs, sbDir); err != nil {
 		m.lastErr = err.Error()
 		m.mu.Unlock()
 		return err
@@ -137,7 +170,7 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 			warpCfg = w
 		}
 	}
-	rawCfg, err := RenderSingBoxConfigWithWARP(enabledSpecs, sbDir, warpCfg)
+	rawCfg, err := RenderSingBoxConfigWithWARP(singboxSpecs, sbDir, warpCfg)
 	if err != nil {
 		m.lastErr = err.Error()
 		m.mu.Unlock()
@@ -146,7 +179,7 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	cfgHash := string(rawCfg)
 	if m.running && m.lastHash == cfgHash {
 		m.mu.Unlock()
-		return nil
+		return tsubasaErr
 	}
 
 	cfgPath := filepath.Join(sbDir, "config.json")
@@ -161,7 +194,7 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	binRes, err := m.ensureSingBoxBinary(ctx)
 	if err != nil {
 		m.mu.Lock()
-		m.protocols = protos
+		m.protocols = singboxProtos
 		m.lastHash = cfgHash
 		m.lastErr = err.Error()
 		m.mu.Unlock()
@@ -172,7 +205,7 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	defer m.mu.Unlock()
 
 	hashParts := []string{binRes.Path, cfgHash}
-	for _, sp := range enabledSpecs {
+	for _, sp := range singboxSpecs {
 		if sp.CertPEM != "" || sp.KeyPEM != "" {
 			hashParts = append(hashParts, sp.CertPEM, sp.KeyPEM)
 		}
@@ -183,12 +216,12 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	if !m.running && !binRes.Updated {
 		if pid, ok := procadopt.TryAdopt(m.statePath(), binRes.Path, stateHash); ok {
 			m.running = true
-			m.protocols = protos
+			m.protocols = singboxProtos
 			m.lastHash = cfgHash
 			m.lastErr = ""
 			m.watchAdoptedLocked(pid, binRes.Path)
-			m.logger.Info("adopted running sing-box across OTA restart (zero-downtime)", "pid", pid, "protocols", len(protos))
-			return nil
+			m.logger.Info("adopted running sing-box across OTA restart (zero-downtime)", "pid", pid, "protocols", len(singboxProtos))
+			return tsubasaErr
 		}
 	}
 
@@ -222,7 +255,7 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	m.cmd = cmd
 	m.done = done
 	m.running = true
-	m.protocols = protos
+	m.protocols = singboxProtos
 	m.lastHash = cfgHash
 	m.lastErr = ""
 
@@ -247,14 +280,13 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 		m.mu.Unlock()
 	}(cmd, done)
 
-	return nil
+	return tsubasaErr
 }
 
 // DetachForOTA releases in-process handles before Agent syscall.Exec while keeping
 // the running sing-box daemon alive for zero-downtime adoption by the new Agent.
 func (m *Manager) DetachForOTA() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.adoptStop != nil {
 		close(m.adoptStop)
 		m.adoptStop = nil
@@ -264,12 +296,19 @@ func (m *Manager) DetachForOTA() {
 	m.adoptedPID = 0
 	m.adoptedBin = ""
 	m.running = false
+	m.mu.Unlock()
+	if m.tsubasa != nil {
+		m.tsubasa.DetachForOTA()
+	}
 }
 
 func (m *Manager) Stop() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.stopLocked()
+	m.mu.Unlock()
+	if m.tsubasa != nil {
+		m.tsubasa.Stop()
+	}
 }
 
 func (m *Manager) Uninstall() error {
@@ -279,6 +318,9 @@ func (m *Manager) Uninstall() error {
 	m.lastErr = ""
 	m.lastHash = ""
 	m.mu.Unlock()
+	if m.tsubasa != nil {
+		_ = m.tsubasa.Uninstall()
+	}
 	_ = os.Remove(filepath.Join(m.dataDir, "bin", "sing-box"))
 	_ = os.Remove(filepath.Join(m.dataDir, "singbox", "config.json"))
 	return nil
@@ -312,13 +354,32 @@ func (m *Manager) stopLocked() {
 
 func (m *Manager) Status() *protocol.ProxyRuntimeStatus {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return &protocol.ProxyRuntimeStatus{
-		Running:     m.running,
-		ActiveCount: len(m.protocols),
-		Protocols:   append([]string(nil), m.protocols...),
-		LastErr:     m.lastErr,
+	running := m.running
+	protos := append([]string(nil), m.protocols...)
+	lastErr := m.lastErr
+	m.mu.Unlock()
+
+	st := &protocol.ProxyRuntimeStatus{
+		Running:     running,
+		ActiveCount: len(protos),
+		Protocols:   protos,
+		LastErr:     lastErr,
 	}
+	if m.tsubasa != nil {
+		ts := m.tsubasa.Snapshot()
+		st.TsubasaRunning = ts.Running
+		st.TsubasaVersion = ts.Version
+		st.TsubasaWireProto = ts.WireProto
+		st.TsubasaFEC = ts.FEC
+		st.TsubasaPortRange = ts.PortRange
+		st.TsubasaLastErr = ts.LastErr
+		if ts.Running {
+			st.Running = true
+			st.Protocols = append(st.Protocols, "tsubasa")
+			st.ActiveCount = len(st.Protocols)
+		}
+	}
+	return st
 }
 
 func MarshalSpecJSON(s InboundSpec) json.RawMessage {

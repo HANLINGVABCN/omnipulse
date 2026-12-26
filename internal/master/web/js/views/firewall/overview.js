@@ -1,4 +1,5 @@
 import { api, esc, navigateTo, toast } from '../../api.js?v=81';
+import { renderUnsupportedNodesDrawer, splitNodesByModuleSupport } from '../../capabilities.js?v=1';
 import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from '../firewall_policy.js?v=106';
 import { fwState, fwStateBadge } from './state.js?v=108';
 import { openAddWhitelistModal } from './whitelist.js?v=108';
@@ -7,7 +8,8 @@ import { openAddBlacklistModal } from './blacklist.js?v=108';
 export async function renderFirewallOverviewPage(container, onReload = null) {
   const reload = onReload || (() => renderFirewallOverviewPage(container));
   const data = await api('/api/firewall/overview');
-  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  const rawNodes = Array.isArray(data.nodes) ? data.nodes : [];
+  const { supported: nodes, unsupported: hiddenNodes } = splitNodesByModuleSupport(rawNodes, 'firewall');
   const allWL = Array.isArray(data.whitelist) ? data.whitelist : [];
   const globalWL = allWL.filter(w => !w.scope || w.scope === 'global');
   const meshNodes = Array.isArray(data.dynamic_mesh_nodes) ? data.dynamic_mesh_nodes : [];
@@ -85,6 +87,7 @@ export async function renderFirewallOverviewPage(container, onReload = null) {
         </tbody>
       </table></div>
     </div>
+    ${renderUnsupportedNodesDrawer(hiddenNodes, '防火墙联防')}
   `;
   document.getElementById('btnQuickAddGlobalWL').onclick = () => openAddWhitelistModal('global', '全局', () => reload());
   document.getElementById('btnQuickAddBL').onclick = () => openAddBlacklistModal(() => reload());

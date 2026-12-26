@@ -1,4 +1,5 @@
 import { api, closeModal, copyText, esc, navigateTo, showModal, syncHashRoute, toast } from '../api.js?v=81';
+import { renderPlatformRoleBadges, renderUnsupportedNodesDrawer, splitNodesByModuleSupport } from '../capabilities.js?v=1';
 
 let dockerNodeID = '';
 let dockerSubTab = 'containers'; // 'containers' | 'stacks' | 'images'
@@ -583,7 +584,8 @@ export async function renderDockerView(container, ctx = {}) {
   renderDockerNodeList(container, nodes);
 }
 
-function renderDockerNodeList(container, nodes) {
+function renderDockerNodeList(container, rawNodes) {
+  const { supported: nodes, unsupported: hiddenNodes } = splitNodesByModuleSupport(rawNodes, 'docker');
   const readyNodes = nodes.filter(n => n.docker_status?.daemon_running).length;
   const totalRunning = nodes.reduce((s, n) => s + (n.docker_status?.running_count || 0), 0);
   const totalContainers = nodes.reduce((s, n) => s + (n.docker_status?.total_count || 0), 0);
@@ -629,6 +631,7 @@ function renderDockerNodeList(container, nodes) {
                 </div>
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
+                ${renderPlatformRoleBadges(n)}
                 ${dkBadge}
                 ${ds?.compose_available ? `<span class="badge accent">Compose 可用</span>` : ''}
                 ${ds?.daemon_running ? `<span class="badge mono">容器 ${ds.running_count || 0} 运行 / 共 ${ds.total_count || 0}</span>` : ''}
@@ -642,6 +645,7 @@ function renderDockerNodeList(container, nodes) {
         }).join('')}
       </div>
     `}
+    ${renderUnsupportedNodesDrawer(hiddenNodes, '容器管理')}
   `;
   container.querySelector('#btnDkListRef').onclick = () => renderDockerView(container);
 }

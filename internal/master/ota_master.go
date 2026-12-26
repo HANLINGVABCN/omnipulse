@@ -373,6 +373,18 @@ func (s *Server) handleOTAMasterUpgrade(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	// Best-effort download of optional multi-platform agent binaries (macOS / Android Termux)
+	optionalAgents := make(map[string][]byte)
+	for _, optName := range []string{"omnipulse-darwin-amd64", "omnipulse-darwin-arm64", "omnipulse-android-arm64"} {
+		if _, hasOpt := sums[optName]; hasOpt {
+			if data, optErr := downloadVerified(optName); optErr == nil {
+				optionalAgents[optName] = data
+			} else if s.logger != nil {
+				s.logger.Warn("optional multi-platform agent download failed, skipping", "file", optName, "error", optErr)
+			}
+		}
+	}
+
 	relDir := s.cfg.ReleasesDir
 	if strings.TrimSpace(relDir) == "" {
 		relDir = "./dist"
@@ -384,6 +396,11 @@ func (s *Server) handleOTAMasterUpgrade(w http.ResponseWriter, r *http.Request) 
 	if err := writeExecutableAtomic(filepath.Join(relDir, "omnipulse-linux-arm64"), arm64Bin); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "写入 arm64 分发包失败: " + err.Error()})
 		return
+	}
+	for optName, optData := range optionalAgents {
+		if err := writeExecutableAtomic(filepath.Join(relDir, optName), optData); err != nil && s.logger != nil {
+			s.logger.Warn("write optional agent binary failed", "file", optName, "error", err)
+		}
 	}
 	if len(spBin) > 0 {
 		if err := writeExecutableAtomic(filepath.Join(relDir, spName), spBin); err != nil && s.logger != nil {

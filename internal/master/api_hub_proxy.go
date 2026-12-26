@@ -23,9 +23,10 @@ func (s *Server) handleProxyCatalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"protocols": proxydeploy.Catalog(),
 		"sub_urls": map[string]string{
-			"base64": subBase + "?format=base64",
-			"clash":  subBase + "?format=clash",
-			"raw":    subBase + "?format=raw",
+			"base64":  subBase + "?format=base64",
+			"clash":   subBase + "?format=clash",
+			"raw":     subBase + "?format=raw",
+			"tsubasa": subBase + "?format=tsubasa",
 		},
 	})
 }
@@ -78,6 +79,12 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 					"congestion_control":      spec.CongestionControl,
 					"cert_id":                 spec.CertID,
 					"cert_trusted":            spec.CertTrusted,
+					"port_end":                spec.PortEnd,
+					"tun_addr":                spec.TunAddr,
+					"conn_window":             spec.ConnWindow,
+					"obfs_prefix":             spec.ObfsPrefix,
+					"max_rate":                spec.MaxRate,
+					"extra_args":              spec.ExtraArgs,
 				}
 			}
 			byProto[inb.Protocol] = inb
@@ -122,6 +129,9 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			"node_id":             nodeID,
 			"alias":               node.Alias,
 			"status":              node.Status,
+			"node_role":           node.NodeRole,
+			"platform_env":        protocol.EffectivePlatformEnv(node.SysMetrics),
+			"module_support":      node.ModuleSupport,
 			"protected_lock":      node.ProtectedLock,
 			"public_ipv4":         node.PublicIPv4,
 			"public_ipv6":         node.PublicIPv6,
@@ -146,6 +156,29 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 2 && parts[1] == "check-port" && r.Method == http.MethodGet {
 		s.handleProxyCheckPort(w, r, nodeID)
+		return
+	}
+
+	if len(parts) == 3 && parts[1] == "tsubasa" && (parts[2] == "upgrade" || parts[2] == "rollback") && r.Method == http.MethodPost {
+		if _, ok := s.checkProtectedLock(w, nodeID); !ok {
+			return
+		}
+		method := "tsubasa_upgrade"
+		timeout := 180 * time.Second
+		if parts[2] == "rollback" {
+			method = "tsubasa_rollback"
+			timeout = 35 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		raw, err := s.callNodeJSONRPC(ctx, nodeID, "proxy", method, nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
 		return
 	}
 
@@ -354,6 +387,7 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			Protocol              string  `json:"protocol"`
 			Enabled               bool    `json:"enabled"`
 			Port                  int     `json:"port"`
+			PortEnd               int     `json:"port_end"`
 			SNI                   string  `json:"sni"`
 			Fingerprint           string  `json:"fingerprint"`
 			Method                string  `json:"method"`
@@ -367,11 +401,22 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			ObfsPassword          *string `json:"obfs_password"`
 			CongestionControl     string  `json:"congestion_control"`
 			CertID                *string `json:"cert_id"`
+			TunAddr               string  `json:"tun_addr"`
+			ConnWindow            string  `json:"conn_window"`
+			ObfsPrefix            *string `json:"obfs_prefix"`
+			MaxRate               *string `json:"max_rate"`
+			ExtraArgs             *string `json:"extra_args"`
 			Regenerate            bool    `json:"regenerate"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Protocol) == "" {
 			http.Error(w, "protocol required", http.StatusBadRequest)
 			return
+		}
+		if req.Enabled && req.Protocol == "tsubasa" {
+			if sup, ok := node.ModuleSupport["tsubasa"]; ok && !sup.Supported {
+				http.Error(w, sup.Reason, http.StatusBadRequest)
+				return
+			}
 		}
 
 		epPreview := s.resolveProxyInboundEndpoint(*node, req.Port, req.Protocol)
@@ -382,6 +427,7 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 
 		opts := proxydeploy.InboundOptions{
 			Port:                  req.Port,
+			PortEnd:               req.PortEnd,
 			SNI:                   strings.TrimSpace(req.SNI),
 			Fingerprint:           strings.TrimSpace(req.Fingerprint),
 			Method:                strings.TrimSpace(req.Method),
@@ -393,6 +439,11 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			Masquerade:            req.Masquerade,
 			ObfsPassword:          req.ObfsPassword,
 			CongestionControl:     strings.TrimSpace(req.CongestionControl),
+			TunAddr:               strings.TrimSpace(req.TunAddr),
+			ConnWindow:            strings.TrimSpace(req.ConnWindow),
+			ObfsPrefix:            req.ObfsPrefix,
+			MaxRate:               req.MaxRate,
+			ExtraArgs:             req.ExtraArgs,
 		}
 		if req.WSHost != nil {
 			opts.WSHost = strings.TrimSpace(*req.WSHost)
@@ -486,6 +537,27 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 					}
 					if opts.CongestionControl == "" {
 						opts.CongestionControl = prevSpec.CongestionControl
+					}
+					if opts.PortEnd <= 0 && prevSpec.PortEnd > 0 {
+						opts.PortEnd = prevSpec.PortEnd
+					}
+					if opts.TunAddr == "" {
+						opts.TunAddr = prevSpec.TunAddr
+					}
+					if opts.ConnWindow == "" {
+						opts.ConnWindow = prevSpec.ConnWindow
+					}
+					if opts.ObfsPrefix == nil && prevSpec.ObfsPrefix != "" {
+						v := prevSpec.ObfsPrefix
+						opts.ObfsPrefix = &v
+					}
+					if opts.MaxRate == nil && prevSpec.MaxRate != "" {
+						v := prevSpec.MaxRate
+						opts.MaxRate = &v
+					}
+					if opts.ExtraArgs == nil && prevSpec.ExtraArgs != "" {
+						v := prevSpec.ExtraArgs
+						opts.ExtraArgs = &v
 					}
 				}
 				spec, uri, gErr = proxydeploy.GenerateInboundWithOptions(nodeID, node.Alias, host, req.Protocol, opts)
@@ -591,12 +663,17 @@ func (s *Server) syncProxyFirewallPorts(nodeID string) {
 		if !inb.Enabled || inb.ListenPort <= 0 {
 			continue
 		}
+		portEnd := 0
+		if spec, pErr := proxydeploy.ParseInboundSpec(inb.ConfigJSON); pErr == nil && spec.PortEnd > inb.ListenPort {
+			portEnd = spec.PortEnd
+		}
 		kept = append(kept, protocol.FirewallPortRule{
-			Proto:  proxydeploy.TransportForProtocol(inb.Protocol),
-			Port:   inb.ListenPort,
-			Action: "accept",
-			Source: "proxy",
-			Remark: inb.Protocol,
+			Proto:   proxydeploy.TransportForProtocol(inb.Protocol),
+			Port:    inb.ListenPort,
+			PortEnd: portEnd,
+			Action:  "accept",
+			Source:  "proxy",
+			Remark:  inb.Protocol,
 		})
 	}
 	fp.PublicPorts = kept

@@ -102,14 +102,27 @@ func (s *Server) BuildSelfUpdateCommand() (protocol.CommandPayload, error) {
 		"target_version": s.BuildVersion(),
 	}
 	found := 0
-	for _, arch := range []string{"amd64", "arm64"} {
-		fullPath := filepath.Join(s.cfg.ReleasesDir, "omnipulse-linux-"+arch)
+	targets := [][2]string{
+		{"linux", "amd64"},
+		{"linux", "arm64"},
+		{"darwin", "amd64"},
+		{"darwin", "arm64"},
+		{"android", "arm64"},
+	}
+	for _, pair := range targets {
+		goos, arch := pair[0], pair[1]
+		fullPath := filepath.Join(s.cfg.ReleasesDir, fmt.Sprintf("omnipulse-%s-%s", goos, arch))
 		raw, err := os.ReadFile(fullPath)
 		if err != nil {
 			continue
 		}
 		sum := sha256.Sum256(raw)
-		params["sha256_"+arch] = hex.EncodeToString(sum[:])
+		digest := hex.EncodeToString(sum[:])
+		params[fmt.Sprintf("sha256_%s_%s", goos, arch)] = digest
+		if goos == "linux" {
+			// Preserve legacy sha256_amd64 / sha256_arm64 keys for older Linux agents.
+			params["sha256_"+arch] = digest
+		}
 		found++
 	}
 	if found == 0 {
@@ -303,12 +316,17 @@ func (s *Server) handleDownloadBinary(w http.ResponseWriter, r *http.Request) {
 	artifacts := []string{
 		"omnipulse-linux-amd64",
 		"omnipulse-linux-arm64",
+		"omnipulse-darwin-amd64",
+		"omnipulse-darwin-arm64",
+		"omnipulse-android-arm64",
 		"easytier-linux-amd64",
 		"easytier-linux-arm64",
 		"easytier-cli-linux-amd64",
 		"easytier-cli-linux-arm64",
 		"sing-box-linux-amd64",
 		"sing-box-linux-arm64",
+		"tsubasa-tun-linux-amd64",
+		"tsubasa-tun-linux-arm64",
 		"caddy-linux-amd64",
 		"caddy-linux-arm64",
 		"shellpilot-linux-amd64",

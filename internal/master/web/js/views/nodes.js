@@ -1,4 +1,5 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js?v=81';
+import { renderPlatformRoleBadges } from '../capabilities.js?v=1';
 import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js?v=103';
 import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js?v=2';
 
@@ -136,14 +137,21 @@ export async function renderNodesView(container, ctx = {}) {
   await renderNodeListPage(container, ctx);
 }
 
-function envBadgesHTML(sm) {
-  if (!sm) return '';
+function envBadgesHTML(sm, n = null) {
   const list = [];
+  if (n) {
+    const pr = renderPlatformRoleBadges(n);
+    if (pr) list.push(pr);
+  }
+  if (!sm) return list.join('');
   if (sm.is_nat) list.push(`<span class="badge warn">NAT 小鸡</span>`);
   else list.push(`<span class="badge ok">独立公网</span>`);
   if (sm.has_public_ipv6) list.push(`<span class="badge accent">IPv6</span>`);
   if (sm.low_memory) list.push(`<span class="badge danger">低内存</span>`);
   if (sm.is_root === false) list.push(`<span class="badge warn" title="非 root 节点：探针、IP 养护、网盘与代理(>1024)可用；组网 TUN 与防火墙 nft 需 root">非 root</span>`);
+  if (sm.has_tsubasa && sm.tsubasa_fec) {
+    list.push(`<span class="badge accent mono" title="Tsubasa ${esc(sm.tsubasa_version || '')} (wire v${sm.tsubasa_wire_proto || '?'})">Tsubasa · ${esc(sm.tsubasa_fec)}</span>`);
+  }
   return list.join('');
 }
 
@@ -376,7 +384,7 @@ async function renderNodeListPage(container, ctx) {
                         <div style="display:flex;align-items:center;gap:7px">
                           <span class="status-dot ${stDot}"></span>
                           <div>
-                            <div><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a></div>
+                            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>${renderPlatformRoleBadges(n)}</div>
                             <div class="muted mono" style="font-size:11px">${esc(n.id)} · ${esc(m.sm.os || n.privilege_tier || '')}</div>
                           </div>
                         </div>
@@ -499,7 +507,7 @@ async function renderNodeListPage(container, ctx) {
                 ${n.public_ipv4 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv4)}" title="点击复制公网 IP">公网 ${esc(n.public_ipv4)}</span>` : ''}
                 ${mn.enabled && mn.mesh_ip ? `<span class="badge accent mono copyable-badge" data-copy-ip="${esc(mn.mesh_ip)}" title="点击复制私网 IP">私网 ${esc(mn.mesh_ip)}</span>` : ''}
                 ${renderIPHealthBadges(ipHealth)}
-                ${envBadgesHTML(n.sys_metrics)}
+                ${envBadgesHTML(n.sys_metrics, n)}
                 ${fw.takeover_enabled ? `<span class="badge ${fw.state === 'pending_confirm' ? 'warn' : fw.strict_whitelist ? 'warn' : 'ok'}">${fw.state === 'pending_confirm' ? '⏳ 防火墙待确认' : fw.strict_whitelist ? '🛡️ 严格白名单' : '🛡️ 防火墙'}</span>` : ''}
                 ${fw.state === 'rolled_back' ? `<span class="badge danger">↩️ 防火墙已回滚</span>` : ''}
               </div>
@@ -736,9 +744,16 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
       ${renderListeningPortsPanel(listening, { publicPorts: fp.public_ports || [], strictExemptPorts: fp.strict_exempt_ports || [], sshPort: n.ssh_port || 22, takeover: !!fp.takeover_enabled, strictWhitelist: !!fp.strict_whitelist })}
     ` : `
       <div class="card">
-        <div class="card-head"><div class="card-title">基础信息、SSH 与 NAT 环境配置</div></div>
+        <div class="card-head"><div class="card-title">基础信息、角色定位、SSH 与 NAT 环境配置</div></div>
         <div class="form-grid">
           <div class="form-row"><label>机器备注名称（同步更新 SSH 终端主机名）</label><input id="ndAlias" class="input" value="${esc(n.alias || '')}"></div>
+          <div class="form-row"><label>节点角色（决定告警与模块归属）</label>
+            <select id="ndRole" class="input">
+              <option value="server" ${(n.node_role || 'server') === 'server' ? 'selected' : ''}>🖥️ 生产服务器 (server) — 开启离线告警与全部服务端模块</option>
+              <option value="device" ${n.node_role === 'device' ? 'selected' : ''}>💻 个人终端 (device) — 手机/Mac/WSL（免离线告警打扰，仅显兼容模块）</option>
+              <option value="auto" ${n.node_role === 'auto' ? 'selected' : ''}>🤖 自动识别 (auto) — 按系统环境自动归类</option>
+            </select>
+          </div>
           <div class="form-row">
             <label>NAT 入口与端口映射（入口 IP/DDNS、单端口/多段、外网→内网）</label>
             <div class="node-nat-inline">
@@ -768,6 +783,18 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
 
       <div class="card">
         <div class="card-head"><div class="card-title">能力开关与高敏保护锁</div></div>
+        ${(() => {
+          const ms = n.module_support || {};
+          const modNames = { mesh: '私有组网', firewall: '防火墙', proxy_deploy: '代理协议', tsubasa: 'Tsubasa', sites: '网站托管', docker: 'Docker' };
+          const unsup = Object.entries(modNames).filter(([k]) => ms[k] && ms[k].supported === false);
+          if (!unsup.length) return '';
+          return `<div class="callout-warn" style="margin-bottom:10px;font-size:12px">
+            <strong>当前环境 / 角色模块支持说明：</strong>
+            <div style="margin-top:4px;display:flex;flex-direction:column;gap:3px">
+              ${unsup.map(([k, label]) => `<div>• <strong>${esc(label)}</strong>：${esc(ms[k].reason || '不支持')}</div>`).join('')}
+            </div>
+          </div>`;
+        })()}
         <div class="check-grid">
           <label class="check-item"><input type="checkbox" id="capMesh" ${caps.mesh ? 'checked' : ''}> 🕸️ EasyTier 私有组网</label>
           <label class="check-item"><input type="checkbox" id="capFW" ${caps.firewall ? 'checked' : ''}> 🛡️ 防火墙接管与联防</label>
@@ -889,6 +916,7 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
           method: 'PUT',
           json: {
             alias: document.getElementById('ndAlias').value.trim(),
+            node_role: document.getElementById('ndRole')?.value || 'server',
             ssh_user: document.getElementById('ndSSHUser').value.trim(),
             ssh_port: inputPort,
             drive_root_dir: document.getElementById('ndDriveRoot').value.trim(),
@@ -987,8 +1015,16 @@ async function openProvisionModal(container, ctx) {
       <button class="btn sm" id="mClose">✕</button>
     </div>
     <div class="form-grid">
-      <div class="form-row"><label>机器备注名称</label><input id="pAlias" class="input" placeholder="例如：日本ARM跳板"></div>
+      <div class="form-row"><label>机器备注名称</label><input id="pAlias" class="input" placeholder="例如：日本ARM跳板 / 我的手机Termux"></div>
       <div class="form-row"><label>节点 ID（留空自动生成）</label><input id="pNodeID" class="input mono" placeholder="如 jp-arm-01"></div>
+    </div>
+    <div class="form-row">
+      <label>节点角色（自动适配 VPS / Termux / WSL2 / macOS）</label>
+      <select id="pNodeRole" class="input">
+        <option value="auto" selected>🤖 自动识别（推荐：VPS 归类服务器，Termux / macOS / WSL2 自动设为个人终端）</option>
+        <option value="server">🖥️ 生产服务器 (server) — 24h 在线告警 + 防火墙/代理/网站全功能</option>
+        <option value="device">💻 个人终端 (device) — 手机/笔记本/WSL（免离线告警，聚焦 SSH/网盘/探针）</option>
+      </select>
     </div>
     <div class="form-row" id="pRegionRow"><label>目标地区（<span id="pRegionHint">仅开启 IP 养护时生效，上线后可在 IP 养护配多出口</span>）</label>
       <select id="pRegion">${regionOptionsHTML}</select>
@@ -1025,6 +1061,17 @@ async function openProvisionModal(container, ctx) {
 
   card.querySelector('#mClose').onclick = closeModal;
   card.querySelector('#mCancel').onclick = closeModal;
+  const roleSel = card.querySelector('#pNodeRole');
+  if (roleSel) {
+    roleSel.onchange = () => {
+      if (roleSel.value === 'device') {
+        const fw = card.querySelector('#cFW');
+        if (fw) fw.checked = false;
+        const m = card.querySelector('#cMesh');
+        if (m) m.checked = false;
+      }
+    };
+  }
   card.querySelector('#cLock').onchange = (e) => {
     const dis = e.target.checked;
     ['#cMesh', '#cFW'].forEach(sel => {
@@ -1050,11 +1097,14 @@ async function openProvisionModal(container, ctx) {
 
   card.querySelector('#mSubmit').onclick = async () => {
     const ipCareOn = card.querySelector('#cIPCare').checked;
+    const roleVal = card.querySelector('#pNodeRole')?.value || 'auto';
+    const isDevice = roleVal === 'device';
     const res = await api('/api/nodes/provision', {
       method: 'POST',
       json: {
         node_id: card.querySelector('#pNodeID').value.trim(),
         node_type: 'agent',
+        node_role: roleVal,
         alias: card.querySelector('#pAlias').value.trim(),
         region_id: ipCareOn ? card.querySelector('#pRegion').value : '',
         drive_root_dir: card.querySelector('#pDriveRoot').value.trim(),
@@ -1064,10 +1114,10 @@ async function openProvisionModal(container, ctx) {
         strict_whitelist: false,
         capabilities: {
           mesh: card.querySelector('#cMesh').checked,
-          firewall: card.querySelector('#cFW').checked,
+          firewall: isDevice ? false : card.querySelector('#cFW').checked,
           drive: card.querySelector('#cDrive').checked,
           ip_care: ipCareOn,
-          proxy_deploy: !card.querySelector('#cLock').checked,
+          proxy_deploy: !card.querySelector('#cLock').checked && !isDevice,
           shellpilot: card.querySelector('#cSSH').checked,
         },
       },
@@ -1087,6 +1137,9 @@ function showInstallScriptModal(res) {
       ${res.privilege_tier ? ` · 权限分级：<span class="mono">${esc(res.privilege_tier)}</span>` : ''}
     </div>
     <div class="code-box">${esc(res.install_command)}</div>
+    <div class="muted" style="font-size:11.5px;margin-top:6px">
+      💡 该命令原生兼容 <strong>Linux (VPS / WSL2)</strong>、<strong>macOS (launchd)</strong> 与 <strong>Android Termux（免 root，自动装 openssh + 启动 8022 隧道）</strong>，运行后自动匹配平台与架构。
+    </div>
     <div class="btn-row" style="justify-content:flex-end">
       <button class="btn primary" id="mCopy">复制命令</button>
       <button class="btn" id="mDone">关闭</button>

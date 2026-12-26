@@ -30,9 +30,11 @@ type NodeRecord struct {
 	Status          string                    `json:"status"` // pending | unconfigured | online | offline
 	LastHeartbeatAt time.Time                 `json:"last_heartbeat_at"`
 	ConfigRevision  int64                     `json:"config_revision"`
-	ProtectedLock   bool                      `json:"protected_lock"`
-	PrivilegeTier   string                    `json:"privilege_tier"`
-	Capabilities    protocol.NodeCapabilities `json:"capabilities"`
+	ProtectedLock   bool                               `json:"protected_lock"`
+	PrivilegeTier   string                             `json:"privilege_tier"`
+	NodeRole        string                             `json:"node_role"` // server | device | auto
+	Capabilities    protocol.NodeCapabilities          `json:"capabilities"`
+	ModuleSupport   map[string]protocol.ModuleSupport  `json:"module_support,omitempty"`
 	PublicIPv4      string                    `json:"public_ipv4,omitempty"`
 	PublicIPv6      string                    `json:"public_ipv6,omitempty"`
 	SSHPort         int                       `json:"ssh_port"`
@@ -367,6 +369,7 @@ CREATE INDEX IF NOT EXISTS idx_daily_reports_tenant_node_prof ON daily_reports(t
 		`ALTER TABLE nodes ADD COLUMN public_ipv6 TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE nodes ADD COLUMN ssh_port INTEGER NOT NULL DEFAULT 22;`,
 		`ALTER TABLE nodes ADD COLUMN ssh_user TEXT NOT NULL DEFAULT 'root';`,
+		`ALTER TABLE nodes ADD COLUMN node_role TEXT NOT NULL DEFAULT 'server';`,
 	}
 	for _, stmt := range alters {
 		_, _ = s.db.Exec(stmt)
@@ -865,7 +868,7 @@ func (s *Store) ListNodes(tenantID string, tagFilter string) ([]NodeRecord, erro
 	rows, err := s.db.Query(`
 		SELECT tenant_id, node_id, node_type, alias, tags_json, agent_version, status, last_heartbeat_at,
 		       config_revision, detected_ips_json, desired_config_json,
-		       protected_lock, privilege_tier, capabilities_json, sys_metrics_json, public_ipv4, public_ipv6, ssh_port, ssh_user
+		       protected_lock, privilege_tier, node_role, capabilities_json, sys_metrics_json, public_ipv4, public_ipv6, ssh_port, ssh_user
 		FROM nodes WHERE tenant_id=? ORDER BY created_at DESC, node_id ASC`, tenantID)
 	if err != nil {
 		return nil, err
@@ -880,7 +883,7 @@ func (s *Store) ListNodes(tenantID string, tagFilter string) ([]NodeRecord, erro
 		if err := rows.Scan(
 			&n.TenantID, &n.ID, &n.NodeType, &n.Alias, &tagsRaw, &n.AgentVersion, &n.Status, &n.LastHeartbeatAt,
 			&n.ConfigRevision, &ipsRaw, &cfgRaw,
-			&lockInt, &n.PrivilegeTier, &capsRaw, &metricsRaw, &n.PublicIPv4, &n.PublicIPv6, &n.SSHPort, &n.SSHUser,
+			&lockInt, &n.PrivilegeTier, &n.NodeRole, &capsRaw, &metricsRaw, &n.PublicIPv4, &n.PublicIPv6, &n.SSHPort, &n.SSHUser,
 		); err != nil {
 			return nil, err
 		}
@@ -890,6 +893,7 @@ func (s *Store) ListNodes(tenantID string, tagFilter string) ([]NodeRecord, erro
 		if n.PrivilegeTier == "" {
 			n.PrivilegeTier = "nonroot"
 		}
+		n.NodeRole = protocol.NormalizeRequestedNodeRole(n.NodeRole)
 		n.ProtectedLock = lockInt != 0
 		_ = json.Unmarshal([]byte(tagsRaw), &n.Tags)
 		_ = json.Unmarshal([]byte(ipsRaw), &n.DetectedIPs)
@@ -903,10 +907,11 @@ func (s *Store) ListNodes(tenantID string, tagFilter string) ([]NodeRecord, erro
 		}
 		if metricsRaw != "" && metricsRaw != "{}" && metricsRaw != "null" {
 			var sm protocol.SysMetrics
-			if json.Unmarshal([]byte(metricsRaw), &sm) == nil && (sm.Hostname != "" || sm.MemTotal > 0 || sm.CPUPercent > 0) {
+			if json.Unmarshal([]byte(metricsRaw), &sm) == nil && (sm.Hostname != "" || sm.MemTotal > 0 || sm.CPUPercent > 0 || sm.PlatformEnv != "" || sm.OS != "") {
 				n.SysMetrics = &sm
 			}
 		}
+		n.ModuleSupport = protocol.EvaluateNodeModules(n.NodeRole, n.SysMetrics)
 		nodes = append(nodes, n)
 	}
 	_ = rows.Close()
