@@ -134,6 +134,14 @@
   background: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-surface));
   transform: scale(1.04);
 }
+.drive-shelf.shelf-drop-ready .dock-panel {
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-accent) 24%, transparent), 0 18px 44px rgba(0, 0, 0, 0.48);
+}
+.drive-shelf.shelf-drop-hot .dock-panel {
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ui-accent) 42%, transparent), 0 18px 48px rgba(0, 0, 0, 0.56);
+}
 .dock-cap-seg {
   display: inline-flex;
   align-items: center;

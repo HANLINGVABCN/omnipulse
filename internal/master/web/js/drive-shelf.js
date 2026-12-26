@@ -81,6 +81,125 @@ export function initDriveShelf() {
   });
   shelfState.shelfEl.addEventListener('mousedown', () => setUnderlyingHoverSuppressed(true), true);
 
+  // Native HTML5 Drag-and-Drop receiver on #opDriveShelf (accepts files dragged from SSH FileManager rows & clipboard)
+  const isNativeShelfDrag = (dt) => {
+    if (!dt || !dt.types) return false;
+    const types = Array.from(dt.types);
+    return (
+      types.includes('application/x-omnipulse-shelf-items') ||
+      types.includes('application/x-sp-fm-rows') ||
+      types.includes('application/x-sp-clip-item') ||
+      types.includes('application/x-sp-clip-items')
+    );
+  };
+  const extractNativeShelfItems = (dt) => {
+    if (!dt) return [];
+    const direct = dt.getData('application/x-omnipulse-shelf-items');
+    if (direct) {
+      try {
+        const arr = JSON.parse(direct);
+        if (Array.isArray(arr) && arr.length) return arr;
+      } catch {}
+    }
+    const mapSSH = (arr, fallbackHost = '') =>
+      (arr || [])
+        .filter((x) => x && (x.host || fallbackHost) && x.path)
+        .map((x) => {
+          const hid = x.host || fallbackHost;
+          return {
+            mount_id: `ssh:${hid}`,
+            mount_name: `SSH:${x.hostName || hid}`,
+            kind: 'ssh',
+            path: x.path,
+            name: x.name || String(x.path).replace(/\/+$/, '').split('/').pop() || x.path,
+            is_dir: x.type === 'd' || !!x.is_dir,
+            size: Number(x.size) || 0,
+          };
+        });
+    const rowsRaw = dt.getData('application/x-sp-fm-rows');
+    if (rowsRaw) {
+      try {
+        const payload = JSON.parse(rowsRaw);
+        if (payload && Array.isArray(payload.items)) return mapSSH(payload.items, payload.host || '');
+      } catch {}
+    }
+    const clipBatchRaw = dt.getData('application/x-sp-clip-items');
+    if (clipBatchRaw) {
+      try {
+        const arr = JSON.parse(clipBatchRaw);
+        if (Array.isArray(arr)) return mapSSH(arr);
+      } catch {}
+    }
+    const clipRaw = dt.getData('application/x-sp-clip-item');
+    if (clipRaw) {
+      try {
+        const it = JSON.parse(clipRaw);
+        if (it && it.host && it.path) return mapSSH([it]);
+      } catch {}
+    }
+    return [];
+  };
+
+  let htmlDragDepth = 0;
+  window.addEventListener('omnipulse-shelf-native-drag', (ev) => {
+    if (!shelfState.shelfEl || !shelfState.visible) return;
+    if (ev.detail?.active) {
+      shelfState.shelfEl.classList.add('shelf-drop-ready');
+    } else {
+      htmlDragDepth = 0;
+      shelfState.shelfEl.classList.remove('shelf-drop-ready', 'shelf-drop-hot');
+    }
+  });
+  window.addEventListener('dragstart', (ev) => {
+    if (!shelfState.shelfEl || !shelfState.visible) return;
+    if (isNativeShelfDrag(ev.dataTransfer)) {
+      shelfState.shelfEl.classList.add('shelf-drop-ready');
+    }
+  }, false);
+  window.addEventListener('dragend', () => {
+    htmlDragDepth = 0;
+    if (shelfState.shelfEl) {
+      shelfState.shelfEl.classList.remove('shelf-drop-ready', 'shelf-drop-hot');
+    }
+  }, true);
+
+  shelfState.shelfEl.addEventListener('dragenter', (ev) => {
+    if (!isNativeShelfDrag(ev.dataTransfer)) return;
+    ev.preventDefault();
+    htmlDragDepth += 1;
+    shelfState.shelfEl.classList.add('shelf-drop-ready', 'shelf-drop-hot');
+  });
+  shelfState.shelfEl.addEventListener('dragover', (ev) => {
+    if (!isNativeShelfDrag(ev.dataTransfer)) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+    shelfState.shelfEl.classList.add('shelf-drop-ready', 'shelf-drop-hot');
+  });
+  shelfState.shelfEl.addEventListener('dragleave', (ev) => {
+    if (!isNativeShelfDrag(ev.dataTransfer)) return;
+    htmlDragDepth = Math.max(0, htmlDragDepth - 1);
+    if (htmlDragDepth === 0 || !shelfState.shelfEl.contains(ev.relatedTarget)) {
+      htmlDragDepth = 0;
+      shelfState.shelfEl.classList.remove('shelf-drop-hot');
+    }
+  });
+  shelfState.shelfEl.addEventListener('drop', (ev) => {
+    if (!isNativeShelfDrag(ev.dataTransfer)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    htmlDragDepth = 0;
+    shelfState.shelfEl.classList.remove('shelf-drop-ready', 'shelf-drop-hot');
+    const items = extractNativeShelfItems(ev.dataTransfer);
+    if (!items.length) return;
+    const added = addItemsToShelf(items);
+    if (shelfState.expanded && shelfState.activeTab !== 'basket') {
+      shelfState.activeTab = 'basket';
+      renderShelf();
+    }
+    if (added > 0) toast(`🧺 已放入中转篮（+${added} 项）`, 'ok');
+    else toast('所选项目已在中转篮中', 'info');
+  });
+
   window.addEventListener('message', handleWindowMessage);
   window.addEventListener('resize', clampShelfIntoViewport);
   window.addEventListener('keydown', (ev) => {

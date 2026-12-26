@@ -426,12 +426,44 @@ export default function FileManager({
         path: full(s.name),
         name: s.name,
         type: s.type,
+        size: Number(s.size) || 0,
         op,
       }));
     if (!items.length) return;
     setSel(new Set(targetNames));
     if (op === 'copy') addFsClipboard('copy', items);
     else setFsClipboard('cut', items);
+  };
+
+  const clipItemsToShelfPayload = (items) =>
+    (items || [])
+      .filter((it) => it && it.host && it.path)
+      .map((it) => ({
+        mount_id: `ssh:${it.host}`,
+        mount_name: `SSH:${hostNameOf(it.host)}`,
+        kind: 'ssh',
+        path: it.path,
+        name: it.name || it.path.replace(/\/+$/, '').split('/').pop() || it.path,
+        is_dir: it.type === 'd',
+        size: Number(it.size) || 0,
+      }));
+
+  const startRowDrag = (ev, e) => {
+    const dragNames = sel.has(e.name) ? Array.from(sel) : [e.name];
+    if (!sel.has(e.name)) setSel(new Set([e.name]));
+    const dragItems = sorted
+      .filter((x) => dragNames.includes(x.name))
+      .map((x) => ({ host: hostId, path: full(x.name), name: x.name, type: x.type, size: Number(x.size) || 0, op: 'copy' }));
+    ev.dataTransfer.setData('application/x-sp-fm-rows', JSON.stringify({ host: hostId, cwd, items: dragItems }));
+    ev.dataTransfer.setData('application/x-omnipulse-shelf-items', JSON.stringify(clipItemsToShelfPayload(dragItems)));
+    if (e.type !== 'd' && dragItems.length === 1) {
+      const url = `${location.origin}${downloadUrlFor(e.name)}`;
+      ev.dataTransfer.setData('DownloadURL', `application/octet-stream:${e.name}:${url}`);
+      ev.dataTransfer.setData('text/uri-list', url);
+    }
+    ev.dataTransfer.setData('text/sp-fm-name', e.name);
+    ev.dataTransfer.effectAllowed = 'copyMove';
+    window.dispatchEvent(new CustomEvent('omnipulse-shelf-native-drag', { detail: { active: true } }));
   };
 
   const cancelClip = () => {
@@ -737,6 +769,17 @@ export default function FileManager({
       } catch {}
     }
 
+    const clipBatchRaw = ev.dataTransfer.getData('application/x-sp-clip-items');
+    if (clipBatchRaw) {
+      try {
+        const items = JSON.parse(clipBatchRaw);
+        if (Array.isArray(items) && items.length) {
+          pasteItems(items, targetDir, fsClipboard.op || 'copy');
+          return;
+        }
+      } catch {}
+    }
+
     const rowsRaw = ev.dataTransfer.getData('application/x-sp-fm-rows');
     if (rowsRaw) {
       try {
@@ -973,7 +1016,7 @@ export default function FileManager({
             >
               {breadcrumbs.map((bc, idx) => (
                 <React.Fragment key={bc.path}>
-                  {idx > 0 && <span className="fm-crumb-sep">/</span>}
+                  {idx > 1 && <span className="fm-crumb-sep">/</span>}
                   <button
                     type="button"
                     className={'fm-crumb-btn' + (idx === breadcrumbs.length - 1 ? ' cur' : '')}
@@ -1152,6 +1195,16 @@ export default function FileManager({
               <div
                 className="fm-clip-wrap"
                 ref={clipWrapRef}
+                draggable
+                onDragStart={(ev) => {
+                  if (ev.target.closest('.fm-clip-paths-dropdown, .fm-clip-cancel')) return;
+                  ev.stopPropagation();
+                  ev.dataTransfer.setData('application/x-sp-clip-items', JSON.stringify(clipState.items));
+                  ev.dataTransfer.setData('application/x-omnipulse-shelf-items', JSON.stringify(clipItemsToShelfPayload(clipState.items)));
+                  ev.dataTransfer.setData('text/plain', clipState.items.map((x) => x.path).join('\n'));
+                  ev.dataTransfer.effectAllowed = 'copy';
+                  window.dispatchEvent(new CustomEvent('omnipulse-shelf-native-drag', { detail: { active: true } }));
+                }}
                 onDragOver={(ev) => { if (!isHostDrag(ev)) ev.preventDefault(); }}
                 onDrop={(ev) => {
                   if (isHostDrag(ev)) return;
@@ -1165,6 +1218,7 @@ export default function FileManager({
                     } catch {}
                   }
                 }}
+                title="可按住直接拖入右侧中转篮，或点击展开逐条拖拽"
               >
                 <span className="fm-clip-tag">
                   {clipState.op === 'cut' ? '已剪切' : '已复制'} {clipN} 项{hostSet.size > 1 ? `（跨 ${hostSet.size} 台）` : ` · ${firstHostName}`}:
@@ -1173,7 +1227,7 @@ export default function FileManager({
                   type="button"
                   className="fm-clip-path-btn"
                   onClick={() => setClipPop(!clipPop)}
-                  title="展开/折叠跨机剪贴板列表"
+                  title="展开/折叠跨机剪贴板列表（也可直接拖入右侧中转篮）"
                 >
                   <span className="fm-clip-single-path">
                     {hostSet.size > 1 ? `[${firstHostName}] ${firstIt?.path}` : firstIt?.path}
@@ -1197,12 +1251,14 @@ export default function FileManager({
                         onDragStart={(ev) => {
                           ev.stopPropagation();
                           ev.dataTransfer.setData('application/x-sp-clip-item', JSON.stringify(it));
+                          ev.dataTransfer.setData('application/x-omnipulse-shelf-items', JSON.stringify(clipItemsToShelfPayload([it])));
                           ev.dataTransfer.setData('text/plain', it.path);
                           ev.dataTransfer.effectAllowed = 'copy';
                           setClipDragging(true);
+                          window.dispatchEvent(new CustomEvent('omnipulse-shelf-native-drag', { detail: { active: true } }));
                         }}
                         onDragEnd={(ev) => { ev.stopPropagation(); setClipDragging(false); }}
-                        title={`按住拖到文件列表直接复制 · [${hostNameOf(it.host)}] ${it.path}`}
+                        title={`按住拖到文件列表直接复制，或拖入右侧中转篮 · [${hostNameOf(it.host)}] ${it.path}`}
                       >
                         <span className="fm-clip-path-idx">{i + 1}.</span>
                         <span className="fm-clip-path-host">{hostNameOf(it.host)}</span>
@@ -1319,21 +1375,7 @@ export default function FileManager({
               data-dest-dir={e.type === 'd' ? full(e.name) : undefined}
               className={'fm-row' + (isSelected ? ' on' : '') + (isDropTarget ? ' drop-target' : '')}
               draggable={isSelected}
-              onDragStart={(ev) => {
-                const dragNames = sel.has(e.name) ? Array.from(sel) : [e.name];
-                if (!sel.has(e.name)) setSel(new Set([e.name]));
-                const dragItems = sorted
-                  .filter((x) => dragNames.includes(x.name))
-                  .map((x) => ({ host: hostId, path: full(x.name), name: x.name, type: x.type, op: 'copy' }));
-                ev.dataTransfer.setData('application/x-sp-fm-rows', JSON.stringify({ host: hostId, cwd, items: dragItems }));
-                if (e.type !== 'd' && dragItems.length === 1) {
-                  const url = `${location.origin}${downloadUrlFor(e.name)}`;
-                  ev.dataTransfer.setData('DownloadURL', `application/octet-stream:${e.name}:${url}`);
-                  ev.dataTransfer.setData('text/uri-list', url);
-                }
-                ev.dataTransfer.setData('text/sp-fm-name', e.name);
-                ev.dataTransfer.effectAllowed = 'copyMove';
-              }}
+              onDragStart={(ev) => startRowDrag(ev, e)}
               onDragOver={(ev) => {
                 if (isHostDrag(ev)) {
                   if (dropFolder) setDropFolder(null);
@@ -1380,19 +1422,7 @@ export default function FileManager({
                   draggable
                   onDragStart={(ev) => {
                     ev.stopPropagation();
-                    const dragNames = sel.has(e.name) ? Array.from(sel) : [e.name];
-                    if (!sel.has(e.name)) setSel(new Set([e.name]));
-                    const dragItems = sorted
-                      .filter((x) => dragNames.includes(x.name))
-                      .map((x) => ({ host: hostId, path: full(x.name), name: x.name, type: x.type, op: 'copy' }));
-                    ev.dataTransfer.setData('application/x-sp-fm-rows', JSON.stringify({ host: hostId, cwd, items: dragItems }));
-                    if (e.type !== 'd' && dragItems.length === 1) {
-                      const url = `${location.origin}${downloadUrlFor(e.name)}`;
-                      ev.dataTransfer.setData('DownloadURL', `application/octet-stream:${e.name}:${url}`);
-                      ev.dataTransfer.setData('text/uri-list', url);
-                    }
-                    ev.dataTransfer.setData('text/sp-fm-name', e.name);
-                    ev.dataTransfer.effectAllowed = 'copyMove';
+                    startRowDrag(ev, e);
                   }}
                 >
                   <svg width="13" height="13" viewBox="0 0 16 16" style={{ display: 'inline-block', verticalAlign: '-2px', marginRight: 6 }}>
