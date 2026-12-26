@@ -650,7 +650,12 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
     <div class="breadcrumb-bar">
       <div class="crumb-left">
         <a class="btn sm" data-nav href="/nodes?all=1">← 返回机器列表</a>
-        <div class="crumb-trail"><a class="crumb-link" data-nav href="/nodes?all=1">节点</a><span class="muted">/</span><span>${esc(n.alias || nodeID)}</span></div>
+        <div class="crumb-trail">
+          <a class="crumb-link" data-nav href="/nodes?all=1">节点</a>
+          <span class="muted">/</span>
+          <span>${esc(n.alias || nodeID)}</span>
+          <a class="crumb-edit-btn" data-nav href="/nodes/${encodeURIComponent(nodeID)}/config" title="编辑名称、角色与配置">✏️</a>
+        </div>
       </div>
       <div class="btn-row" style="flex-wrap:wrap">
         <button id="btnNodeCheckOTA" class="btn sm">🔍 检测更新</button>
@@ -681,10 +686,10 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
       </div>
     ` : ''}
 
-    <div class="sub-tabs">
-      <a class="tab-btn ${nodeDetailTab === 'status' ? 'active' : ''}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/status">状态</a>
-      <a class="tab-btn ${nodeDetailTab === 'overview' ? 'active' : ''}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/overview">环境诊断与监听端口</a>
-      <a class="tab-btn ${nodeDetailTab === 'config' ? 'active' : ''}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/config">能力开关、NAT与编辑</a>
+    <div class="sub-tabs node-detail-tabs" role="tablist">
+      <a class="tab-btn ${nodeDetailTab === 'status' ? 'active' : ''}" role="tab" aria-selected="${nodeDetailTab === 'status' ? 'true' : 'false'}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/status" title="实时 CPU、内存、磁盘、网络与进程探针">📊 实时状态</a>
+      <a class="tab-btn ${nodeDetailTab === 'overview' ? 'active' : ''}" role="tab" aria-selected="${nodeDetailTab === 'overview' ? 'true' : 'false'}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/overview" title="环境诊断、组件状态与本机监听端口">🔍 环境诊断</a>
+      <a class="tab-btn ${nodeDetailTab === 'config' ? 'active' : ''}" role="tab" aria-selected="${nodeDetailTab === 'config' ? 'true' : 'false'}" data-nav href="/nodes/${encodeURIComponent(nodeID)}/config" title="修改机器名称、角色、SSH、NAT 与能力开关">✏️ 编辑配置</a>
     </div>
 
     ${nodeDetailTab === 'status' ? `
