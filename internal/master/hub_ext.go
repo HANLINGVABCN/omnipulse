@@ -772,6 +772,9 @@ func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
 		role = "peer"
 	}
 	stealth := mn.StealthRelay
+	if stealth && h.MeshStealthDisallowedReason(&selfNode, mn, role) != "" {
+		stealth = false
+	}
 	if stealth {
 		role = "peer"
 	}

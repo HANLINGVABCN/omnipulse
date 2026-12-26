@@ -100,6 +100,133 @@ func (h *Hub) MeshWSSPublicURL() string {
 	}
 }
 
+type wssDNSCacheEntry struct {
+	ips       map[string]bool
+	expiresAt time.Time
+}
+
+var (
+	wssDNSCacheMu sync.RWMutex
+	wssDNSCache   = make(map[string]wssDNSCacheEntry)
+)
+
+func resolveHostIPsCached(host string) map[string]bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || h == "localhost" {
+		return nil
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return map[string]bool{ip.String(): true}
+	}
+	wssDNSCacheMu.RLock()
+	if ent, ok := wssDNSCache[h]; ok && time.Now().Before(ent.expiresAt) {
+		wssDNSCacheMu.RUnlock()
+		return ent.ips
+	}
+	wssDNSCacheMu.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, h)
+	res := make(map[string]bool, len(addrs))
+	if err == nil {
+		for _, a := range addrs {
+			if a.IP != nil {
+				res[a.IP.String()] = true
+			}
+		}
+	}
+	wssDNSCacheMu.Lock()
+	wssDNSCache[h] = wssDNSCacheEntry{ips: res, expiresAt: time.Now().Add(60 * time.Second)}
+	wssDNSCacheMu.Unlock()
+	return res
+}
+
+func siteDomainMatchesHost(siteDomainField, host string) bool {
+	target := strings.ToLower(strings.TrimSpace(host))
+	if target == "" {
+		return false
+	}
+	replacer := strings.NewReplacer(",", " ", ";", " ", "\n", " ", "\t", " ")
+	for _, tok := range strings.Fields(replacer.Replace(siteDomainField)) {
+		d := strings.ToLower(strings.TrimSpace(tok))
+		d = strings.TrimPrefix(d, "https://")
+		d = strings.TrimPrefix(d, "http://")
+		if idx := strings.IndexByte(d, '/'); idx >= 0 {
+			d = d[:idx]
+		}
+		if h, _, err := net.SplitHostPort(d); err == nil {
+			d = h
+		}
+		d = strings.TrimSuffix(d, ".")
+		if d == "" {
+			continue
+		}
+		if d == target {
+			return true
+		}
+		if strings.HasPrefix(d, "*.") {
+			suffix := d[1:] // ".example.com"
+			if strings.HasSuffix(target, suffix) && len(target) > len(suffix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// MeshStealthDisallowedReason returns a non-empty Chinese explanation when enabling client-side
+// WSS 443 stealth mode on a node would break relay availability or cause a gateway self-deadlock
+// (e.g., master host, relay gateway, or any node serving/hosting the WSS relay domain).
+func (h *Hub) MeshStealthDisallowedReason(node *storage.NodeRecord, mn *storage.MeshNodeRecord, requestedRole string) string {
+	if node == nil {
+		return "节点不存在"
+	}
+	if h.IsLocalNode(node.ID) {
+		return "当前节点是中枢所在本机，禁止开启客户端 WSS 伪装接入（否则会导致中枢自身回环断网）；中枢中继服务端已自动就绪，无需操作。"
+	}
+	if (mn != nil && mn.Role == "relay") || strings.TrimSpace(requestedRole) == "relay" {
+		return "当前节点是「中继网关」，已自动开启本机 WSS 443 服务端监听，无需且禁止勾选客户端伪装接入（否则中继节点会降级离线）。请前往国内/受限普通节点（如 WSL）的组网详情页开启。"
+	}
+	if wssRaw := strings.TrimSpace(h.MeshWSSPublicURL()); wssRaw != "" {
+		if u, err := url.Parse(wssRaw); err == nil {
+			wssHost := strings.ToLower(strings.TrimSpace(u.Hostname()))
+			if wssHost != "" && wssHost != "localhost" && wssHost != "127.0.0.1" && wssHost != "::1" {
+				// 1. Site hosting check (catches reverse-proxy gateway nodes even behind Cloudflare CDN)
+				if sites, sErr := h.store.ListSites(node.ID); sErr == nil {
+					for _, st := range sites {
+						if st.Enabled && siteDomainMatchesHost(st.Domain, wssHost) {
+							return fmt.Sprintf("当前节点正在托管中枢公网入口站点（%s），禁止开启客户端 WSS 伪装接入（会形成「公网入口→内网组网」自环死锁导致全站离线）。", wssHost)
+						}
+					}
+				}
+				// 2. DNS/IP match check (catches manual Nginx/Caddy gateway nodes)
+				resolved := resolveHostIPsCached(wssHost)
+				if len(resolved) > 0 {
+					nodeIPs := make([]string, 0, 4+len(node.DetectedIPs))
+					if node.PublicIPv4 != "" {
+						nodeIPs = append(nodeIPs, node.PublicIPv4)
+					}
+					if node.PublicIPv6 != "" {
+						nodeIPs = append(nodeIPs, node.PublicIPv6)
+					}
+					for _, dip := range node.DetectedIPs {
+						if dip != "" {
+							nodeIPs = append(nodeIPs, dip)
+						}
+					}
+					for _, rawIP := range nodeIPs {
+						if parsed := net.ParseIP(strings.TrimSpace(rawIP)); parsed != nil && resolved[parsed.String()] {
+							return fmt.Sprintf("当前节点公网 IP（%s）正是中枢入口域名 %s 的解析目标，禁止开启客户端 WSS 伪装接入（会形成自环死锁导致全站离线）。", parsed.String(), wssHost)
+						}
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func validateMeshWSSCustomURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {

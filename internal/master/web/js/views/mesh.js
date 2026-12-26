@@ -194,7 +194,7 @@ function renderMeshOverview(container, data, allNodes) {
           </select>
         </div>
         <div class="form-row" style="grid-column:1 / -1">
-          <label>国内节点伪装中继 WSS 入口（可选，留空即自动复用中枢 443 HTTPS 通道，零额外配置）</label>
+          <label>国内普通节点 WSS 443 伪装接入入口（可选；中继网关已自动就绪无需配置，留空即自动复用中枢 443 通道）</label>
           <input id="meshWssCustomUrl" class="input mono" value="${esc(wssCustomURL)}" placeholder="留空自动使用：${esc(wssAutoHint)}（高级用户也可填自建 Caddy 反代的 wss:// 地址）">
         </div>
       </div>
@@ -545,14 +545,23 @@ function renderMeshNodeDetail(container, data, n) {
           <input id="mdCustomEndpoint" class="input mono" value="${esc(n.custom_endpoint || '')}" placeholder="${curStealth ? '伪装中继模式下不对外暴露监听入口' : `留空自动识别（当前生效：${esc(n.entry_endpoint || '无公网地址')}）`}" ${locked || curStealth ? 'disabled' : ''}>
         </div>
         <div class="form-row" style="grid-column:1 / -1;padding:10px 12px;border-radius:var(--ui-radius-sm);background:var(--ui-surface-2);border:1px solid var(--ui-border)">
-          <label class="check-item" style="font-weight:600">
-            <input type="checkbox" id="mdStealthRelay" ${curStealth ? 'checked' : ''} ${locked ? 'disabled' : ''}>
-            <span>🛡️ 国内/抗封锁伪装中继模式 (WSS 443 · 零额外配置)</span>
-          </label>
-          <div class="muted" style="font-size:11.5px;margin-top:4px;line-height:1.5">
-            专为国内家宽 / WSL / 严苛防火墙环境设计：自动复用中枢已有的 <strong>HTTPS 443 WebSocket 隐藏路径</strong>接入中继，<strong>不开本地监听端口、禁止 P2P 与 UDP/TCP 打洞及 STUN 探测</strong>，彻底避免跨境裸 TCP/UDP 丢包与封端口；<strong>完全不影响其他海外节点继续 P2P 满速直连</strong>。
-            ${!data.wss_relay_ready ? ' <span style="color:var(--ui-warn)">（⚠️ 当前暂无在线中继网关，请先将至少 1 台海外机器设为中继网关）</span>' : ''}
-          </div>
+          ${n.stealth_blocked_reason ? `
+            <div style="font-weight:600;color:${n.role === 'relay' ? 'var(--ui-ok)' : 'var(--ui-warn)'}">
+              ${n.role === 'relay' ? '🛡️ WSS 443 伪装中继服务端已自动就绪（中继网关无需开启客户端伪装）' : '🛡️ 当前节点禁止开启客户端 WSS 伪装接入（防自环保护）'}
+            </div>
+            <div class="muted" style="font-size:11.5px;margin-top:4px;line-height:1.5">
+              ${esc(n.stealth_blocked_reason)}
+            </div>
+          ` : `
+            <label class="check-item" style="font-weight:600">
+              <input type="checkbox" id="mdStealthRelay" ${curStealth ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+              <span>🛡️ 国内/受限客户端 WSS 443 伪装接入（仅用于国内普通节点，中继机已自动就绪无需开启）</span>
+            </label>
+            <div class="muted" style="font-size:11.5px;margin-top:4px;line-height:1.5">
+              专为国内家宽 / WSL / 严苛防火墙普通节点设计：自动复用中枢已有的 <strong>HTTPS 443 WebSocket 隐藏路径</strong>接入海外中继，<strong>不开本地监听端口、禁止 P2P 与 UDP/TCP 打洞及 STUN 探测</strong>，彻底避免跨境裸 TCP/UDP 丢包与封端口；<strong>完全不影响其他海外节点继续 P2P 满速直连</strong>。
+              ${!data.wss_relay_ready ? ' <span style="color:var(--ui-warn)">（⚠️ 当前暂无在线中继网关，请先将至少 1 台海外机器设为中继网关）</span>' : ''}
+            </div>
+          `}
         </div>
       </div>
 
@@ -767,6 +776,13 @@ function renderMeshNodeDetail(container, data, n) {
       }
       if (portInp) portInp.disabled = locked || on;
       if (customEPInp) customEPInp.disabled = locked || on;
+    };
+  }
+  if (roleSel && stealthChk) {
+    roleSel.onchange = () => {
+      const isRel = roleSel.value === 'relay';
+      if (isRel) stealthChk.checked = false;
+      stealthChk.disabled = locked || isRel;
     };
   }
 

@@ -52,9 +52,10 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		IPMode          string                            `json:"ip_mode"`
 		MeshIP          string                            `json:"mesh_ip"`
 		Role            string                            `json:"role"`
-		ListenPort      int                               `json:"listen_port"`
-		StealthRelay    bool                              `json:"stealth_relay"`
-		Status          string                            `json:"status"`
+		ListenPort           int                               `json:"listen_port"`
+		StealthRelay         bool                              `json:"stealth_relay"`
+		StealthBlockedReason string                            `json:"stealth_blocked_reason,omitempty"`
+		Status               string                            `json:"status"`
 		AgentVersion    string                            `json:"agent_version,omitempty"`
 		SelfPeer        *protocol.MeshPeerInfo            `json:"self_peer,omitempty"`
 		Peers           []protocol.MeshPeerInfo          `json:"peers,omitempty"`
@@ -121,6 +122,7 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 			st = "stopped"
 			_ = s.store.UpsertMeshNode(m)
 		}
+		stealthBlocked := s.hub.MeshStealthDisallowedReason(&n, &m, role)
 		items = append(items, item{
 			NodeID: n.ID, Alias: n.Alias, NodeStatus: n.Status, ProtectedLock: n.ProtectedLock,
 			PublicIPv4: n.PublicIPv4, PublicIPv6: n.PublicIPv6,
@@ -128,7 +130,7 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 			EntryEndpoint: ep.EntryAddr, RelayURI: ep.RelayURI, EntrySource: ep.EntrySource,
 			EntryReachable: ep.EntryReachable, EntryDiffEgress: ep.EntryDiffEgress,
 			Enabled: m.Enabled, IPMode: ipMode, MeshIP: m.MeshIP, Role: role,
-			ListenPort: m.ListenPort, StealthRelay: m.StealthRelay, Status: st, AgentVersion: n.AgentVersion,
+			ListenPort: m.ListenPort, StealthRelay: m.StealthRelay, StealthBlockedReason: stealthBlocked, Status: st, AgentVersion: n.AgentVersion,
 			SelfPeer: selfPeer, Peers: m.Peers,
 			PortForwards: m.PortForwards, ForwardStatuses: fwdStatuses,
 			PrivilegeTier: n.PrivilegeTier, Capabilities: n.Capabilities, NodeRole: n.NodeRole,
@@ -428,6 +430,26 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		if req.StealthRelay != nil && *req.StealthRelay {
+			if reason := s.hub.MeshStealthDisallowedReason(node, mn, req.Role); reason != "" {
+				http.Error(w, reason, http.StatusBadRequest)
+				return
+			}
+			if s.hub.MeshWSSCustomURL() == "" {
+				wssCands, _ := s.activeMeshWSSRelayCandidates()
+				hasOtherRelay := false
+				for _, c := range wssCands {
+					if c.nodeID != nodeID {
+						hasOtherRelay = true
+						break
+					}
+				}
+				if !hasOtherRelay {
+					http.Error(w, "当前没有可用的在线中继网关（且未配置自定义 WSS 入口），开启客户端伪装接入将无法连网，已阻止保存。", http.StatusBadRequest)
+					return
+				}
+			}
+		}
 		if req.ListenPort > 0 && req.ListenPort <= 65535 {
 			mn.ListenPort = req.ListenPort
 		}
@@ -436,6 +458,9 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.StealthRelay != nil {
 			mn.StealthRelay = *req.StealthRelay
+		}
+		if mn.Role == "relay" {
+			mn.StealthRelay = false
 		}
 		if mn.StealthRelay {
 			mn.Role = "peer"

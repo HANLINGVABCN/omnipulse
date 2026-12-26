@@ -192,16 +192,53 @@ func TestMeshWSSStealthRelayConfigAndEndToEndProxy(t *testing.T) {
 		t.Fatalf("stealth peer should receive ONLY /ws/mesh/<token> peer, got %+v", stealthCfg)
 	}
 
-	// 2. Verify toggle via PUT /api/mesh/nodes/{id}/config forces role=peer when stealth_relay=true
-	code, raw := apiDo(t, ts, tok, http.MethodPut, "/api/mesh/nodes/node-wsl-cn/config", map[string]any{
+	// 2. Verify anti-deadlock guardrails on PUT /api/mesh/nodes/{id}/config:
+	// 2a. Local master / relay node MUST be rejected (400) if stealth_relay=true is requested
+	code, raw := apiDo(t, ts, tok, http.MethodPut, "/api/mesh/nodes/node-relay/config", map[string]any{
+		"ip_mode": "ipam", "role": "peer", "stealth_relay": true,
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting stealth_relay on local/relay node, got %d: %s", code, raw)
+	}
+	// 2b. Relay role combined with stealth_relay=true on ordinary peer MUST be rejected (400)
+	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/mesh/nodes/node-wsl-cn/config", map[string]any{
 		"ip_mode": "ipam", "role": "relay", "stealth_relay": true,
 	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting role=relay + stealth_relay=true, got %d: %s", code, raw)
+	}
+	// 2c. Node hosting the WSS public gateway site MUST be rejected (400) even as a peer
+	if err := srv.store.ProvisionNode(srv.cfg.TenantID, "node-gw", "agent", "oracle-arm", nil, "sec-gw", "", time.Time{}, nil); err != nil {
+		t.Fatalf("ProvisionNode node-gw: %v", err)
+	}
+	_ = srv.store.UpsertMeshNode(storage.MeshNodeRecord{
+		NodeID: "node-gw", Enabled: true, IPMode: "ipam", MeshIP: "10.66.0.2", Role: "peer", ListenPort: 11010,
+	})
+	srv.hub.SetPublicBaseURLProvider(func() string { return "https://vps.example.test" })
+	if err := srv.store.UpsertSite(protocol.SiteRecord{
+		ID: "site-master-gw", NodeID: "node-gw", Domain: "vps.example.test", Type: "proxy", Upstream: "10.66.0.3:18080", Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpsertSite: %v", err)
+	}
+	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/mesh/nodes/node-gw/config", map[string]any{
+		"ip_mode": "ipam", "role": "peer", "stealth_relay": true,
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting stealth_relay on node hosting WSS gateway domain, got %d: %s", code, raw)
+	}
+	// Restore test server URL provider for live WS proxy dial below
+	srv.hub.SetPublicBaseURLProvider(func() string { return ts.URL })
+
+	// 2d. Valid ordinary peer node CAN enable stealth_relay=true with role=peer
+	code, raw = apiDo(t, ts, tok, http.MethodPut, "/api/mesh/nodes/node-wsl-cn/config", map[string]any{
+		"ip_mode": "ipam", "role": "peer", "stealth_relay": true,
+	})
 	if code != http.StatusOK {
-		t.Fatalf("PUT stealth config failed (%d): %s", code, raw)
+		t.Fatalf("PUT stealth config on ordinary peer failed (%d): %s", code, raw)
 	}
 	rec, _ := srv.store.GetMeshNode("node-wsl-cn")
 	if !rec.StealthRelay || rec.Role != "peer" {
-		t.Fatalf("expected stealth_relay=true to force role=peer, got %+v", rec)
+		t.Fatalf("expected stealth_relay=true and role=peer, got %+v", rec)
 	}
 
 	// 3. Security checks on /ws/mesh/:
