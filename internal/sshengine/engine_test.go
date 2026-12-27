@@ -582,3 +582,48 @@ func TestAgentLoopMaxStepsZeroUnlimitedAndStats(t *testing.T) {
 		t.Fatalf("expected explicit maxSteps=1 to hit cap, got err=%v", err)
 	}
 }
+
+func TestSubmitChatJobModeAndEffortAliasesAndFullModeAutoAllow(t *testing.T) {
+	eng := newTestEngine(t)
+
+	// Pause queue so we can inspect the queued ChatJob parsed from frontend "mode"/"effort" fields.
+	eng.PauseChatQueue(true)
+	_, err := eng.SubmitChatJob(map[string]any{
+		"text":   "检查所有机器",
+		"mode":   "full",
+		"effort": "high",
+	})
+	if err != nil {
+		t.Fatalf("SubmitChatJob failed: %v", err)
+	}
+	eng.agent.mu.Lock()
+	if len(eng.agent.queue) != 1 {
+		eng.agent.mu.Unlock()
+		t.Fatalf("expected 1 queued job, got %d", len(eng.agent.queue))
+	}
+	gotJob := eng.agent.queue[0]
+	eng.agent.mu.Unlock()
+
+	if gotJob.ApprovalMode != "full" {
+		t.Fatalf("expected ApprovalMode=full from frontend 'mode' field, got %q", gotJob.ApprovalMode)
+	}
+	if gotJob.ReasoningEffort != "high" {
+		t.Fatalf("expected ReasoningEffort=high from frontend 'effort' field, got %q", gotJob.ReasoningEffort)
+	}
+	if len(gotJob.Scope) == 0 {
+		t.Fatalf("expected fallback non-empty scope when hostIds omitted")
+	}
+
+	// Verify full mode and auto mode allow echo "OK $(hostname)" immediately without user approval.
+	h := HostConfig{ID: "h_1", Name: "node1"}
+	for _, m := range []string{"full", "auto"} {
+		tc := &ToolContext{Engine: eng, Scope: []string{"h_1"}, Mode: m, Source: "ai"}
+		res, aErr := tc.authorize(t.Context(), h, `echo "OK $(hostname)"`, nil)
+		if aErr != nil {
+			t.Fatalf("mode %s should auto-allow command without blocking, got err: %v", m, aErr)
+		}
+		if stringVal(res["by"]) != "policy" || stringVal(res["decision"]) != "allow" {
+			t.Fatalf("mode %s expected policy allow, got %+v", m, res)
+		}
+	}
+}

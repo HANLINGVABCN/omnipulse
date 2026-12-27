@@ -399,13 +399,14 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
       }),
       ws.on('chat-rejected', (m) => setMsgs((items) => [...items, {role:'assistant',parts:[],error:m.error}])),
       ws.on('chat-ai-judging', (m) => {
-        // 审批中状态直接标在 run 卡上
+        // 审批中状态直接标在执行类工具卡上
+        const execTools = new Set(['exec_command', 'vps_exec', 'vps_exec_batch', 'vps_write_file', 'workspace_upload_to_server']);
         setMsgs((prev) => {
           const next = [...prev];
           for (let i = next.length - 1; i >= 0; i--) {
             const msg = next[i];
             if (msg.role !== 'assistant') continue;
-            const ridx = [...msg.parts].reverse().findIndex((p) => p.type === 'tool' && p.name === 'exec_command' && p.status === 'running' && !p.judge);
+            const ridx = [...msg.parts].reverse().findIndex((p) => p.type === 'tool' && execTools.has(p.name) && p.status === 'running' && !p.judge);
             if (ridx >= 0) {
               const idx = msg.parts.length - 1 - ridx;
               const parts = [...msg.parts];
@@ -418,14 +419,15 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
         });
       }),
       ws.on('chat-ai-verdict', (m) => {
-        // 审批结论标在 run 卡上（不单独出卡片）
+        // 审批结论标在执行类工具卡上（不单独出卡片）
+        const execTools = new Set(['exec_command', 'vps_exec', 'vps_exec_batch', 'vps_write_file', 'workspace_upload_to_server']);
         const what = m.decision === 'allow' ? '✅ AI 审批官放行' : m.decision === 'deny' ? '🚫 AI 审批官拒绝' : '🙋 转人工确认';
         setMsgs((prev) => {
           const next = [...prev];
           for (let i = next.length - 1; i >= 0; i--) {
             const msg = next[i];
             if (msg.role !== 'assistant') continue;
-            const ridx = [...msg.parts].reverse().findIndex((p) => p.type === 'tool' && p.name === 'exec_command' && p.status === 'running' && !p.judge);
+            const ridx = [...msg.parts].reverse().findIndex((p) => p.type === 'tool' && execTools.has(p.name) && p.status === 'running' && !p.judge);
             if (ridx >= 0) {
               const idx = msg.parts.length - 1 - ridx;
               const parts = [...msg.parts];
@@ -561,7 +563,15 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     const text = input.trim();
     if (!text || noModel) return;
     setInput('');
-    ws.send({ type: 'chat', text, mode, effort });
+    ws.send({
+      type: 'chat',
+      text,
+      mode,
+      approvalMode: mode,
+      effort,
+      reasoningEffort: effort,
+      hostIds: validScope,
+    });
   };
 
   const stopTask = () => {

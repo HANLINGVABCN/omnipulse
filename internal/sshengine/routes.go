@@ -463,7 +463,22 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			e.DeleteChats(key, ids)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(ids)})
+			currentCleared := false
+			if key == chatStoreKey && len(ids) > 0 {
+				idSet := make(map[string]bool, len(ids))
+				for _, id := range ids {
+					idSet[id] = true
+				}
+				e.agent.mu.Lock()
+				if !e.agent.busy && e.agent.chatID != "" && idSet[e.agent.chatID] {
+					e.agent.chatID = ""
+					e.agent.messages = nil
+					currentCleared = true
+				}
+				e.agent.mu.Unlock()
+			}
+			e.BroadcastAll(map[string]any{"type": "chat-list-changed"})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(ids), "currentCleared": currentCleared})
 			return
 		}
 		if len(parts) == 2 {

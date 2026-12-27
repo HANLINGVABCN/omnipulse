@@ -427,6 +427,7 @@ func (e *Engine) SubmitChatJob(msg map[string]any) (string, error) {
 		return "", errors.New("消息不能为空")
 	}
 	var scope []string
+	_, hasExplicitScope := msg["hostIds"]
 	if rawScope, ok := msg["hostIds"].([]any); ok {
 		for _, v := range rawScope {
 			if s, ok := v.(string); ok {
@@ -436,21 +437,48 @@ func (e *Engine) SubmitChatJob(msg map[string]any) (string, error) {
 		scope = normalizeScope(e.ListHosts(), scope)
 	}
 
+	rawMode := firstNonEmpty(strings.TrimSpace(stringVal(msg["approvalMode"])), strings.TrimSpace(stringVal(msg["mode"])))
+	switch rawMode {
+	case "ask", "ai", "auto", "full", "readonly":
+	default:
+		rawMode = ""
+	}
+	rawEffort := firstNonEmpty(strings.TrimSpace(stringVal(msg["reasoningEffort"])), strings.TrimSpace(stringVal(msg["effort"])))
+	switch rawEffort {
+	case "off", "minimal", "low", "medium", "high":
+	default:
+		rawEffort = ""
+	}
+
 	job := ChatJob{
 		ID:              randomID("job"),
 		Text:            text,
 		Scope:           scope,
 		ModelID:         strings.TrimSpace(stringVal(msg["modelId"])),
-		ApprovalMode:    strings.TrimSpace(stringVal(msg["approvalMode"])),
-		ReasoningEffort: strings.TrimSpace(stringVal(msg["reasoningEffort"])),
+		ApprovalMode:    rawMode,
+		ReasoningEffort: rawEffort,
 		CreatedAt:       time.Now().UnixMilli(),
 	}
 
 	e.agent.mu.Lock()
-	if len(job.Scope) > 0 {
-		e.agent.scope = job.Scope
-	} else {
+	if hasExplicitScope {
+		if scope == nil {
+			scope = []string{}
+		}
+		e.agent.scope = scope
+		job.Scope = scope
+	} else if e.agent.scope != nil {
 		job.Scope = append([]string(nil), e.agent.scope...)
+	} else {
+		allHosts := e.ListHosts()
+		allIDs := make([]string, 0, len(allHosts))
+		for _, h := range allHosts {
+			if h.ID != "" {
+				allIDs = append(allIDs, h.ID)
+			}
+		}
+		job.Scope = allIDs
+		e.agent.scope = append([]string(nil), allIDs...)
 	}
 	if job.ApprovalMode != "" {
 		e.agent.approvalMode = job.ApprovalMode
@@ -810,6 +838,7 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 			"chatId":   chatID,
 			"step":     step,
 			"maxSteps": maxSteps,
+			"phase":    "thinking",
 		})
 		hostListRes, _ := tc.Call(ctx, "vps_list", map[string]any{})
 		hostJSON := mustJSON(hostListRes["hosts"])
@@ -819,6 +848,12 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 		}
 		var sb strings.Builder
 		sb.WriteString(sysPrompt)
+		switch tc.Mode {
+		case "full":
+			sb.WriteString("\n当前审批模式为「完全托管（full）」：用户已全权授权自动执行各类诊断与操作命令，直接调用工具完成任务即可，切勿在对话中再向用户口头请求执行确认。")
+		case "auto":
+			sb.WriteString("\n当前审批模式为「自动执行（auto）」：常规诊断与运维命令可直接调用工具执行，无需在对话中先向用户口头请求确认；极高危命令会由系统策略自动拦截。")
+		}
 		sb.WriteString("\n当前授权主机列表（仅可操作列表内主机）：\n")
 		sb.WriteString(hostJSON)
 		if includeWS {
@@ -909,6 +944,15 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 		if len(res.ToolCalls) == 0 {
 			return nil
 		}
+
+		e.BroadcastAll(map[string]any{
+			"type":     "chat-progress",
+			"chatId":   chatID,
+			"step":     step,
+			"maxSteps": maxSteps,
+			"phase":    "tools",
+			"tools":    len(res.ToolCalls),
+		})
 
 		for _, tcObj := range res.ToolCalls {
 			if ctx.Err() != nil {
