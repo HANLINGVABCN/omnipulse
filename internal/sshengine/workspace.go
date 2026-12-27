@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -124,6 +123,8 @@ func (e *Engine) WorkspaceStatus() map[string]any {
 		"engine":           "native",
 		"native":           true,
 		"supported":        true,
+		"sandbox":          workspaceSandboxSupported(),
+		"isolation":        func() string { if workspaceSandboxSupported() { return "linux-namespace" }; return "path-only" }(),
 		"platform":         runtime.GOOS,
 		"linuxInstalled":   runtime.GOOS == "linux" || runtime.GOOS == "darwin",
 		"linuxRunning":     enabled && (runtime.GOOS == "linux" || runtime.GOOS == "darwin"),
@@ -163,7 +164,7 @@ func (e *Engine) ConfigureWorkspace(enabled *bool, dir string, network *bool) (m
 		}
 	}
 	var toClose []func()
-	if (!next.Enabled && prev.Enabled) || (next.Directory != prev.Directory) {
+	if (!next.Enabled && prev.Enabled) || (next.Directory != prev.Directory) || (next.Network != prev.Network) {
 		for id, cancel := range e.workspace.termCancels {
 			toClose = append(toClose, cancel)
 			delete(e.workspace.termCancels, id)
@@ -198,6 +199,45 @@ func (e *Engine) resolveWorkspacePath(rel string) (string, error) {
 	absFull, _ := filepath.Abs(full)
 	if absFull != absRoot && !strings.HasPrefix(absFull, absRoot+string(os.PathSeparator)) {
 		return "", errors.New("路径超出工作区边界")
+	}
+	// Resolve symlinks on the root and the deepest existing ancestor/target so
+	// symlinks created inside /workspace pointing outside can never escape via file APIs.
+	realRoot, rErr := filepath.EvalSymlinks(absRoot)
+	if rErr != nil {
+		realRoot = absRoot
+	}
+	check := absFull
+	for {
+		fi, sErr := os.Lstat(check)
+		if sErr == nil {
+			resolved, eErr := filepath.EvalSymlinks(check)
+			if eErr != nil {
+				// Broken symlink: check where the symlink itself points.
+				if fi.Mode()&os.ModeSymlink != 0 {
+					if target, lErr := os.Readlink(check); lErr == nil {
+						var absTarget string
+						if filepath.IsAbs(target) {
+							absTarget = filepath.Clean(target)
+						} else {
+							absTarget = filepath.Clean(filepath.Join(filepath.Dir(check), target))
+						}
+						if absTarget != realRoot && !strings.HasPrefix(absTarget, realRoot+string(os.PathSeparator)) {
+							return "", errors.New("路径超出工作区边界")
+						}
+					}
+				}
+				break
+			}
+			if resolved != realRoot && !strings.HasPrefix(resolved, realRoot+string(os.PathSeparator)) {
+				return "", errors.New("路径超出工作区边界")
+			}
+			break
+		}
+		parent := filepath.Dir(check)
+		if parent == check {
+			break
+		}
+		check = parent
 	}
 	return absFull, nil
 }
@@ -656,6 +696,10 @@ func (e *Engine) callWorkspaceTool(ctx context.Context, tc *ToolContext, name st
 	case "workspace_delete":
 		return e.WorkspaceAction("delete", args)
 	case "workspace_exec":
+		cfg, err := e.requireWorkspaceEnabled()
+		if err != nil {
+			return nil, err
+		}
 		cmdStr, err := textArg(args, "command")
 		if err != nil {
 			return nil, err
@@ -666,21 +710,11 @@ func (e *Engine) callWorkspaceTool(ctx context.Context, tc *ToolContext, name st
 		tSec := intArg(args, "timeout", 60, 1, 300)
 		cctx, cancel := context.WithTimeout(ctx, time.Duration(tSec)*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(cctx, "/bin/sh", "-c", cmdStr)
-		cmd.Dir = stringVal(ws["directory"])
-		out, runErr := cmd.CombinedOutput()
-		if len(out) > maxOutputLimit {
-			out = out[:maxOutputLimit]
+		code, stdout, execErr := e.execWorkspaceCommand(cctx, cfg, cmdStr)
+		if execErr != nil {
+			return nil, execErr
 		}
-		code := 0
-		if runErr != nil {
-			code = 1
-			var ee *exec.ExitError
-			if errors.As(runErr, &ee) {
-				code = ee.ExitCode()
-			}
-		}
-		return map[string]any{"exitCode": code, "stdout": string(out)}, nil
+		return map[string]any{"exitCode": code, "stdout": stdout}, nil
 	case "workspace_upload_to_server":
 		host, err := resolveHostInScope(e.ListHosts(), tc.Scope, stringVal(args["host"]))
 		if err != nil {

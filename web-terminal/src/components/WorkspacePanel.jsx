@@ -352,14 +352,17 @@ export function WorkspaceSettings({ onTerminal, onFiles, onSaved }) {
 
       <div className="card ws-runtime-card">
         <div className="workspace-heading">
-          <strong>运行环境：Linux 原生 Shell</strong>
+          <strong>运行环境：{savedConfig.sandbox !== false ? 'Linux 独立沙箱（Namespace 隔离）' : 'Linux 原生 Shell'}</strong>
           <span className={'ws-status-pill ' + (savedConfig.enabled ? 'on' : 'off')}>
-            {savedConfig.enabled ? '● 已启用 · 即开即用' : '○ 未启用'}
+            {savedConfig.enabled ? (savedConfig.sandbox !== false ? '● 已启用 · 独立隔离' : '● 已启用 · 即开即用') : '○ 未启用'}
           </span>
         </div>
         <div className="ws-runtime-meta">
-          <span>目录：<code>{savedConfig.directory || savedConfig.defaultDirectory || '未设置'}</code></span>
-          <span>执行器：<code>/bin/bash</code> / <code>/bin/sh</code>（独立进程组超时回收，无需下载额外虚拟机）</span>
+          <span>宿主机目录：<code>{savedConfig.directory || savedConfig.defaultDirectory || '未设置'}</code>（沙箱内映射为 <code>/workspace</code>）</span>
+          <span>
+            隔离策略：独立根目录 / 进程 / 主机名命名空间 · 系统目录只读 · 零特权运行 · 网络：
+            <code>{savedConfig.network ? '允许访问' : '已断网隔离'}</code>
+          </span>
         </div>
       </div>
 

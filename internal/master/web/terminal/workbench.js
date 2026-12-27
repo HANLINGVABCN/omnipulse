@@ -19980,20 +19980,23 @@ function jk({ onTerminal: e, onFiles: t, onSaved: s }) {
     ] }),
     /* @__PURE__ */ i.jsxs("div", { className: "card ws-runtime-card", children: [
       /* @__PURE__ */ i.jsxs("div", { className: "workspace-heading", children: [
-        /* @__PURE__ */ i.jsx("strong", { children: "运行环境：Linux 原生 Shell" }),
-        /* @__PURE__ */ i.jsx("span", { className: "ws-status-pill " + (r.enabled ? "on" : "off"), children: r.enabled ? "● 已启用 · 即开即用" : "○ 未启用" })
+        /* @__PURE__ */ i.jsxs("strong", { children: [
+          "运行环境：",
+          r.sandbox !== !1 ? "Linux 独立沙箱（Namespace 隔离）" : "Linux 原生 Shell"
+        ] }),
+        /* @__PURE__ */ i.jsx("span", { className: "ws-status-pill " + (r.enabled ? "on" : "off"), children: r.enabled ? r.sandbox !== !1 ? "● 已启用 · 独立隔离" : "● 已启用 · 即开即用" : "○ 未启用" })
       ] }),
       /* @__PURE__ */ i.jsxs("div", { className: "ws-runtime-meta", children: [
         /* @__PURE__ */ i.jsxs("span", { children: [
-          "目录：",
-          /* @__PURE__ */ i.jsx("code", { children: r.directory || r.defaultDirectory || "未设置" })
+          "宿主机目录：",
+          /* @__PURE__ */ i.jsx("code", { children: r.directory || r.defaultDirectory || "未设置" }),
+          "（沙箱内映射为 ",
+          /* @__PURE__ */ i.jsx("code", { children: "/workspace" }),
+          "）"
         ] }),
         /* @__PURE__ */ i.jsxs("span", { children: [
-          "执行器：",
-          /* @__PURE__ */ i.jsx("code", { children: "/bin/bash" }),
-          " / ",
-          /* @__PURE__ */ i.jsx("code", { children: "/bin/sh" }),
-          "（独立进程组超时回收，无需下载额外虚拟机）"
+          "隔离策略：独立根目录 / 进程 / 主机名命名空间 · 系统目录只读 · 零特权运行 · 网络：",
+          /* @__PURE__ */ i.jsx("code", { children: r.network ? "允许访问" : "已断网隔离" })
         ] })
       ] })
     ] }),

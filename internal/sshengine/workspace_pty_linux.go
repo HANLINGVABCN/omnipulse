@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -63,21 +64,20 @@ func setPTYWinSize(f *os.File, cols, rows int) {
 }
 
 func (e *Engine) handleWorkspaceTerminalWS(w http.ResponseWriter, r *http.Request) {
-	if _, err := e.requireWorkspaceEnabled(); err != nil {
+	cfg, err := e.requireWorkspaceEnabled()
+	if err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	dir, err := e.resolveWorkspacePath(r.URL.Query().Get("path"))
+	rawSub := r.URL.Query().Get("path")
+	hostTarget, err := e.resolveWorkspacePath(rawSub)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if st, statErr := os.Stat(dir); statErr != nil || !st.IsDir() {
-		dir, err = e.resolveWorkspacePath("")
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
+	sandboxWorkDir := workspaceSandboxWorkDir(rawSub)
+	if st, statErr := os.Stat(hostTarget); statErr != nil || !st.IsDir() {
+		sandboxWorkDir = "/workspace"
 	}
 
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
@@ -103,24 +103,21 @@ func (e *Engine) handleWorkspaceTerminalWS(w http.ResponseWriter, r *http.Reques
 	termID := e.registerWorkspaceTerm(closeSession)
 	defer e.unregisterWorkspaceTerm(termID)
 
-	shell := os.Getenv("SHELL")
-	if shell == "" {
-		shell = "/bin/bash"
-		if _, err := os.Stat(shell); err != nil {
-			shell = "/bin/sh"
-		}
+	spec := workspaceSandboxSpec{
+		HostDir:  filepath.Clean(cfg.Directory),
+		WorkDir:  sandboxWorkDir,
+		Network:  cfg.Network,
+		PTY:      true,
+		Hostname: "workspace",
 	}
-	cmd := exec.Command(shell, "-l")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
-	cmd.Stdin = pts
-	cmd.Stdout = pts
-	cmd.Stderr = pts
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
-
-	if err := cmd.Start(); err != nil {
+	cmd, err := startWorkspaceSandboxCmd(nil, spec, func(c *exec.Cmd) {
+		c.Stdin = pts
+		c.Stdout = pts
+		c.Stderr = pts
+	})
+	if err != nil {
 		_ = pts.Close()
-		_ = conn.WriteJSON(map[string]any{"type": "error", "message": "无法启动本地 Shell: " + err.Error()})
+		_ = conn.WriteMessage(websocket.TextMessage, []byte("\r\n[无法启动工作区独立沙箱: "+err.Error()+"]\r\n"))
 		closeSession()
 		return
 	}
