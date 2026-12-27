@@ -38,6 +38,9 @@ jobs:
       - name: Go test (race)
         run: go test -race -count=1 ./...
 
+      - name: Go Linux namespace sandbox isolation verification (root)
+        run: sudo -E env "PATH=$PATH" go test -v -count=1 ./internal/sshengine -run "TestWorkspaceLinuxSandboxIsolation|TestWorkspaceSymlinkEscapeBlocked"
+
       - name: Frontend strict JS / ESM syntax check, unit tests & XSS lint
         run: |
           set -e

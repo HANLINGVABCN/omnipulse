@@ -141,9 +141,10 @@ func startWorkspaceSandboxCmd(ctx context.Context, spec workspaceSandboxSpec, wi
 	if err == nil {
 		return cmd, nil
 	}
-	// If running as root inside a container whose seccomp blocks CLONE_NEWUSER,
-	// fall back to direct mount/pid/uts/ipc/(net) namespaces (still full pivot_root + drop caps).
-	if os.Getuid() == 0 && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EINVAL)) {
+	// If running as root on a host where AppArmor/seccomp blocks CLONE_NEWUSER
+	// (e.g. Ubuntu 24.04 returns EACCES), fall back to direct mount/pid/uts/ipc/(net)
+	// namespaces (still full pivot_root + read-only mounts + drop all caps + NO_NEW_PRIVS).
+	if os.Getuid() == 0 && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EINVAL)) {
 		if cmd2, err2 := tryStart(false); err2 == nil {
 			return cmd2, nil
 		}

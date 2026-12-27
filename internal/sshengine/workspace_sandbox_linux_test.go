@@ -4,15 +4,43 @@ package sshengine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestWorkspaceSymlinkEscapeBlocked(t *testing.T) {
+	eng := newTestEngine(t)
+	wsDir := filepath.Join(t.TempDir(), "ws")
+	en := true
+	if _, err := eng.ConfigureWorkspace(&en, wsDir, nil); err != nil {
+		t.Fatalf("ConfigureWorkspace failed: %v", err)
+	}
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "host-secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("HOST_SECRET_DATA"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(wsDir, "escape.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.WorkspaceAction("read", map[string]any{"path": "escape.txt"}); err == nil {
+		t.Fatalf("expected symlink read escape to be blocked")
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(wsDir, "escape_dir")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.WorkspaceAction("write", map[string]any{"path": "escape_dir/pwn.txt", "content": "bad"}); err == nil {
+		t.Fatalf("expected symlink directory write escape to be blocked")
+	}
+}
 
 func TestWorkspaceLinuxSandboxIsolation(t *testing.T) {
 	eng := newTestEngine(t)
@@ -62,6 +90,9 @@ echo "TMP_READ=$(cat /tmp/scratch.txt)"
 
 	code, out, execErr := eng.execWorkspaceCommand(ctx, cfg, script)
 	if execErr != nil {
+		if os.Getuid() != 0 && (errors.Is(execErr, syscall.EACCES) || errors.Is(execErr, syscall.EPERM)) {
+			t.Skipf("unprivileged user namespace restricted by host kernel/AppArmor: %v", execErr)
+		}
 		t.Fatalf("execWorkspaceCommand failed: %v", execErr)
 	}
 	if code != 0 {
@@ -92,6 +123,9 @@ echo "ROOT_WRITE=$( (touch /pwn 2>/dev/null && echo ok) || echo blocked )"
 echo "ETC_WRITE=$( (touch /etc/pwn 2>/dev/null && echo ok) || echo blocked )"
 echo "USR_WRITE=$( (touch /usr/pwn 2>/dev/null && echo ok) || echo blocked )"
 echo "HOST_CHANGE=$( (hostname hacked 2>/dev/null && echo ok) || echo blocked )"
+if [ -r /proc/self/status ]; then
+  grep -E '^(NoNewPrivs|CapEff):' /proc/self/status
+fi
 `
 	code, out, execErr = eng.execWorkspaceCommand(ctx, cfg, roScript)
 	if execErr != nil || code != 0 {
@@ -105,6 +139,11 @@ echo "HOST_CHANGE=$( (hostname hacked 2>/dev/null && echo ok) || echo blocked )"
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in output, got:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "CapEff:") {
+		if !strings.Contains(out, "NoNewPrivs:\t1") || !strings.Contains(out, "CapEff:\t0000000000000000") {
+			t.Fatalf("expected zero effective caps and NoNewPrivs=1, got:\n%s", out)
 		}
 	}
 
