@@ -42,27 +42,24 @@ input, select, textarea, button { font-family: inherit; color: inherit; }
 }
 .side-edge-toggle {
   position: absolute;
-  top: 17px;
-  right: -12px;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  border: 1px solid var(--ui-border-hi);
-  background: var(--ui-surface);
+  top: 18px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
   color: var(--ui-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   z-index: 45;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+  transition: color 0.14s ease, transform 0.14s ease;
 }
 .side-edge-toggle:hover {
   color: var(--ui-accent);
-  border-color: var(--ui-accent);
-  background: var(--ui-surface-2);
-  transform: scale(1.06);
+  transform: scale(1.12);
 }
 .side-edge-toggle .side-edge-chev {
   transition: transform 0.18s ease;
@@ -87,6 +84,11 @@ input, select, textarea, button { font-family: inherit; color: inherit; }
   }
   html.op-side-collapsed #sidebar {
     transition: none;
+  }
+  #sidebar.collapsed .side-edge-toggle,
+  html.op-side-collapsed #sidebar .side-edge-toggle {
+    right: 1px;
+    width: 14px;
   }
   #sidebar.collapsed .side-edge-toggle .side-edge-chev,
   html.op-side-collapsed #sidebar .side-edge-toggle .side-edge-chev {
