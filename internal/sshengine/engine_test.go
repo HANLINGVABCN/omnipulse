@@ -519,3 +519,66 @@ func TestWorkspaceGatingAndAbsoluteDefaultPath(t *testing.T) {
 		t.Fatalf("expected terminal WS to return 409 after disabling, got %d", wsRec2.Code)
 	}
 }
+
+func TestAgentLoopMaxStepsZeroUnlimitedAndStats(t *testing.T) {
+	eng := newTestEngine(t)
+
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		if calls == 1 {
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"检查主机中\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"vps_list\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":40}}}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		} else {
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"所有设备巡检正常\"},\"finish_reason\":\"stop\"}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"choices\":[],\"usage\":{\"prompt_tokens\":200,\"completion_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":60}}}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	// Configure maxSteps=0 (meaning unlimited in Settings UI)
+	cur := eng.GetSettingsRaw()
+	params, _ := cur["params"].(map[string]any)
+	params["maxSteps"] = 0
+	cur["params"] = params
+	if _, err := eng.UpdateSettings(map[string]any{"params": params}); err != nil {
+		t.Fatalf("UpdateSettings failed: %v", err)
+	}
+
+	provider := map[string]any{"name": "mock", "baseURL": srv.URL}
+	model := map[string]any{"name": "mock-model"}
+	job := ChatJob{Text: "粗略检查所有设备", Scope: []string{"all"}, ApprovalMode: "full"}
+	msgs := []map[string]any{}
+	stats := map[string]any{"startedAt": int64(1700000000000)}
+
+	if err := eng.runAgentLoop(t.Context(), "c_test", job, provider, model, &msgs, stats); err != nil {
+		t.Fatalf("expected maxSteps=0 to allow multi-step completion, got error: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 LLM calls (tool + final answer), got %d", calls)
+	}
+	if stats["inputTokens"] != 300 || stats["cachedTokens"] != 100 || stats["outputTokens"] != 50 {
+		t.Fatalf("unexpected aggregated token stats: %+v", stats)
+	}
+
+	// Now verify explicit maxSteps=1 still enforces the 1-round cap.
+	calls = 0
+	params["maxSteps"] = 1
+	cur["params"] = params
+	if _, err := eng.UpdateSettings(map[string]any{"params": params}); err != nil {
+		t.Fatalf("UpdateSettings failed: %v", err)
+	}
+	msgs2 := []map[string]any{}
+	stats2 := map[string]any{}
+	err := eng.runAgentLoop(t.Context(), "c_test2", job, provider, model, &msgs2, stats2)
+	if err == nil || !strings.Contains(err.Error(), "已达到 1 轮工具调用上限") {
+		t.Fatalf("expected explicit maxSteps=1 to hit cap, got err=%v", err)
+	}
+}

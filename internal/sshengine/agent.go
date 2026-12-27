@@ -620,7 +620,10 @@ func (e *Engine) executeChatJob(ctx context.Context, job ChatJob) {
 	e.BroadcastAll(map[string]any{"type": "chat-start", "chatId": chatID, "text": job.Text})
 
 	provider, model, err := e.resolveAIModel(job.ModelID)
-	stats := map[string]any{"durationMs": int64(0)}
+	stats := map[string]any{
+		"startedAt":  started.UnixMilli(),
+		"durationMs": int64(0),
+	}
 	if err == nil {
 		stats["provider"] = stringVal(provider["name"])
 		stats["model"] = stringVal(model["name"])
@@ -719,10 +722,46 @@ func (e *Engine) buildAIToolsList(includeWorkspace bool) []map[string]any {
 	return out
 }
 
+func extractUsageCounts(u map[string]any) (inTok, cachedTok, outTok int, ok bool) {
+	if len(u) == 0 {
+		return 0, 0, 0, false
+	}
+	readInt := func(m map[string]any, keys ...string) (int, bool) {
+		for _, k := range keys {
+			if raw, exists := m[k]; exists {
+				switch n := raw.(type) {
+				case float64:
+					return int(n), true
+				case int:
+					return n, true
+				case int64:
+					return int(n), true
+				}
+			}
+		}
+		return 0, false
+	}
+	var hasIn, hasOut bool
+	inTok, hasIn = readInt(u, "prompt_tokens", "input_tokens")
+	outTok, hasOut = readInt(u, "completion_tokens", "output_tokens")
+	if det, okDet := u["prompt_tokens_details"].(map[string]any); okDet {
+		if c, okC := readInt(det, "cached_tokens"); okC {
+			cachedTok = c
+		}
+	}
+	if cachedTok == 0 {
+		if c, okC := readInt(u, "cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens"); okC {
+			cachedTok = c
+		}
+	}
+	return inTok, cachedTok, outTok, hasIn || hasOut
+}
+
 func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, provider, model map[string]any, msgs *[]map[string]any, stats map[string]any) error {
 	settings := e.GetSettingsRaw()
 	params, _ := settings["params"].(map[string]any)
-	maxSteps := intArg(params, "maxSteps", 20, 1, 80)
+	// maxSteps == 0 means unlimited tool-call rounds (matches Settings UI "0=不限").
+	maxSteps := intArg(params, "maxSteps", 25, 0, 500)
 	historyLimit := intArg(params, "historyLimit", 20, 0, 200)
 	var tempPtr *float64
 	if tv, ok := params["temperature"].(float64); ok {
@@ -758,11 +797,20 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 	apiKey := e.store.decryptString(stringVal(provider["apiKey"]))
 	modelName := stringVal(model["name"])
 	failures := map[string]int{}
+	var totalInTok, totalCachedTok, totalOutTok int
+	var hasUsage bool
+	var totalGenMs int64
 
-	for step := 1; step <= maxSteps; step++ {
+	for step := 1; maxSteps == 0 || step <= maxSteps; step++ {
 		if ctx.Err() != nil {
 			return errors.New("任务已停止；已开始的远程操作请用诊断工具确认实际状态")
 		}
+		e.BroadcastAll(map[string]any{
+			"type":     "chat-progress",
+			"chatId":   chatID,
+			"step":     step,
+			"maxSteps": maxSteps,
+		})
 		hostListRes, _ := tc.Call(ctx, "vps_list", map[string]any{})
 		hostJSON := mustJSON(hostListRes["hosts"])
 		sysPrompt := stringVal(settings["systemPrompt"])
@@ -822,6 +870,21 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 		}
 		if res.Usage != nil {
 			stats["usage"] = res.Usage
+			if inT, cacheT, outT, ok := extractUsageCounts(res.Usage); ok {
+				hasUsage = true
+				totalInTok += inT
+				totalCachedTok += cacheT
+				totalOutTok += outT
+				stats["inputTokens"] = totalInTok
+				stats["cachedTokens"] = totalCachedTok
+				stats["outputTokens"] = totalOutTok
+			}
+		}
+		if res.GenerationMs > 0 {
+			totalGenMs += res.GenerationMs
+		}
+		if hasUsage && totalOutTok > 0 && totalGenMs > 0 {
+			stats["tokensPerSecond"] = float64(totalOutTok) / (float64(totalGenMs) / 1000.0)
 		}
 
 		asstMsg := map[string]any{"role": "assistant", "content": res.Content}
