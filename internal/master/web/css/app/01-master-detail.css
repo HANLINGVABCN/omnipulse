@@ -157,7 +157,6 @@
   #sidebar.collapsed { width: 240px; min-width: 240px; opacity: 1; pointer-events: auto; border-right: 1px solid var(--ui-border); }
   #sidebar.open { transform: translateX(0); }
   .side-edge-toggle { display: none !important; }
-  .mobile-side-close { display: inline-flex; }
   .mobile-bar { display: flex; }
   .view-host:not(.embed-active) { padding: 12px; }
   .view-host.embed-active { padding: 0; }

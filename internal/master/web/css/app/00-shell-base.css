@@ -67,9 +67,6 @@ input, select, textarea, button { font-family: inherit; color: inherit; }
 .side-edge-toggle .side-edge-chev {
   transition: transform 0.18s ease;
 }
-.mobile-side-close {
-  display: none;
-}
 .side-backdrop {
   position: fixed;
   inset: 0;

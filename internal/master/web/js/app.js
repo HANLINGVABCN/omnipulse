@@ -1274,8 +1274,6 @@ async function main() {
       setDesktopCollapsed(next);
     }
   };
-  const mobileCloseBtn = document.getElementById('btnCloseMobileSide');
-  if (mobileCloseBtn) mobileCloseBtn.onclick = closeMobileSidebar;
   document.getElementById('btnMobileMenu').onclick = () => {
     if (document.getElementById('sidebar').classList.contains('open')) {
       closeMobileSidebar();
