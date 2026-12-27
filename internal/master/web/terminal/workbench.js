@@ -19032,6 +19032,7 @@ function xk({ part: e }) {
             e.status === "running" ? "⏳" : e.isError ? "❌" : "✓",
             " ",
             Oy[e.name] || e.name,
+            e.status !== "running" && (r == null ? void 0 : r.exitCode) !== void 0 && r.exitCode !== 0 ? ` (exit ${r.exitCode})` : "",
             e.judging ? " · AI 审批中…" : ""
           ] }),
           e.host && /* @__PURE__ */ i.jsx("span", { className: "tool-host", children: e.host }),

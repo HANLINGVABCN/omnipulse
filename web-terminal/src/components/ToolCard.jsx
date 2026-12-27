@@ -132,6 +132,7 @@ export default function ToolCard({ part }) {
       <div className="command-card-meta">
         <span>
           {part.status === 'running' ? '⏳' : part.isError ? '❌' : '✓'} {names[part.name] || part.name}
+          {part.status !== 'running' && result?.exitCode !== undefined && result.exitCode !== 0 ? ` (exit ${result.exitCode})` : ''}
           {part.judging ? ' · AI 审批中…' : ''}
         </span>
         {part.host && <span className="tool-host">{part.host}</span>}

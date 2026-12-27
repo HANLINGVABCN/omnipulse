@@ -1702,7 +1702,7 @@ func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, ws
 	sb.WriteString(nowStr)
 	sb.WriteString("）。\n")
 	sb.WriteString("- 节点接入机制：主机列表中 access=\"omnipulse-agent\" 表示受 OmniPulse Agent 托管，经中枢加密反向隧道 / EasyTier Mesh 免密直连（支持家宽、NAT、WSL2、Android Termux 等无公网入站端口环境）；access=\"direct-ssh\" 表示直接通过 SSH 管理的外部/NAT 主机。\n")
-	sb.WriteString("- 工具协作建议：多机巡检优先用 vps_metrics_batch / vps_exec_batch 并行执行（最多 64 台），单机排障用 vps_diagnose / vps_logs，改配置文件用 vps_read_file + vps_write_file（支持自动备份与 diff 校验）。\n")
+	sb.WriteString("- 工具与执行规范：多机巡检优先用 vps_metrics_batch / vps_exec_batch 并行执行（最多 64 台），单机排障用 vps_diagnose / vps_logs，改配置文件用 vps_read_file + vps_write_file（支持自动备份与 diff 校验）；编写多目标探测/测速脚本时务必并发执行（如 Python ThreadPoolExecutor/asyncio + 合理短超时），严禁串行循环逐台干等；探测工具存在性优先直接执行或用 command -v 避免无意义的退出码 1。\n")
 
 	sb.WriteString("\n【当前会话审批与执行策略（最高优先级）】\n")
 	switch mode {
@@ -1724,11 +1724,11 @@ func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, ws
 		if !boolArg(wsSnap, "network", true) {
 			netDesc = "已断网隔离（CLONE_NEWNET）"
 		}
-		sb.WriteString("- 已启用：运行在独立的 Linux Namespace 沙箱内（独立根目录/PID/主机名命名空间、系统目录只读、零特权运行；")
+		sb.WriteString("- 已启用：运行在独立的 Linux Namespace 沙箱内（独立根目录/PID/主机名命名空间、系统目录 /usr 只读复用中枢节点工具链、零特权运行；")
 		sb.WriteString(netDesc)
 		sb.WriteString("）。沙箱内 /workspace 映射宿主机目录 ")
 		sb.WriteString(stringVal(wsSnap["directory"]))
-		sb.WriteString("，可使用 workspace_* 工具处理临时脚本、构建文件或与远端主机互传文件。\n")
+		sb.WriteString("。无需在工作区与中枢主机重复探测工具；临时脚本、数据处理与无特权网络探测（如 TCP/HTTP）优先在工作区执行，不要往宿主机 /tmp 写临时脚本（仅在需要宿主机特权/ICMP raw socket 或操作宿主机本地服务时才在中枢节点执行）。\n")
 	} else {
 		sb.WriteString("- 当前未启用（如需使用可提醒用户在「工作区」配置页启用）。\n")
 	}
