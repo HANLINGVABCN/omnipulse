@@ -690,7 +690,37 @@ textarea { resize: vertical; line-height: 1.6; }
 .workspace-page { height:100%; max-height:none; min-height:0; overflow:hidden; border:0; margin:0; padding:0; display:flex; flex-direction:column; }
 .workspace-tabbar { display:flex; align-items:center; flex:0 0 34px; min-width:0; border-bottom:1px solid var(--border); background:var(--panel); }
 .workspace-subtabs { flex:1; min-width:0; border-bottom:0; }
-.workspace-subtab { grid-template-columns:16px minmax(0,1fr) 16px 16px; }
+.subtab.workspace-subtab {
+  grid-template-columns: auto minmax(0,1fr) 16px 16px;
+  gap: 6px;
+  padding: 3px 6px 3px 9px;
+  max-width: 172px;
+}
+.workspace-subtab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.workspace-terminal-empty-icon {
+  font-family: var(--mono);
+  font-size: 28px !important;
+  font-weight: 700;
+  color: var(--muted);
+  line-height: 1;
+}
+.inline-msg.warn {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius);
+  border: 1px solid rgba(226, 168, 92, 0.35);
+  background: rgba(226, 168, 92, 0.1);
+  color: var(--amber, #e2a85c);
+  font-size: 12px;
+}
 .workspace-tab-actions { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:0 8px; }
 .workspace-tab-actions .fm-new-menu { right:0; left:auto; z-index:20; }
 .workspace-tab-content { flex:1; min-height:0; position:relative; overflow:hidden; }

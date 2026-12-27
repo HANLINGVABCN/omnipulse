@@ -173,8 +173,8 @@ function DirectoryBrowserModal({ initialPath, onSelect, onClose }) {
   );
 }
 
-export function WorkspaceSettings({ onTerminal, onFiles }) {
-  const [config, setConfig] = useState({
+export function WorkspaceSettings({ onTerminal, onFiles, onSaved }) {
+  const emptyConfig = {
     directory: '',
     defaultDirectory: '',
     enabled: false,
@@ -182,7 +182,9 @@ export function WorkspaceSettings({ onTerminal, onFiles }) {
     engine: 'linux-native',
     native: true,
     supported: true,
-  });
+  };
+  const [savedConfig, setSavedConfig] = useState(emptyConfig);
+  const [config, setConfig] = useState(emptyConfig);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -190,14 +192,20 @@ export function WorkspaceSettings({ onTerminal, onFiles }) {
   const [loaded, setLoaded] = useState(false);
   const [browseOpen, setBrowseOpen] = useState(false);
 
+  const normalize = (value, prev) => ({
+    ...prev,
+    ...value,
+    directory: value.directory || value.defaultDirectory || prev.directory,
+    defaultDirectory: value.defaultDirectory || prev.defaultDirectory || '',
+    enabled: !!value.enabled,
+    network: value.network !== undefined ? !!value.network : prev.network,
+  });
+
   const load = () =>
     api('/workspace', 'GET', undefined, { timeoutMs: 10000 })
       .then((value) => {
-        setConfig((prev) => ({
-          ...prev,
-          ...value,
-          directory: value.directory || value.defaultDirectory || prev.directory,
-        }));
+        setSavedConfig((prev) => normalize(value, prev));
+        setConfig((prev) => normalize(value, prev));
         setLoaded(true);
         setError('');
       })
@@ -208,13 +216,19 @@ export function WorkspaceSettings({ onTerminal, onFiles }) {
     return ws.on('workspace-changed', load);
   }, []);
 
+  const isDirty =
+    loaded &&
+    ((config.directory || '').trim() !== (savedConfig.directory || '').trim() ||
+      !!config.enabled !== !!savedConfig.enabled ||
+      !!config.network !== !!savedConfig.network);
+
   const save = async () => {
     setSaving(true);
     setBusy(true);
     setError('');
     setSavedMsg('');
     try {
-      await api(
+      const saved = await api(
         '/workspace',
         'PUT',
         {
@@ -226,8 +240,11 @@ export function WorkspaceSettings({ onTerminal, onFiles }) {
         },
         { timeoutMs: 30000 }
       );
-      await load();
-      setSavedMsg('工作区配置已保存并立即生效');
+      setSavedConfig((prev) => normalize(saved, prev));
+      setConfig((prev) => normalize(saved, prev));
+      setLoaded(true);
+      onSaved?.(saved);
+      setSavedMsg(saved.enabled ? '工作区配置已保存并立即生效' : '工作区配置已保存（当前未启用）');
       setTimeout(() => setSavedMsg(''), 2500);
     } catch (e) {
       setError(e.message);
@@ -305,18 +322,21 @@ export function WorkspaceSettings({ onTerminal, onFiles }) {
           >
             {saving ? '保存中…' : '保存工作区'}
           </button>
-          {config.enabled && onFiles && (
+          {savedConfig.enabled && onFiles && (
             <button type="button" className="btn" onClick={onFiles}>
               📁 打开文件管理
             </button>
           )}
-          {config.enabled && onTerminal && (
+          {savedConfig.enabled && onTerminal && (
             <button type="button" className="btn" onClick={onTerminal}>
               &gt;_ 打开工作区终端
             </button>
           )}
         </div>
 
+        {isDirty && !error && !savedMsg && (
+          <div className="inline-msg warn">当前有未保存的更改，请点击「保存工作区」使其生效</div>
+        )}
         {savedMsg && <div className="inline-msg ok">✅ {savedMsg}</div>}
         {error && (
           <p className="form-err" role="alert">
@@ -333,12 +353,12 @@ export function WorkspaceSettings({ onTerminal, onFiles }) {
       <div className="card ws-runtime-card">
         <div className="workspace-heading">
           <strong>运行环境：Linux 原生 Shell</strong>
-          <span className={'ws-status-pill ' + (config.enabled ? 'on' : 'off')}>
-            {config.enabled ? '● 已启用 · 即开即用' : '○ 未启用'}
+          <span className={'ws-status-pill ' + (savedConfig.enabled ? 'on' : 'off')}>
+            {savedConfig.enabled ? '● 已启用 · 即开即用' : '○ 未启用'}
           </span>
         </div>
         <div className="ws-runtime-meta">
-          <span>目录：<code>{config.directory || config.defaultDirectory || '未设置'}</code></span>
+          <span>目录：<code>{savedConfig.directory || savedConfig.defaultDirectory || '未设置'}</code></span>
           <span>执行器：<code>/bin/bash</code> / <code>/bin/sh</code>（独立进程组超时回收，无需下载额外虚拟机）</span>
         </div>
       </div>
@@ -357,13 +377,24 @@ export function WorkspaceSettings({ onTerminal, onFiles }) {
 export default function WorkspacePanel({ onClose, fullPage = false, active = true, keyboardOpen = false }) {
   const [state, setState] = useState(restore);
   const [config, setConfig] = useState({});
+  const [configLoaded, setConfigLoaded] = useState(false);
   const [error, setError] = useState('');
   const [newMenu, setNewMenu] = useState(false);
   const [started, setStarted] = useState(new Set());
   const strip = useRef(null);
   const dragged = useRef(null);
 
-  const load = () => api('/workspace').then(setConfig).catch((e) => setError(e.message));
+  const load = () =>
+    api('/workspace')
+      .then((res) => {
+        setConfig(res || {});
+        setConfigLoaded(true);
+        setError('');
+      })
+      .catch((e) => {
+        setConfigLoaded(true);
+        setError(e.message);
+      });
 
   useEffect(() => {
     load();
@@ -393,11 +424,15 @@ export default function WorkspacePanel({ onClose, fullPage = false, active = tru
   }, []);
 
   useEffect(() => {
+    if (!configLoaded || !config.enabled) {
+      setStarted((prev) => (prev.size ? new Set() : prev));
+      return;
+    }
     const tab = state.tabs.find((t) => t.id === state.active);
     if (active && tab?.type === 'terminal') {
-      setStarted((prev) => new Set(prev).add(tab.id));
+      setStarted((prev) => (prev.has(tab.id) ? prev : new Set(prev).add(tab.id)));
     }
-  }, [active, state.active]);
+  }, [active, state.active, configLoaded, config.enabled]);
 
   useEffect(() => {
     const listener = () => setNewMenu(false);
@@ -483,7 +518,7 @@ export default function WorkspacePanel({ onClose, fullPage = false, active = tru
                 if (event.key === 'Delete') close(tab.id);
               }}
             >
-              <span aria-hidden="true">{tab.type === 'files' ? '📁' : tab.type === 'terminal' ? '>_' : '⚙'}</span>
+              <span className="workspace-subtab-icon" aria-hidden="true">{tab.type === 'files' ? '📁' : tab.type === 'terminal' ? '>_' : '⚙'}</span>
               <span className="subtab-title" title={tab.path ? '/workspace/' + tab.path : ''}>
                 {tab.type === 'files' ? '文件管理' : tab.type === 'terminal' ? '终端' : '配置'}
                 {tab.path ? ' · ' + tab.path.split('/').pop() : ''}
@@ -533,6 +568,7 @@ export default function WorkspacePanel({ onClose, fullPage = false, active = tru
             {tab.type === 'files' && (
               <WorkspaceFiles
                 config={config}
+                configLoaded={configLoaded}
                 active={active && tab.id === state.active}
                 session={tab}
                 onPath={(path) => update(tab.id, { path })}
@@ -540,8 +576,10 @@ export default function WorkspacePanel({ onClose, fullPage = false, active = tru
                 onOpenTerminal={(path) => open('terminal', path)}
               />
             )}
-            {tab.type === 'terminal' && started.has(tab.id) && (
+            {tab.type === 'terminal' && (!configLoaded || !config.enabled || started.has(tab.id)) && (
               <WorkspaceTerminal
+                config={config}
+                configLoaded={configLoaded}
                 session={tab}
                 active={active && tab.id === state.active}
                 keyboardOpen={keyboardOpen}
@@ -553,6 +591,11 @@ export default function WorkspacePanel({ onClose, fullPage = false, active = tru
               <WorkspaceSettings
                 onTerminal={() => open('terminal')}
                 onFiles={() => open('files')}
+                onSaved={(saved) => {
+                  setConfig(saved || {});
+                  setConfigLoaded(true);
+                  setError('');
+                }}
               />
             )}
           </div>

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -398,5 +399,123 @@ func TestTerminalWSProtocolAndHostKeyNormalization(t *testing.T) {
 	}
 	if !gotConnecting || !gotError {
 		t.Fatalf("expected connecting + error status events with message, got connecting=%v error=%v", gotConnecting, gotError)
+	}
+}
+
+func TestWorkspaceGatingAndAbsoluteDefaultPath(t *testing.T) {
+	// 1. Simulate relative dataDir like "./data/ssh"
+	tmp := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	eng, err := New(filepath.Join("data", "ssh"), "ws-test-secret", ManagedHostHooks{}, nil)
+	if err != nil {
+		t.Fatalf("New with relative dataDir: %v", err)
+	}
+
+	st := eng.WorkspaceStatus()
+	if boolArg(st, "enabled", true) {
+		t.Fatalf("workspace should default to disabled, got %+v", st)
+	}
+	dir := stringVal(st["directory"])
+	defDir := stringVal(st["defaultDirectory"])
+	if !filepath.IsAbs(dir) || !filepath.IsAbs(defDir) {
+		t.Fatalf("expected absolute default workspace directory, got directory=%q defaultDirectory=%q", dir, defDir)
+	}
+
+	// 2. While disabled, file listing, actions, download, and terminal WS must all be rejected without creating dir
+	if _, err := eng.WorkspaceListFiles(""); err == nil {
+		t.Fatalf("expected WorkspaceListFiles to fail when workspace is disabled")
+	}
+	if _, err := eng.WorkspaceAction("write", map[string]any{"path": "a.txt", "content": "x"}); err == nil {
+		t.Fatalf("expected WorkspaceAction to fail when workspace is disabled")
+	}
+	wsRec := httptest.NewRecorder()
+	wsReq := httptest.NewRequest(http.MethodGet, "/api/ssh/workspace/terminal/ws", nil)
+	eng.handleWorkspaceTerminalWS(wsRec, wsReq)
+	if wsRec.Code != http.StatusConflict {
+		t.Fatalf("expected terminal WS to return 409 when disabled, got %d %s", wsRec.Code, wsRec.Body.String())
+	}
+	if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+		t.Fatalf("disabled workspace directory should not have been created automatically, statErr=%v", statErr)
+	}
+
+	// 3. Relative path in ConfigureWorkspace must still be rejected
+	enTrue := true
+	if _, err := eng.ConfigureWorkspace(&enTrue, "relative/ws", nil); err == nil {
+		t.Fatalf("expected ConfigureWorkspace to reject relative path")
+	}
+
+	// 4. Enabling with default absolute directory succeeds and broadcasts workspace-changed
+	wsOut := make(chan string, 16)
+	eng.wsMu.Lock()
+	eng.wsClients[wsOut] = struct{}{}
+	eng.wsMu.Unlock()
+	t.Cleanup(func() {
+		eng.wsMu.Lock()
+		delete(eng.wsClients, wsOut)
+		eng.wsMu.Unlock()
+	})
+
+	enabledSt, err := eng.ConfigureWorkspace(&enTrue, dir, nil)
+	if err != nil {
+		t.Fatalf("ConfigureWorkspace enable failed: %v", err)
+	}
+	if !boolArg(enabledSt, "enabled", false) {
+		t.Fatalf("expected enabled=true, got %+v", enabledSt)
+	}
+	select {
+	case msg := <-wsOut:
+		if !strings.Contains(msg, `"workspace-changed"`) {
+			t.Fatalf("expected workspace-changed WS broadcast, got %s", msg)
+		}
+	default:
+		t.Fatalf("expected workspace-changed WS broadcast after ConfigureWorkspace")
+	}
+
+	// 5. Multipart upload and browse/mkdir work as expected
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("manifest", `{"files":["sub/hello.txt"],"directories":["sub"]}`)
+	fw, err := mw.CreateFormFile("files", "hello.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write([]byte("hello multipart"))
+	_ = mw.Close()
+
+	upReq := httptest.NewRequest(http.MethodPost, "/api/ssh/workspace/upload?path=", &body)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	if err := eng.WorkspaceUploadMultipart("", upReq); err != nil {
+		t.Fatalf("WorkspaceUploadMultipart failed: %v", err)
+	}
+	rd, err := eng.WorkspaceAction("read", map[string]any{"path": "sub/hello.txt"})
+	if err != nil || stringVal(rd["content"]) != "hello multipart" {
+		t.Fatalf("expected uploaded multipart content, got %+v err=%v", rd, err)
+	}
+
+	mkRes, err := eng.WorkspaceBrowseMkdir(dir, "picked")
+	if err != nil || !boolArg(mkRes, "ok", false) {
+		t.Fatalf("WorkspaceBrowseMkdir failed: %+v err=%v", mkRes, err)
+	}
+
+	// 6. Disabling workspace blocks file operations and terminal WS again
+	enFalse := false
+	if _, err := eng.ConfigureWorkspace(&enFalse, "", nil); err != nil {
+		t.Fatalf("ConfigureWorkspace disable failed: %v", err)
+	}
+	if _, err := eng.WorkspaceListFiles(""); err == nil {
+		t.Fatalf("expected WorkspaceListFiles to fail after disabling workspace")
+	}
+	wsRec2 := httptest.NewRecorder()
+	eng.handleWorkspaceTerminalWS(wsRec2, httptest.NewRequest(http.MethodGet, "/api/ssh/workspace/terminal/ws", nil))
+	if wsRec2.Code != http.StatusConflict {
+		t.Fatalf("expected terminal WS to return 409 after disabling, got %d", wsRec2.Code)
 	}
 }

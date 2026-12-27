@@ -8,25 +8,30 @@ const size = entry => entry.directory ? '—' : entry.size<1024 ? entry.size+' B
 const time = value => value ? new Date(value).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).replaceAll('/','-') : '—';
 let clipboard = null;
 
-export default function WorkspaceFiles({config,active,session,onPath,onConfigure,onOpenTerminal}) {
+export default function WorkspaceFiles({config,configLoaded=true,active,session,onPath,onConfigure,onOpenTerminal}) {
+  const enabled = !!(configLoaded && config?.enabled);
   const path = session.path||'';
   const [entries,setEntries] = useState([]), [input,setInput] = useState('/workspace/'+path), [selected,setSelected] = useState(new Set());
   const [busy,setBusy] = useState(false), [error,setError] = useState(''), [menu,setMenu] = useState(null), [prompt,setPrompt] = useState(null), [editing,setEditing] = useState(null);
   const [sort,setSort] = useState({key:'name',descending:false}), [drag,setDrag] = useState(false), [progress,setProgress] = useState(null), [clipVersion,setClipVersion] = useState(0);
   const uploadInput = useRef(null), folderInput = useRef(null), request = useRef(null), locked = useRef(false);
   const load = async (target=path) => {
-    if(!config.enabled) return;
+    if(!enabled) return;
     const result = await api('/workspace/files?path='+encodeURIComponent(target));
-    setEntries(result.entries||[]);setSelected(new Set());setInput('/workspace'+(target ? '/'+target : ''));if(target!==path) onPath(target);
+    setEntries(result.entries||[]);setSelected(new Set());setError('');setInput('/workspace'+(target ? '/'+target : ''));if(target!==path) onPath(target);
   };
-  useEffect(() => {setInput('/workspace'+(path ? '/'+path : ''));if(active&&config.enabled) load().catch(e=>setError(e.message));},[active,path,config.enabled,config.directory]);
+  useEffect(() => {
+    setInput('/workspace'+(path ? '/'+path : ''));
+    if(!enabled) { setEntries([]); setSelected(new Set()); setError(''); return; }
+    if(active) load().catch(e=>setError(e.message));
+  },[active,path,enabled,config?.directory]);
   useEffect(() => {
     const click = event => {if(!event.target.closest('.fm-menu')) setMenu(null);};
     const changed = () => setClipVersion(value=>value+1);
     document.addEventListener('mousedown',click);window.addEventListener('omnipulse-ssh-workspace-clipboard',changed);
-    const off = ws.on('workspace-files-changed',() => {if(active) load().catch(e=>setError(e.message));});
+    const off = ws.on('workspace-files-changed',() => {if(active&&enabled) load().catch(e=>setError(e.message));});
     return () => {off();document.removeEventListener('mousedown',click);window.removeEventListener('omnipulse-ssh-workspace-clipboard',changed);};
-  },[active,path,config.enabled]);
+  },[active,path,enabled]);
   useEffect(() => () => request.current?.abort(),[]);
   const act = async (fn,refresh=true) => {
     if(locked.current) return;
@@ -97,13 +102,13 @@ export default function WorkspaceFiles({config,active,session,onPath,onConfigure
   const context = (event,entry) => {event.preventDefault();event.stopPropagation();if(entry&&!selected.has(entry.name)) setSelected(new Set([entry.name]));setMenu({x:Math.min(event.clientX,window.innerWidth-195),y:Math.min(event.clientY,window.innerHeight-245),entry});};
   return <div className="fm-wrap workspace-file-manager">
     <div className="fm-toolbar">
-      <button className="btn btn-sm" title="上一级" disabled={busy||!path} onClick={()=>navigate(path.split('/').slice(0,-1).join('/'))}>↑</button>
-      <button className="btn btn-sm" disabled={busy||!config.enabled} onClick={()=>act(()=>load())}>刷新</button>
-      <input className="fm-path" aria-label="工作区路径" value={input} title={config.directory} disabled={busy} onChange={event=>setInput(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){const target=input==='/workspace'?'':input.startsWith('/workspace/')?input.slice(11):input;if(target.startsWith('/')) setError('请输入 /workspace 内的路径');else navigate(target);}}}/>
-      <button className="btn btn-sm" disabled={busy||!config.enabled} onClick={()=>onOpenTerminal(path)}>&gt;_ 终端</button>
+      <button className="btn btn-sm" title="上一级" disabled={busy||!enabled||!path} onClick={()=>navigate(path.split('/').slice(0,-1).join('/'))}>↑</button>
+      <button className="btn btn-sm" disabled={busy||!enabled} onClick={()=>act(()=>load())}>刷新</button>
+      <input className="fm-path" aria-label="工作区路径" value={input} title={config?.directory||''} disabled={busy||!enabled} onChange={event=>setInput(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){const target=input==='/workspace'?'':input.startsWith('/workspace/')?input.slice(11):input;if(target.startsWith('/')) setError('请输入 /workspace 内的路径');else navigate(target);}}}/>
+      <button className="btn btn-sm" disabled={busy||!enabled} onClick={()=>onOpenTerminal(path)}>&gt;_ 终端</button>
       <button className="btn btn-sm" onClick={onConfigure}>⚙ 配置</button>
     </div>
-    {config.enabled ? <>
+    {!configLoaded ? <div className="workspace-file-empty"><span>📁</span><p>正在读取工作区配置…</p></div> : enabled ? <>
       <div className="fm-toolbar">
         <button className="btn btn-sm" disabled={busy} onClick={()=>newItem(true)}>＋ 文件夹</button>
         <button className="btn btn-sm" disabled={busy} onClick={()=>newItem(false)}>新建文本</button>
@@ -133,7 +138,7 @@ export default function WorkspaceFiles({config,active,session,onPath,onConfigure
         </div>)}
       </div>
       <div className="workspace-file-status"><span>{entries.length} 项{selected.size?'，已选 '+selected.size+' 项':''}</span><span title={config.directory}>{config.directory}</span></div>
-    </> : <div className="workspace-file-empty"><span>📁</span><p>选择目录并启用工作区</p><button className="btn primary" onClick={onConfigure}>⚙ 配置</button></div>}
+    </> : <div className="workspace-file-empty"><span>📁</span><p>工作区未启用，请先配置目录并启用工作区</p><button className="btn primary" onClick={onConfigure}>⚙ 前往配置</button></div>}
     {error && <div className="fm-err" role="alert">{error}<button className="btn btn-sm" onClick={()=>act(()=>load())}>重试</button></div>}
     {menu && <div className="fm-menu" style={{left:menu.x,top:menu.y}} onMouseDown={event=>event.stopPropagation()}>
       <button className="fm-menu-item" onClick={()=>{const target=menu.entry?.directory?full(path,menu.entry.name):path;setMenu(null);onOpenTerminal(target);}}>在此处打开终端</button>

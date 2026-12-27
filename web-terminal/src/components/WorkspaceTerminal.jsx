@@ -33,7 +33,8 @@ function buildXtermTheme() {
   };
 }
 
-export default function WorkspaceTerminal({ session, active, onConfigure, keyboardOpen = false }) {
+export default function WorkspaceTerminal({ config, configLoaded = true, session, active, onConfigure, keyboardOpen = false }) {
+  const enabled = !!(configLoaded && config?.enabled);
   const [mobile] = useState(isMobileWorkbench);
   const element = useRef(null);
   const fitRef = useRef(null);
@@ -77,6 +78,10 @@ export default function WorkspaceTerminal({ session, active, onConfigure, keyboa
     );
 
   useEffect(() => {
+    if (!enabled || !element.current) {
+      setStatus('closed');
+      return;
+    }
     const term = new Terminal({
       allowProposedApi: true,
       fontSize: fontRef.current,
@@ -196,7 +201,43 @@ export default function WorkspaceTerminal({ session, active, onConfigure, keyboa
     document.fonts?.addEventListener('loadingdone', fitNow);
     document.fonts?.ready.then(() => { if (!disposed) fitNow(); });
 
-    return () => {
+    if (!configLoaded) {
+    return (
+      <div className="workspace-terminal">
+        <div className="workspace-file-empty">
+          <span className="workspace-terminal-empty-icon">&gt;_</span>
+          <p>正在读取工作区配置…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!enabled) {
+    return (
+      <div className="workspace-terminal">
+        <div className="term-action-bar">
+          <div className="term-bar-left">
+            <span className="dot" />
+            <span className="term-bar-title">Linux 工作区终端 · 未启用</span>
+          </div>
+          <div className="term-bar-right">
+            {onConfigure && (
+              <button type="button" className="term-tool-btn" onClick={onConfigure}>⚙ 配置</button>
+            )}
+          </div>
+        </div>
+        <div className="workspace-file-empty">
+          <span className="workspace-terminal-empty-icon">&gt;_</span>
+          <p>工作区未启用，请先配置目录并启用工作区</p>
+          {onConfigure && (
+            <button type="button" className="btn primary" onClick={onConfigure}>⚙ 前往配置</button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return () => {
       disposed = true;
       containerEl?.removeEventListener('paste', onNativePaste, true);
       cancelAnimationFrame(frame);
@@ -211,14 +252,14 @@ export default function WorkspaceTerminal({ session, active, onConfigure, keyboa
       termRef.current = null;
       socketRef.current = null;
     };
-  }, [session.id, attempt]);
+  }, [session.id, attempt, enabled]);
 
   useEffect(() => {
-    if (active) {
+    if (active && enabled) {
       fitRef.current?.();
       if (!mobile) termRef.current?.focus();
     }
-  }, [active, mobile]);
+  }, [active, mobile, enabled]);
 
   useEffect(() => {
     fitRef.current?.();
@@ -249,6 +290,42 @@ export default function WorkspaceTerminal({ session, active, onConfigure, keyboa
       setAttempt((v) => v + 1);
     }
   };
+
+  if (!configLoaded) {
+    return (
+      <div className="workspace-terminal">
+        <div className="workspace-file-empty">
+          <span className="workspace-terminal-empty-icon">&gt;_</span>
+          <p>正在读取工作区配置…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!enabled) {
+    return (
+      <div className="workspace-terminal">
+        <div className="term-action-bar">
+          <div className="term-bar-left">
+            <span className="dot" />
+            <span className="term-bar-title">Linux 工作区终端 · 未启用</span>
+          </div>
+          <div className="term-bar-right">
+            {onConfigure && (
+              <button type="button" className="term-tool-btn" onClick={onConfigure}>⚙ 配置</button>
+            )}
+          </div>
+        </div>
+        <div className="workspace-file-empty">
+          <span className="workspace-terminal-empty-icon">&gt;_</span>
+          <p>工作区未启用，请先配置目录并启用工作区</p>
+          {onConfigure && (
+            <button type="button" className="btn primary" onClick={onConfigure}>⚙ 前往配置</button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="workspace-terminal">

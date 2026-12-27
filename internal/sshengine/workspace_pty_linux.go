@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -62,9 +63,22 @@ func setPTYWinSize(f *os.File, cols, rows int) {
 }
 
 func (e *Engine) handleWorkspaceTerminalWS(w http.ResponseWriter, r *http.Request) {
-	st := e.WorkspaceStatus()
-	dir := stringVal(st["directory"])
-	_ = os.MkdirAll(dir, 0755)
+	if _, err := e.requireWorkspaceEnabled(); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	dir, err := e.resolveWorkspacePath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if st, statErr := os.Stat(dir); statErr != nil || !st.IsDir() {
+		dir, err = e.resolveWorkspacePath("")
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -78,6 +92,16 @@ func (e *Engine) handleWorkspaceTerminalWS(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	setPTYWinSize(ptmx, 120, 30)
+
+	var closeOnce sync.Once
+	closeSession := func() {
+		closeOnce.Do(func() {
+			_ = ptmx.Close()
+			_ = conn.Close()
+		})
+	}
+	termID := e.registerWorkspaceTerm(closeSession)
+	defer e.unregisterWorkspaceTerm(termID)
 
 	shell := os.Getenv("SHELL")
 	if shell == "" {
@@ -96,8 +120,8 @@ func (e *Engine) handleWorkspaceTerminalWS(w http.ResponseWriter, r *http.Reques
 
 	if err := cmd.Start(); err != nil {
 		_ = pts.Close()
-		_ = ptmx.Close()
 		_ = conn.WriteJSON(map[string]any{"type": "error", "message": "无法启动本地 Shell: " + err.Error()})
+		closeSession()
 		return
 	}
 	_ = pts.Close()
@@ -145,7 +169,7 @@ func (e *Engine) handleWorkspaceTerminalWS(w http.ResponseWriter, r *http.Reques
 		_, _ = ptmx.Write(data)
 	}
 
-	_ = ptmx.Close()
+	closeSession()
 	if cmd.Process != nil {
 		_ = cmd.Process.Kill()
 	}

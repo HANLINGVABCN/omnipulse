@@ -104,6 +104,7 @@
 .android-app .subtabs-bar .subtabs { min-height: 0; height: 100%; padding: 0; }
 .android-app .subtabs { min-height: 46px; height: 46px; padding: 0 8px; }
 .android-app .subtab { min-height: 40px; padding: 3px 6px 3px 10px; gap: 5px; }
+.android-app .subtab.workspace-subtab { grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 6px; padding: 3px 6px 3px 10px; max-width: 210px; }
 .android-app .st-pin, .android-app .st-close { min-width: 32px; min-height: 36px; }
 .android-app .st-add { min-height: 38px; }
 .android-app .empty-center { padding: 20px; text-align: center; line-height: 1.7; }

@@ -744,6 +744,18 @@ func (e *Engine) handleWorkspaceAPI(w http.ResponseWriter, r *http.Request, tail
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
+	case "browse/mkdir":
+		if r.Method != http.MethodPost {
+			writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		b, _ := readJSONBody(r)
+		res, err := e.WorkspaceBrowseMkdir(stringVal(b["path"]), stringVal(b["name"]))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 	case "files":
 		entries, err := e.WorkspaceListFiles(r.URL.Query().Get("path"))
 		if err != nil {
@@ -765,6 +777,14 @@ func (e *Engine) handleWorkspaceAPI(w http.ResponseWriter, r *http.Request, tail
 		}
 		writeJSON(w, http.StatusOK, res)
 	case "upload":
+		if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+			if err := e.WorkspaceUploadMultipart(r.URL.Query().Get("path"), r); err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
 		b, _ := readJSONBody(r)
 		if err := e.WorkspaceUploadBase64(stringVal(b["dir"]), stringVal(b["name"]), stringVal(b["data"]), boolArg(b, "append", false)); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
