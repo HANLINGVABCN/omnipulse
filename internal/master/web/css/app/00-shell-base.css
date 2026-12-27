@@ -29,22 +29,46 @@ input, select, textarea, button { font-family: inherit; color: inherit; }
 }
 
 #sidebar {
+  position: relative;
   width: 224px;
   min-width: 224px;
   background: var(--ui-sidebar);
   border-right: 1px solid var(--ui-border);
   display: flex;
   flex-direction: column;
-  transition: width 0.16s ease, min-width 0.16s ease, opacity 0.14s ease;
+  overflow: visible;
+  transition: width 0.18s ease, min-width 0.18s ease;
   z-index: 30;
 }
-#sidebar.collapsed {
-  width: 0;
-  min-width: 0;
-  border-right: none;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
+.side-edge-toggle {
+  position: absolute;
+  top: 17px;
+  right: -12px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--ui-border-hi);
+  background: var(--ui-surface);
+  color: var(--ui-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 45;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.side-edge-toggle:hover {
+  color: var(--ui-accent);
+  border-color: var(--ui-accent);
+  background: var(--ui-surface-2);
+  transform: scale(1.06);
+}
+.side-edge-toggle .side-edge-chev {
+  transition: transform 0.18s ease;
+}
+.mobile-side-close {
+  display: none;
 }
 .side-backdrop {
   position: fixed;
@@ -52,28 +76,157 @@ input, select, textarea, button { font-family: inherit; color: inherit; }
   background: rgba(0, 0, 0, 0.45);
   z-index: 25;
 }
-.desktop-expand {
+
+/* Desktop 1Panel-style Mini Icon Rail (collapsed = 60px icons, zero top padding waste) */
+@media (min-width: 821px) {
+  #sidebar.collapsed,
+  html.op-side-collapsed #sidebar {
+    width: 60px;
+    min-width: 60px;
+    border-right: 1px solid var(--ui-border);
+    opacity: 1;
+    pointer-events: auto;
+    overflow: visible;
+  }
+  html.op-side-collapsed #sidebar {
+    transition: none;
+  }
+  #sidebar.collapsed .side-edge-toggle .side-edge-chev,
+  html.op-side-collapsed #sidebar .side-edge-toggle .side-edge-chev {
+    transform: rotate(180deg);
+  }
+  #sidebar.collapsed .side-brand,
+  html.op-side-collapsed #sidebar .side-brand {
+    justify-content: center;
+    padding: 13px 0;
+  }
+  #sidebar.collapsed .brand-left,
+  html.op-side-collapsed #sidebar .brand-left {
+    justify-content: center;
+    flex: none;
+  }
+  #sidebar.collapsed .brand-text,
+  html.op-side-collapsed #sidebar .brand-text {
+    display: none;
+  }
+  #sidebar.collapsed .side-focus-wrap,
+  html.op-side-collapsed #sidebar .side-focus-wrap {
+    padding: 8px 10px 2px;
+  }
+  #sidebar.collapsed .side-focus-btn,
+  html.op-side-collapsed #sidebar .side-focus-btn {
+    justify-content: center;
+    padding: 8px 0;
+  }
+  #sidebar.collapsed .side-focus-main,
+  html.op-side-collapsed #sidebar .side-focus-main {
+    justify-content: center;
+    flex: none;
+  }
+  #sidebar.collapsed .side-focus-name,
+  #sidebar.collapsed .side-focus-caret,
+  html.op-side-collapsed #sidebar .side-focus-name,
+  html.op-side-collapsed #sidebar .side-focus-caret {
+    display: none;
+  }
+  #sidebar.collapsed .side-focus-dropdown,
+  html.op-side-collapsed #sidebar .side-focus-dropdown {
+    left: calc(100% + 8px);
+    right: auto;
+    top: 0;
+    width: 224px;
+  }
+  #sidebar.collapsed .side-search-wrap,
+  html.op-side-collapsed #sidebar .side-search-wrap {
+    padding: 8px 10px 4px;
+  }
+  #sidebar.collapsed .side-search-btn,
+  html.op-side-collapsed #sidebar .side-search-btn {
+    justify-content: center;
+    padding: 8px 0;
+  }
+  #sidebar.collapsed .side-search-left > span,
+  #sidebar.collapsed .cmd-kbd,
+  html.op-side-collapsed #sidebar .side-search-left > span,
+  html.op-side-collapsed #sidebar .cmd-kbd {
+    display: none;
+  }
+  #sidebar.collapsed .side-nav,
+  html.op-side-collapsed #sidebar .side-nav {
+    padding: 6px 8px 10px;
+    align-items: center;
+  }
+  #sidebar.collapsed .nav-group-label,
+  html.op-side-collapsed #sidebar .nav-group-label {
+    width: 26px;
+    height: 1px;
+    padding: 0;
+    margin: 7px auto;
+    font-size: 0;
+    overflow: hidden;
+    background: var(--ui-border);
+  }
+  #sidebar.collapsed .nav-group-label:first-child,
+  html.op-side-collapsed #sidebar .nav-group-label:first-child {
+    display: none;
+  }
+  #sidebar.collapsed .nav-btn,
+  html.op-side-collapsed #sidebar .nav-btn {
+    justify-content: center;
+    padding: 9px 0;
+    gap: 0;
+  }
+  #sidebar.collapsed .nav-label,
+  html.op-side-collapsed #sidebar .nav-label {
+    display: none;
+  }
+  #sidebar.collapsed .nav-ic,
+  html.op-side-collapsed #sidebar .nav-ic {
+    width: 18px;
+    height: 18px;
+  }
+  #sidebar.collapsed .side-footer,
+  html.op-side-collapsed #sidebar .side-footer {
+    padding: 8px 8px 10px;
+    align-items: center;
+  }
+  #sidebar.collapsed .swatch-row,
+  html.op-side-collapsed #sidebar .swatch-row {
+    display: none;
+  }
+  #sidebar.collapsed .theme-quick-row,
+  html.op-side-collapsed #sidebar .theme-quick-row {
+    justify-content: center;
+    padding: 0;
+    width: 100%;
+  }
+  #sidebar.collapsed #btnQuickMode,
+  html.op-side-collapsed #sidebar #btnQuickMode {
+    width: 38px;
+    height: 34px;
+    justify-content: center;
+  }
+}
+
+.side-rail-tip {
   position: fixed;
-  top: 12px;
-  left: 14px;
-  z-index: 24;
-  box-shadow: var(--ui-shadow);
-}
-.main-area.sidebar-collapsed .view-host,
-html.op-side-collapsed .main-area .view-host {
-  padding-top: 52px;
-}
-html.op-side-collapsed #sidebar {
-  width: 0;
-  min-width: 0;
-  border-right: none;
-  overflow: hidden;
-  opacity: 0;
+  z-index: 9600;
   pointer-events: none;
-  transition: none;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: var(--ui-surface-2);
+  border: 1px solid var(--ui-border-hi);
+  color: var(--ui-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+  transform: translateY(-50%);
+  opacity: 0;
+  transition: opacity 0.1s ease;
 }
-html.op-side-collapsed .desktop-expand {
-  display: inline-flex !important;
+.side-rail-tip.show {
+  opacity: 1;
 }
 
 .side-brand {

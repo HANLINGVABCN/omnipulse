@@ -120,11 +120,58 @@ function setDesktopCollapsed(collapsed) {
   document.documentElement.classList.remove('op-side-collapsed');
   const sb = document.getElementById('sidebar');
   const mainArea = document.getElementById('mainArea');
-  const expBtn = document.getElementById('btnDesktopExpand');
+  const toggleBtn = document.getElementById('btnCollapseSide');
   sb.classList.toggle('collapsed', collapsed);
   if (mainArea) mainArea.classList.toggle('sidebar-collapsed', collapsed);
-  if (expBtn) expBtn.classList.toggle('hidden', !collapsed);
+  if (toggleBtn) {
+    const lbl = collapsed ? '展开菜单' : '收起菜单';
+    toggleBtn.setAttribute('aria-label', lbl);
+    toggleBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+  hideRailTip();
   localStorage.setItem('omnipulse_side_collapsed', collapsed ? '1' : '0');
+}
+
+let railTipEl = null;
+function hideRailTip() {
+  if (railTipEl) railTipEl.classList.remove('show');
+}
+function initSidebarRailTooltips() {
+  const sb = document.getElementById('sidebar');
+  if (!sb) return;
+  if (!railTipEl) {
+    railTipEl = document.createElement('div');
+    railTipEl.className = 'side-rail-tip';
+    document.body.appendChild(railTipEl);
+  }
+  const showFor = (el) => {
+    if (isMobileViewport()) return;
+    const isCollapsed = sb.classList.contains('collapsed') || document.documentElement.classList.contains('op-side-collapsed');
+    const isToggle = el.id === 'btnCollapseSide';
+    if (!isCollapsed && !isToggle) return;
+    const txt = isToggle
+      ? (isCollapsed ? '展开' : '收起')
+      : (el.id === 'btnSideFocusNode'
+        ? (document.getElementById('sideFocusName')?.textContent?.trim() || '切换机器')
+        : (el.getAttribute('data-rail-tip') || ''));
+    if (!txt) return;
+    const r = el.getBoundingClientRect();
+    railTipEl.textContent = txt;
+    railTipEl.style.left = `${Math.round(r.right + 10)}px`;
+    railTipEl.style.top = `${Math.round(r.top + r.height / 2)}px`;
+    railTipEl.classList.add('show');
+  };
+  sb.addEventListener('mouseover', (e) => {
+    const t = e.target.closest('#btnCollapseSide, [data-rail-tip], #btnSideFocusNode');
+    if (t) showFor(t);
+    else hideRailTip();
+  });
+  sb.addEventListener('mouseout', (e) => {
+    if (!e.relatedTarget || !sb.contains(e.relatedTarget)) hideRailTip();
+  });
+  sb.addEventListener('click', hideRailTip);
+  const navEl = document.getElementById('sideNav');
+  if (navEl) navEl.addEventListener('scroll', hideRailTip, { passive: true });
 }
 
 function stopPolling() {
@@ -1218,6 +1265,7 @@ async function main() {
   if (!isMobileViewport() && localStorage.getItem('omnipulse_side_collapsed') === '1') {
     setDesktopCollapsed(true);
   }
+  initSidebarRailTooltips();
   document.getElementById('btnCollapseSide').onclick = () => {
     if (isMobileViewport()) {
       closeMobileSidebar();
@@ -1226,9 +1274,8 @@ async function main() {
       setDesktopCollapsed(next);
     }
   };
-  document.getElementById('btnDesktopExpand').onclick = () => {
-    setDesktopCollapsed(false);
-  };
+  const mobileCloseBtn = document.getElementById('btnCloseMobileSide');
+  if (mobileCloseBtn) mobileCloseBtn.onclick = closeMobileSidebar;
   document.getElementById('btnMobileMenu').onclick = () => {
     if (document.getElementById('sidebar').classList.contains('open')) {
       closeMobileSidebar();
