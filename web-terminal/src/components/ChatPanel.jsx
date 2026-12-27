@@ -3,7 +3,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { ws } from '../ws.js';
 import { api } from '../api.js';
-import EdgeHandle from './EdgeHandle.jsx';
+import { PanelRightIcon } from '../icons.jsx';
 import { reconcileScope, sameScope } from '../scope.js';
 import ToolCard from './ToolCard.jsx';
 import ResizableChatInput from './ResizableChatInput.jsx';
@@ -649,8 +649,9 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
           </div>}
         </div>
         {onCollapse && (
-          <button type="button" className="mob-wb-btn mob-wb-close chat-collapse-btn" aria-label="收起 AI 助手" title="收起 AI 助手" onClick={onCollapse}>
-            收起 »
+          <button type="button" className="mob-wb-btn mob-wb-close chat-collapse-btn" aria-label="收起 AI 助手" title="收起右侧 AI 助手" onClick={onCollapse}>
+            <span>收起</span>
+            <PanelRightIcon size={13} />
           </button>
         )}
       </div>

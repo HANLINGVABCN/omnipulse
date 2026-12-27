@@ -10,11 +10,10 @@ import ChatPanel from './components/ChatPanel.jsx';
 import SettingsView from './components/SettingsView.jsx';
 import HomeView from './components/HomeView.jsx';
 import { loadOrder, createSortable, makeClickSuppressor } from './sortable.js';
-import { PinIcon } from './icons.jsx';
+import { PinIcon, PanelLeftIcon, PanelRightIcon } from './icons.jsx';
 import { useAndroidViewport } from './android.js';
 import usePanelLayout from './usePanelLayout.js';
 import { MobileHeader } from './components/MobileHeader.jsx';
-import EdgeHandle from './components/EdgeHandle.jsx';
 import FileManager from './components/FileManager.jsx';
 import HostIdentityPrompt from './components/HostIdentityPrompt.jsx';
 import WorkspacePanel from './components/WorkspacePanel.jsx';
@@ -710,30 +709,34 @@ function Workbench({ controller, initialView, onViewChange }) {
       )}
 
       <div className="main" inert={android && mobileSidebarOpen ? '' : undefined}>
-        {!android && view !== 'work' && (
+        {!android && view !== 'work' && (showSideEntry || showAIEntry) && (
           <div className="desktop-page-bar">
-            <button
-              type="button"
-              className={'mob-wb-btn mob-wb-servers' + (sidebarOpen ? ' on' : '')}
-              aria-label={sidebarOpen ? '收起 SSH 机器列表' : '展开 SSH 机器列表'}
-              aria-expanded={sidebarOpen}
-              aria-controls="sidebar-panel"
-              onClick={openSidebar}
-            >
-              <span className="mob-wb-ic" aria-hidden="true">{sidebarOpen ? '«' : '☰'}</span>
-              <span>机器</span>
-              {hosts.length > 0 && <span className="mob-wb-cnt">{hosts.length}</span>}
-            </button>
-            <strong className="desktop-page-title">{view === 'home' ? '机器总览' : '配置与密钥'}</strong>
-            {!storageError ? (
+            {showSideEntry ? (
               <button
                 type="button"
-                className={'mob-wb-btn mob-wb-ai' + (chatOpen ? ' on' : '')}
-                aria-label={chatOpen ? '收起 AI 助手' : '展开 AI 助手'}
-                aria-expanded={chatOpen}
+                className="mob-wb-btn mob-wb-servers"
+                aria-label="展开 SSH 机器列表"
+                aria-expanded={false}
+                aria-controls="sidebar-panel"
+                onClick={openSidebar}
+                title="展开左侧机器列表"
+              >
+                <PanelLeftIcon size={13} />
+                <span>机器</span>
+                {hosts.length > 0 && <span className="mob-wb-cnt">{hosts.length}</span>}
+              </button>
+            ) : <span />}
+            {showAIEntry ? (
+              <button
+                type="button"
+                className="mob-wb-btn mob-wb-ai"
+                aria-label="展开 AI 助手"
+                aria-expanded={false}
                 aria-controls="ai-panel"
                 onClick={toggleAI}
+                title="展开右侧 AI 助手"
               >
+                <PanelRightIcon size={13} />
                 <span>AI</span>
               </button>
             ) : <span />}
@@ -754,19 +757,21 @@ function Workbench({ controller, initialView, onViewChange }) {
         ) : view === 'work' ? (
           <>
             <div className={'tabbar wb-toolbar' + (android ? ' mobile-toolbar' : ' desktop-toolbar')}>
-              <button
-                type="button"
-                className={'mob-wb-btn mob-wb-servers' + (!android && sidebarOpen ? ' on' : '')}
-                aria-label={sidebarShown ? '收起 SSH 机器与导航' : '展开 SSH 机器与导航'}
-                aria-expanded={sidebarShown}
-                aria-controls="sidebar-panel"
-                onClick={openSidebar}
-                title={sidebarShown ? '收起左侧机器列表' : '展开左侧机器列表'}
-              >
-                <span className="mob-wb-ic" aria-hidden="true">{!android && sidebarOpen ? '«' : '☰'}</span>
-                <span>机器</span>
-                {hosts.length > 0 && <span className="mob-wb-cnt">{hosts.length}</span>}
-              </button>
+              {showSideEntry && (
+                <button
+                  type="button"
+                  className="mob-wb-btn mob-wb-servers"
+                  aria-label="展开 SSH 机器与导航"
+                  aria-expanded={false}
+                  aria-controls="sidebar-panel"
+                  onClick={openSidebar}
+                  title="展开左侧机器列表"
+                >
+                  <PanelLeftIcon size={13} />
+                  <span>机器</span>
+                  {hosts.length > 0 && <span className="mob-wb-cnt">{hosts.length}</span>}
+                </button>
+              )}
               <div className="tab-left">
                 <div className="tabs" ref={l1TabsRef} title="长按拖动可调整顺序，第一位的为进入工作台时的默认页">
                   {l1Order.map((id) => {
@@ -787,16 +792,17 @@ function Workbench({ controller, initialView, onViewChange }) {
                   })}
                 </div>
               </div>
-              {!storageError && (
+              {showAIEntry && (
                 <button
                   type="button"
-                  className={'mob-wb-btn mob-wb-ai' + (aiShown ? ' on' : '')}
-                  aria-label={aiShown ? '收起 AI 助手' : '打开 AI 助手'}
-                  aria-expanded={aiShown}
+                  className="mob-wb-btn mob-wb-ai"
+                  aria-label="打开 AI 助手"
+                  aria-expanded={false}
                   aria-controls="ai-panel"
                   onClick={toggleAI}
-                  title={aiShown ? '收起右侧 AI 助手' : '展开右侧 AI 助手'}
+                  title="展开右侧 AI 助手"
                 >
+                  <PanelRightIcon size={13} />
                   <span>AI</span>
                 </button>
               )}

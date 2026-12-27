@@ -1,7 +1,6 @@
 import React, { useRef, useState } from 'react';
-import EdgeHandle from './EdgeHandle.jsx';
 import { loadOrder, createSortable, makeClickSuppressor } from '../sortable.js';
-import { GridIcon, PromptIcon, ChartIcon, SlidersIcon, EditIcon, TrashIcon, FolderIcon } from '../icons.jsx';
+import { GridIcon, PromptIcon, ChartIcon, SlidersIcon, EditIcon, TrashIcon, FolderIcon, PanelLeftIcon } from '../icons.jsx';
 
 const NAV = [
   { id: 'home', icon: <GridIcon />, label: '机器总览' },
@@ -151,11 +150,11 @@ function Sidebar({
     >
       <div className="mobile-side-head">
         <div className="mobile-side-title">
-          <strong>SSH 机器与导航</strong>
-          <span>{hosts.length} 台</span>
+          <strong>SSH 机器</strong>
+          <span className="side-head-cnt">{hosts.length}</span>
         </div>
-        <button type="button" className="mob-wb-btn mob-wb-close" aria-label="收起侧栏" title="收起侧栏" onClick={onHide}>
-          {mobile ? '✕ 收起' : '« 收起'}
+        <button type="button" className="mob-wb-btn mob-wb-close" aria-label="收起侧栏" title="收起左侧栏" onClick={onHide}>
+          {mobile ? '✕ 收起' : <><PanelLeftIcon size={13} /><span>收起</span></>}
         </button>
       </div>
 
