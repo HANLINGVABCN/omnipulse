@@ -17,7 +17,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
+
+type WorkspaceAttachment struct {
+	Path      string `json:"path"`
+	Name      string `json:"name,omitempty"`
+	Directory bool   `json:"directory,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+}
 
 type WorkspaceConfig struct {
 	Enabled   bool   `json:"enabled"`
@@ -783,4 +791,180 @@ func (e *Engine) callWorkspaceTool(ctx context.Context, tc *ToolContext, name st
 	default:
 		return nil, fmt.Errorf("未知工作区工具: %s", name)
 	}
+}
+
+func isLikelyTextBytes(raw []byte) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	for _, b := range raw {
+		if b == 0 {
+			return false
+		}
+	}
+	return utf8.Valid(raw)
+}
+
+func imageMimeByExt(name string) string {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	default:
+		return ""
+	}
+}
+
+// BuildWorkspaceAttachmentContext safely inspects workspace attachments inside the enabled
+// workspace boundary: text files are inlined as text context, images as OpenAI image_url parts
+// (with path note), and directories or binary/large files as path references.
+func (e *Engine) BuildWorkspaceAttachmentContext(atts []WorkspaceAttachment) (textBlock string, imageParts []map[string]any, metas []map[string]any) {
+	if len(atts) == 0 {
+		return "", nil, nil
+	}
+	if len(atts) > 12 {
+		atts = atts[:12]
+	}
+	const (
+		maxInlineTextBytes  = 128 * 1024
+		textPreviewBytes    = 16 * 1024
+		maxInlineImageBytes = 8 * 1024 * 1024
+	)
+
+	var blocks []string
+	seen := map[string]bool{}
+	for _, att := range atts {
+		rawRel := strings.TrimSpace(att.Path)
+		rawRel = strings.TrimPrefix(rawRel, "/workspace/")
+		rawRel = strings.TrimPrefix(rawRel, "/workspace")
+		cleanRel := strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(rawRel, "\\", "/")), "/")
+		if seen[cleanRel] {
+			continue
+		}
+		seen[cleanRel] = true
+
+		wsPath := "/workspace"
+		if cleanRel != "" {
+			wsPath = "/workspace/" + cleanRel
+		}
+		displayName := strings.TrimSpace(att.Name)
+		if displayName == "" {
+			displayName = path.Base(wsPath)
+		}
+
+		full, err := e.resolveWorkspacePath(cleanRel)
+		if err != nil {
+			metas = append(metas, map[string]any{
+				"path": wsPath, "relPath": cleanRel, "name": displayName, "kind": "path", "error": err.Error(),
+			})
+			blocks = append(blocks, fmt.Sprintf("[工作区路径引用: %s — 无法读取: %s]", wsPath, err.Error()))
+			continue
+		}
+		st, statErr := os.Stat(full)
+		if statErr != nil {
+			metas = append(metas, map[string]any{
+				"path": wsPath, "relPath": cleanRel, "name": displayName, "kind": "path", "error": "文件不存在",
+			})
+			blocks = append(blocks, fmt.Sprintf("[工作区路径引用: %s — 文件不存在]", wsPath))
+			continue
+		}
+
+		// 1. Directory -> path + brief listing summary
+		if st.IsDir() {
+			entries, _ := os.ReadDir(full)
+			names := make([]string, 0, min(len(entries), 30))
+			for i, ent := range entries {
+				if i >= 30 {
+					break
+				}
+				n := ent.Name()
+				if ent.IsDir() {
+					n += "/"
+				}
+				names = append(names, n)
+			}
+			metas = append(metas, map[string]any{
+				"path": wsPath, "relPath": cleanRel, "name": displayName, "kind": "dir", "directory": true, "count": len(entries),
+			})
+			listing := "（空目录）"
+			if len(names) > 0 {
+				listing = strings.Join(names, ", ")
+				if len(entries) > 30 {
+					listing += fmt.Sprintf(" … 共 %d 项", len(entries))
+				}
+			}
+			blocks = append(blocks, fmt.Sprintf("[工作区目录路径: %s (共 %d 项: %s)]", wsPath, len(entries), listing))
+			continue
+		}
+
+		// 2. Image file -> multimodal image_url part + path reference
+		extMime := imageMimeByExt(displayName)
+		if extMime != "" && st.Size() > 0 && st.Size() <= maxInlineImageBytes {
+			raw, rErr := os.ReadFile(full)
+			if rErr == nil {
+				detected := http.DetectContentType(raw)
+				if strings.HasPrefix(detected, "image/") {
+					mimeType := detected
+					if extMime == "image/webp" || extMime == "image/png" || extMime == "image/jpeg" || extMime == "image/gif" {
+						mimeType = extMime
+					}
+					dataURL := "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(raw)
+					imageParts = append(imageParts, map[string]any{
+						"type":      "image_url",
+						"image_url": map[string]any{"url": dataURL},
+					})
+					metas = append(metas, map[string]any{
+						"path": wsPath, "relPath": cleanRel, "name": displayName, "kind": "image", "size": st.Size(), "mime": mimeType,
+					})
+					blocks = append(blocks, fmt.Sprintf("[工作区图片: %s (大小 %d B, %s) — 图片已附在本次多模态消息中]", wsPath, st.Size(), mimeType))
+					continue
+				}
+			}
+		}
+
+		// 3. Text file -> inline content (or preview + path if large)
+		f, oErr := os.Open(full)
+		if oErr != nil {
+			metas = append(metas, map[string]any{
+				"path": wsPath, "relPath": cleanRel, "name": displayName, "kind": "path", "size": st.Size(),
+			})
+			blocks = append(blocks, fmt.Sprintf("[工作区文件路径: %s (大小 %d B)]", wsPath, st.Size()))
+			continue
+		}
+		readCap := int64(maxInlineTextBytes)
+		if st.Size() > maxInlineTextBytes {
+			readCap = textPreviewBytes
+		}
+		sample, _ := io.ReadAll(io.LimitReader(f, readCap))
+		_ = f.Close()
+
+		if extMime == "" && isLikelyTextBytes(sample) {
+			metas = append(metas, map[string]any{
+				"path": wsPath, "relPath": cleanRel, "name": displayName, "kind": "text", "size": st.Size(), "truncated": st.Size() > maxInlineTextBytes,
+			})
+			if st.Size() <= maxInlineTextBytes {
+				blocks = append(blocks, fmt.Sprintf("[工作区文本文件: %s (%d B)]\n```text\n%s\n```", wsPath, st.Size(), string(sample)))
+			} else {
+				blocks = append(blocks, fmt.Sprintf("[工作区大文本文件预览: %s (总大小 %d B，已附前 %d B，完整内容可用 workspace_read / workspace_exec 查看)]\n```text\n%s\n```", wsPath, st.Size(), len(sample), string(sample)))
+			}
+			continue
+		}
+
+		// 4. Other binary / large image / archive files -> path reference only
+		mimeType := http.DetectContentType(sample)
+		metas = append(metas, map[string]any{
+			"path": wsPath, "relPath": cleanRel, "name": displayName, "kind": "path", "size": st.Size(), "mime": mimeType,
+		})
+		blocks = append(blocks, fmt.Sprintf("[工作区文件路径: %s (大小 %d B, 类型 %s) — 非文本或超大文件，已仅提供路径，可按需使用 workspace_* 工具处理或上传到服务器]", wsPath, st.Size(), mimeType))
+	}
+
+	if len(blocks) > 0 {
+		textBlock = "【用户附带的工作区上下文】\n" + strings.Join(blocks, "\n\n")
+	}
+	return textBlock, imageParts, metas
 }

@@ -10,7 +10,29 @@ import ResizableChatInput from './ResizableChatInput.jsx';
 import ReplyStats from './ReplyStats.jsx';
 import { workspaceSupported } from './WorkspacePanel.jsx';
 
-function UserMessage({ text }) {
+const WS_DRAG_MIME = 'application/x-omnipulse-workspace-items';
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+const TEXT_EXT_RE = /\.(txt|md|markdown|json|ya?ml|toml|ini|conf|cfg|env|log|csv|tsv|xml|html?|css|scss|less|mjs|cjs|jsx?|tsx?|py|go|sh|bash|zsh|sql|rs|c|h|cc|cpp|hpp|java|kt|rb|php|lua|vue|svelte|service|socket|timer|nginx)$/i;
+const TEXT_BASE_RE = /^(dockerfile|makefile|caddyfile|procfile|vagrantfile|gemfile|rakefile|readme|license)$/i;
+
+function guessAttachmentKind(att) {
+  if (att?.kind) return att.kind;
+  if (att?.directory) return 'dir';
+  const name = att?.name || String(att?.path || '').split('/').pop() || '';
+  if (IMAGE_EXT_RE.test(name)) return 'image';
+  if ((TEXT_EXT_RE.test(name) || TEXT_BASE_RE.test(name)) && (!att?.size || att.size <= 128 * 1024)) return 'text';
+  return 'path';
+}
+
+function attachmentBadge(att) {
+  const kind = guessAttachmentKind(att);
+  if (kind === 'image') return { icon: '🖼️', label: '图片' };
+  if (kind === 'text') return { icon: '📄', label: '文本' };
+  if (kind === 'dir') return { icon: '📁', label: '目录路径' };
+  return { icon: '📦', label: '路径' };
+}
+
+function UserMessage({ text, attachments }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const long = text.length > 280 || text.split('\n').length > 6;
@@ -18,6 +40,21 @@ function UserMessage({ text }) {
   return (
     <div className="msg user">
       <div id={id} className={'user-text' + (long && !expanded ? ' collapsed' : '')}>{text}</div>
+      {Array.isArray(attachments) && attachments.length > 0 && (
+        <div className="user-msg-attachments">
+          {attachments.map((att, idx) => {
+            const b = attachmentBadge(att);
+            const displayPath = att.path?.startsWith('/workspace') ? att.path : '/workspace/' + (att.path || '');
+            return (
+              <span key={(att.path || '') + idx} className="chat-att-tag" title={displayPath}>
+                <span>{b.icon}</span>
+                <span className="att-name">{att.name || displayPath.split('/').pop()}</span>
+                <span className="att-kind">{b.label}</span>
+              </span>
+            );
+          })}
+        </div>
+      )}
       {long && (
         <button className="user-message-toggle" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded((value) => !value)}>
           {expanded ? '收起' : '展开全文'}
@@ -78,7 +115,20 @@ function storedToDisplay(messages, isBusy = false, streamingParts = []) {
   for (const m of messages || []) {
     if (m.role === 'user') {
       cur = null;
-      out.push({ role: 'user', text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content) });
+      if (m.compactSummary) {
+        out.push({
+          role: 'compact',
+          text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          compactedTurns: m.compactedTurns || 0,
+          compactedMsgs: m.compactedMsgs || 0,
+        });
+      } else {
+        out.push({
+          role: 'user',
+          text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
+          attachments: Array.isArray(m.attachments) ? m.attachments : [],
+        });
+      }
     } else if (m.role === 'assistant') {
       const ai = ensureAi();
       if (m.stats) ai.stats = m.stats;
@@ -223,6 +273,11 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
   const toolReq = toolReqs.find((item) => !item.chatId || item.chatId === chatId) || toolReqs[0];
 
   const [progress, setProgress] = useState(null);
+  const [contextState, setContextState] = useState(null);
+  const [compactDismissed, setCompactDismissed] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [attachments, setAttachments] = useState([]);
+  const [wsDragOver, setWsDragOver] = useState(false);
   const streamActive = useRef(false);
   const [takingQueue, setTakingQueue] = useState(null);
   const [copiedIndex, setCopiedIndex] = useState(-1);
@@ -355,6 +410,8 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
         setPauseReady(false);
         setQueue([]);
         setProgress(null);
+        setContextState(null);
+        setCompactDismissed(false);
         setMsgs([]);
         setChatTitle('新对话');
         return;
@@ -371,6 +428,8 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
         setPauseReady(false);
         setQueue([]);
         setProgress(null);
+        setContextState(null);
+        setCompactDismissed(false);
         return;
       }
 
@@ -380,6 +439,8 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
       const isBusyNow = !!status.busy || !!status.activeId;
       applyJobState({ ...status, chatId: cleanId }, true);
       setProgress(isBusyNow ? status.progress || null : null);
+      setContextState(status.contextState || null);
+      setCompactDismissed(false);
       setMsgs(storedToDisplay(status.messages || [], isBusyNow, status.streamingParts || []));
       if (selectOnServer) {
         ws.send({ type: 'chat-select', chatId: cleanId });
@@ -443,6 +504,34 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     return () => document.removeEventListener('click', close);
   }, []);
 
+  // 监听来自工作区右键菜单的「发送到 AI 对话」事件
+  const addAttachments = (items) => {
+    if (!Array.isArray(items) || !items.length) return;
+    setAttachments((prev) => {
+      const seen = new Set(prev.map((x) => x.path));
+      const merged = [...prev];
+      for (const raw of items) {
+        if (!raw || !raw.path || seen.has(raw.path)) continue;
+        seen.add(raw.path);
+        merged.push({
+          path: raw.path,
+          name: raw.name || String(raw.path).split('/').pop(),
+          directory: !!raw.directory,
+          size: raw.size || 0,
+        });
+        if (merged.length >= 12) break;
+      }
+      return merged;
+    });
+    requestAnimationFrame(() => editorRef.current?.focus());
+  };
+
+  useEffect(() => {
+    const onAttach = (event) => addAttachments(event.detail);
+    window.addEventListener('omnipulse-ssh-chat-attach', onAttach);
+    return () => window.removeEventListener('omnipulse-ssh-chat-attach', onAttach);
+  }, []);
+
   // 记住当前对话 ID
   useEffect(() => {
     try {
@@ -483,7 +572,7 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
           const next = [...prev];
           const last = next[next.length - 1];
           if (!(last && last.role === 'user' && last.text === message.text)) {
-            next.push({ role: 'user', text: message.text });
+            next.push({ role: 'user', text: message.text, attachments: Array.isArray(message.attachments) ? message.attachments : [] });
           }
           return next;
         });
@@ -595,6 +684,19 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
       ws.on('chat-progress', (m) => {
         if (!matchesCurrent(m, true)) return;
         setProgress(m);
+      }),
+      ws.on('chat-context-state', (m) => {
+        if (!matchesCurrent(m, true)) return;
+        setContextState(m);
+        if (m.trimmed) setCompactDismissed(false);
+      }),
+      ws.on('chat-compacted', (m) => {
+        if (!matchesCurrent(m)) return;
+        setContextState({ trimmed: false, droppedTurns: 0 });
+        setCompactDismissed(false);
+        setMemoryNote(`已手动压缩早期 ${m.compactedTurns || ''} 轮对话为上下文摘要`);
+        setTimeout(() => setMemoryNote(''), 4000);
+        syncChatView(m.chatId);
       }),
       ws.on('chat-job-state', (m) => {
         applyJobState(m, false);
@@ -750,6 +852,8 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     setPauseReady(false);
     setQueue([]);
     setProgress(null);
+    setContextState(null);
+    setCompactDismissed(false);
     setQueueError('');
     ws.send({ type: 'chat-clear' });
     requestAnimationFrame(() => editorRef.current?.focus());
@@ -830,9 +934,9 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
 
   const toggleChatSelection = (id) => setSelectedChats((ids) => (ids.includes(id) ? ids.filter((selected) => selected !== id) : [...ids, id]));
 
-  const sendText = (rawText) => {
+  const sendText = (rawText, attachedList = []) => {
     const text = (rawText || '').trim();
-    if (!text || noModel) return;
+    if ((!text && (!attachedList || !attachedList.length)) || noModel) return;
     setQueueError('');
     const curCid = activeChatIdRef.current || '';
     if (!curCid) {
@@ -843,6 +947,7 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
       chatId: curCid,
       newChat: !curCid,
       text,
+      attachments: attachedList && attachedList.length ? attachedList : undefined,
       mode,
       approvalMode: mode,
       effort,
@@ -853,9 +958,32 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
 
   const send = () => {
     const text = input.trim();
-    if (!text || noModel) return;
+    if ((!text && attachments.length === 0) || noModel) return;
+    const picked = attachments;
     setInput('');
-    sendText(text);
+    setAttachments([]);
+    sendText(text, picked);
+  };
+
+  const compactContextNow = async () => {
+    const cid = activeChatIdRef.current;
+    if (!cid || busy || compacting) return;
+    setCompacting(true);
+    setQueueError('');
+    try {
+      const res = await api(`/chats/__global__/${cid}/compact`, 'POST');
+      if (Array.isArray(res.messages)) {
+        setMsgs(storedToDisplay(res.messages, false, []));
+      }
+      setContextState({ trimmed: false, droppedTurns: 0 });
+      setCompactDismissed(false);
+      setMemoryNote(`已手动压缩早期 ${res.compactedTurns || ''} 轮对话（${res.beforeMsgs} → ${res.afterMsgs} 条消息）`);
+      setTimeout(() => setMemoryNote(''), 4000);
+    } catch (err) {
+      setQueueError(err.message);
+    } finally {
+      setCompacting(false);
+    }
   };
 
   const retryFromIndex = (aiIndex) => {
@@ -925,8 +1053,51 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     }).catch(() => {});
   };
 
+  const isWorkspaceDrag = (event) => Array.from(event.dataTransfer?.types || []).includes(WS_DRAG_MIME);
+
+  const onPanelDragOver = (event) => {
+    if (!isWorkspaceDrag(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    if (!wsDragOver) setWsDragOver(true);
+  };
+
+  const onPanelDragLeave = (event) => {
+    if (!wsDragOver) return;
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      setWsDragOver(false);
+    }
+  };
+
+  const onPanelDrop = (event) => {
+    if (!isWorkspaceDrag(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setWsDragOver(false);
+    try {
+      const items = JSON.parse(event.dataTransfer.getData(WS_DRAG_MIME) || '[]');
+      addAttachments(items);
+    } catch {}
+  };
+
   return (
-    <div id="ai-panel" className="chat-panel" style={{ width, minWidth: width, '--sp-chat-width': `${width}px` }} inert={inert}>
+    <div
+      id="ai-panel"
+      className={'chat-panel' + (wsDragOver ? ' ws-drop-active' : '')}
+      style={{ width, minWidth: width, '--sp-chat-width': `${width}px` }}
+      inert={inert}
+      onDragOver={onPanelDragOver}
+      onDragLeave={onPanelDragLeave}
+      onDrop={onPanelDrop}
+    >
+      {wsDragOver && (
+        <div className="chat-drop-overlay" aria-hidden="true">
+          <div className="chat-drop-box">
+            <strong>松开将工作区文件加入对话上下文</strong>
+            <span>文本与图片自动解析内容，其余文件与目录附带 /workspace 路径</span>
+          </div>
+        </div>
+      )}
       <div className={'chat-head' + (onCollapse ? ' has-collapse' : '')}>
         <div className="chat-menu-wrap">
           <button
@@ -1180,8 +1351,16 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
             </div>
           )}
           {msgs.map((m, i) =>
-            m.role === 'user' ? (
-              <UserMessage key={i} text={m.text} />
+            m.role === 'compact' ? (
+              <details key={i} className="compact-summary-card">
+                <summary>
+                  <span>🗜 已手动压缩早期对话{m.compactedTurns ? `（合并 ${m.compactedTurns} 轮）` : ''}</span>
+                  <span className="compact-toggle-hint">点击展开摘要</span>
+                </summary>
+                <div className="md" onClick={handleMarkdownClick} dangerouslySetInnerHTML={render(m.text)} />
+              </details>
+            ) : m.role === 'user' ? (
+              <UserMessage key={i} text={m.text} attachments={m.attachments} />
             ) : (
               <div key={i} className={'msg ai' + (m.error ? ' has-err' : '')}>
                 {(m.parts || []).map((p, j) => {
@@ -1353,7 +1532,53 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
         </div>
       )}
 
+      {contextState?.trimmed && !compactDismissed && chatId && (
+        <div className="chat-compact-bar" role="status">
+          <span className="chat-compact-msg">
+            {contextState.reason === 'overflow'
+              ? '上下文已超出模型限制'
+              : `上下文已满，已自动丢弃最早 ${contextState.droppedTurns || 1} 轮记录`}
+          </span>
+          <div className="chat-compact-actions">
+            <button
+              type="button"
+              className="btn btn-sm primary"
+              disabled={busy || compacting}
+              onClick={compactContextNow}
+              title="将较早的对话记录手动压缩为一条高密度摘要，保留最近完整对话"
+            >
+              {compacting ? '压缩中…' : '🗜 手动压缩'}
+            </button>
+            <button type="button" className="btn btn-sm" aria-label="暂时收起压缩提示" onClick={() => setCompactDismissed(true)}>
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="chat-input">
+        {attachments.length > 0 && (
+          <div className="chat-attachments-bar" aria-label="已附带工作区文件">
+            {attachments.map((att) => {
+              const b = attachmentBadge(att);
+              return (
+                <span key={att.path} className="chat-att-chip" title={'/workspace/' + att.path}>
+                  <span>{b.icon}</span>
+                  <span className="att-name">{att.name}</span>
+                  <span className="att-kind">{b.label}</span>
+                  <button
+                    type="button"
+                    className="att-rm"
+                    aria-label={'移除附件 ' + att.name}
+                    onClick={() => setAttachments((prev) => prev.filter((x) => x.path !== att.path))}
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
         <div className={'chat-composer' + (busy ? ' is-busy' : '')}>
           <ResizableChatInput
             inputRef={editorRef}
@@ -1471,7 +1696,7 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
                       </svg>
                     </button>
                   )}
-                  <button type="button" className="btn btn-sm primary chat-send-btn" onClick={send} disabled={noModel || !input.trim()}>
+                  <button type="button" className="btn btn-sm primary chat-send-btn" onClick={send} disabled={noModel || (!input.trim() && attachments.length === 0)}>
                     <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M12 19V5M5 12l7-7 7 7" />
                     </svg>

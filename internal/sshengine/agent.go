@@ -19,14 +19,25 @@ const (
 )
 
 type ChatJob struct {
-	ID              string   `json:"id"`
-	ChatID          string   `json:"chatId,omitempty"`
-	Text            string   `json:"text"`
-	Scope           []string `json:"scope,omitempty"`
-	ModelID         string   `json:"modelId,omitempty"`
-	ApprovalMode    string   `json:"approvalMode,omitempty"`
-	ReasoningEffort string   `json:"reasoningEffort,omitempty"`
-	CreatedAt       int64    `json:"createdAt"`
+	ID              string                `json:"id"`
+	ChatID          string                `json:"chatId,omitempty"`
+	Text            string                `json:"text"`
+	Attachments     []WorkspaceAttachment `json:"attachments,omitempty"`
+	Scope           []string              `json:"scope,omitempty"`
+	ModelID         string                `json:"modelId,omitempty"`
+	ApprovalMode    string                `json:"approvalMode,omitempty"`
+	ReasoningEffort string                `json:"reasoningEffort,omitempty"`
+	CreatedAt       int64                 `json:"createdAt"`
+}
+
+type contextTrimInfo struct {
+	Trimmed      bool `json:"trimmed"`
+	DroppedTurns int  `json:"droppedTurns"`
+	TotalTurns   int  `json:"totalTurns"`
+	TotalChars   int  `json:"totalChars"`
+	KeptChars    int  `json:"keptChars"`
+	BudgetChars  int  `json:"budgetChars"`
+	HistoryLimit int  `json:"historyLimit"`
 }
 
 type pendingApproval struct {
@@ -53,6 +64,7 @@ type chatRun struct {
 	queue           []ChatJob
 	cancelFn        context.CancelFunc
 	progress        map[string]any
+	contextState    map[string]any
 	autoTitled      bool
 }
 
@@ -567,6 +579,7 @@ func (e *Engine) AgentStatus(reqChatID string) map[string]any {
 		busy           bool
 		paused         bool
 		progress       map[string]any
+		contextState   map[string]any
 		approvalMode   = defaultMode
 		reasoningEff   = defaultEffort
 	)
@@ -589,6 +602,12 @@ func (e *Engine) AgentStatus(reqChatID string) map[string]any {
 			progress = map[string]any{}
 			for k, v := range run.progress {
 				progress[k] = v
+			}
+		}
+		if run.contextState != nil {
+			contextState = map[string]any{}
+			for k, v := range run.contextState {
+				contextState[k] = v
 			}
 		}
 		if run.approvalMode != "" {
@@ -642,6 +661,7 @@ func (e *Engine) AgentStatus(reqChatID string) map[string]any {
 		"messages":        msgs,
 		"streamingParts":  streamParts,
 		"progress":        progress,
+		"contextState":    contextState,
 		"scope":           scope,
 		"approvalMode":    approvalMode,
 		"reasoningEffort": reasoningEff,
@@ -727,10 +747,53 @@ func (e *Engine) SetAgentScope(chatID string, scope []string) {
 	e.agent.mu.Unlock()
 }
 
+func parseWorkspaceAttachments(raw any) []WorkspaceAttachment {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	out := make([]WorkspaceAttachment, 0, len(arr))
+	for _, item := range arr {
+		m, ok := item.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		p := strings.TrimSpace(stringVal(m["path"]))
+		if p == "" {
+			continue
+		}
+		att := WorkspaceAttachment{
+			Path:      p,
+			Name:      strings.TrimSpace(stringVal(m["name"])),
+			Directory: boolArg(m, "directory", false),
+		}
+		if sz, ok := m["size"].(float64); ok && sz > 0 {
+			att.Size = int64(sz)
+		}
+		out = append(out, att)
+	}
+	return out
+}
+
 func (e *Engine) SubmitChatJob(msg map[string]any) (string, string, error) {
 	text := strings.TrimSpace(stringVal(msg["text"]))
-	if text == "" {
+	attachments := parseWorkspaceAttachments(msg["attachments"])
+	if text == "" && len(attachments) == 0 {
 		return "", "", errors.New("消息不能为空")
+	}
+	if text == "" && len(attachments) > 0 {
+		names := make([]string, 0, min(len(attachments), 3))
+		for i, a := range attachments {
+			if i >= 3 {
+				break
+			}
+			n := a.Name
+			if n == "" {
+				n = a.Path
+			}
+			names = append(names, n)
+		}
+		text = "请查看附带的工作区文件：" + strings.Join(names, "、")
 	}
 	var scope []string
 	_, hasExplicitScope := msg["hostIds"]
@@ -836,6 +899,7 @@ func (e *Engine) SubmitChatJob(msg map[string]any) (string, string, error) {
 		ID:              randomID("job"),
 		ChatID:          chatID,
 		Text:            text,
+		Attachments:     attachments,
 		Scope:           jobScope,
 		ModelID:         strings.TrimSpace(stringVal(msg["modelId"])),
 		ApprovalMode:    rawMode,
@@ -1119,7 +1183,11 @@ func (e *Engine) executeChatJob(ctx context.Context, chatID string, job ChatJob)
 		}
 	}
 
-	e.BroadcastAll(map[string]any{"type": "chat-start", "chatId": chatID, "text": job.Text})
+	startEv := map[string]any{"type": "chat-start", "chatId": chatID, "text": job.Text}
+	if len(job.Attachments) > 0 {
+		startEv["attachments"] = job.Attachments
+	}
+	e.BroadcastAll(startEv)
 
 	provider, model, err := e.resolveAIModel(job.ModelID)
 	stats := map[string]any{
@@ -1302,20 +1370,41 @@ func extractUsageCounts(u map[string]any) (inTok, cachedTok, outTok int, ok bool
 }
 
 func estimateMessageChars(m map[string]any) int {
-	n := len(stringVal(m["content"])) + len(stringVal(m["reasoning"]))
+	n := len(stringVal(m["content"])) + len(stringVal(m["contextText"])) + len(stringVal(m["reasoning"]))
 	if tcs, ok := m["tool_calls"].([]any); ok && len(tcs) > 0 {
 		n += len(mustJSON(tcs))
 	}
 	return n + 32
 }
 
-func sanitizeMessageForModel(m map[string]any) map[string]any {
+func sanitizeMessageForModel(m map[string]any, extraImages []map[string]any) map[string]any {
 	cp := make(map[string]any, len(m))
 	for k, v := range m {
-		if k == "stats" {
+		switch k {
+		case "stats", "attachments", "contextText", "compactSummary", "compactedTurns", "compactedMsgs":
 			continue
 		}
 		cp[k] = v
+	}
+	if cp["role"] == "user" {
+		baseText := stringVal(cp["content"])
+		if ctxText := strings.TrimSpace(stringVal(m["contextText"])); ctxText != "" {
+			if strings.TrimSpace(baseText) != "" {
+				baseText = baseText + "\n\n" + ctxText
+			} else {
+				baseText = ctxText
+			}
+		}
+		if len(extraImages) > 0 {
+			parts := make([]any, 0, 1+len(extraImages))
+			parts = append(parts, map[string]any{"type": "text", "text": baseText})
+			for _, img := range extraImages {
+				parts = append(parts, img)
+			}
+			cp["content"] = parts
+		} else {
+			cp["content"] = baseText
+		}
 	}
 	if cp["role"] == "tool" {
 		if txt, ok := cp["content"].(string); ok && len(txt) > maxToolContextChars {
@@ -1328,45 +1417,269 @@ func sanitizeMessageForModel(m map[string]any) map[string]any {
 }
 
 // trimMessagesByContextChars keeps whole logical user-turns from newest to oldest within budget,
-// never splitting an assistant tool_calls message from its corresponding tool responses.
-func trimMessagesByContextChars(sysChars int, msgs []map[string]any, historyLimit int, budget int) []map[string]any {
-	if len(msgs) == 0 {
-		return nil
+// dropping the oldest turns when over budget (never auto-compacting) and reporting trim stats so
+// the UI can prompt the user with a manual compact button.
+func trimMessagesByContextChars(sysChars int, msgs []map[string]any, historyLimit int, budget int, latestUserImages []map[string]any) ([]map[string]any, contextTrimInfo) {
+	info := contextTrimInfo{
+		BudgetChars:  budget,
+		HistoryLimit: historyLimit,
 	}
+	if len(msgs) == 0 {
+		return nil, info
+	}
+	lastUserIdx := -1
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i]["role"] == "user" {
+			lastUserIdx = i
+			break
+		}
+	}
+
 	type turnGroup struct {
 		items []map[string]any
 		chars int
 	}
 	var groups []turnGroup
-	for _, raw := range msgs {
-		m := sanitizeMessageForModel(raw)
+	totalChars := sysChars
+	for i, raw := range msgs {
+		var imgs []map[string]any
+		if i == lastUserIdx && len(latestUserImages) > 0 {
+			imgs = latestUserImages
+		}
+		m := sanitizeMessageForModel(raw, imgs)
 		if m["role"] == "user" || len(groups) == 0 {
 			groups = append(groups, turnGroup{})
 		}
 		g := &groups[len(groups)-1]
+		c := estimateMessageChars(raw)
 		g.items = append(g.items, m)
-		g.chars += estimateMessageChars(m)
+		g.chars += c
+		totalChars += c
 	}
+	info.TotalTurns = len(groups)
+	info.TotalChars = totalChars
+
+	start := 0
 	if historyLimit > 0 && len(groups) > historyLimit {
-		groups = groups[len(groups)-historyLimit:]
+		start = len(groups) - historyLimit
 	}
-	if budget > 0 && len(groups) > 1 {
+	if budget > 0 && len(groups)-start > 1 {
 		used := sysChars
-		start := len(groups)
-		for i := len(groups) - 1; i >= 0; i-- {
-			if start < len(groups) && used+groups[i].chars > budget {
+		budgetStart := len(groups)
+		for i := len(groups) - 1; i >= start; i-- {
+			if budgetStart < len(groups) && used+groups[i].chars > budget {
 				break
 			}
 			used += groups[i].chars
-			start = i
+			budgetStart = i
 		}
-		groups = groups[start:]
+		if budgetStart > start {
+			start = budgetStart
+		}
 	}
+
+	keptGroups := groups[start:]
+	info.DroppedTurns = start
+	info.Trimmed = start > 0
+	keptChars := sysChars
 	out := make([]map[string]any, 0, len(msgs))
-	for _, g := range groups {
+	for _, g := range keptGroups {
+		keptChars += g.chars
 		out = append(out, g.items...)
 	}
-	return out
+	info.KeptChars = keptChars
+	return out, info
+}
+
+// CompactChat manually summarizes older turns into a single compact summary message
+// while preserving the most recent turns verbatim. Only triggered by explicit user click.
+func (e *Engine) CompactChat(ctx context.Context, key, chatID string) (map[string]any, error) {
+	if key == "" {
+		key = chatStoreKey
+	}
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return nil, errors.New("未指定要压缩的对话")
+	}
+
+	e.agent.mu.Lock()
+	run := e.agent.runs[chatID]
+	if run != nil && run.busy {
+		e.agent.mu.Unlock()
+		return nil, errors.New("该对话正在执行中，请等待本轮完成后再压缩")
+	}
+	var msgs []map[string]any
+	if run != nil && len(run.messages) > 0 {
+		msgs = cloneMsgSlice(run.messages)
+	}
+	e.agent.mu.Unlock()
+
+	if len(msgs) == 0 {
+		ch := e.GetChat(key, chatID)
+		if ch == nil {
+			return nil, errors.New("对话不存在")
+		}
+		msgs = cloneMsgSlice(ch.Messages)
+	}
+
+	// Group into logical turns by user message boundary.
+	type rawGroup struct {
+		items []map[string]any
+	}
+	var groups []rawGroup
+	for _, m := range msgs {
+		if m["role"] == "user" || len(groups) == 0 {
+			groups = append(groups, rawGroup{})
+		}
+		groups[len(groups)-1].items = append(groups[len(groups)-1].items, m)
+	}
+	if len(groups) < 2 {
+		return nil, errors.New("当前对话轮数较少，暂无需压缩")
+	}
+
+	// Keep the latest 2 turns verbatim if possible (otherwise keep latest 1 turn).
+	keepTurns := 2
+	if len(groups) <= 2 {
+		keepTurns = 1
+	}
+	splitIdx := len(groups) - keepTurns
+	olderGroups := groups[:splitIdx]
+	recentGroups := groups[splitIdx:]
+
+	var transcript strings.Builder
+	oldMsgCount := 0
+	oldChars := 0
+	for _, g := range olderGroups {
+		for _, m := range g.items {
+			oldMsgCount++
+			role := stringVal(m["role"])
+			content := strings.TrimSpace(stringVal(m["content"]))
+			ctxTxt := strings.TrimSpace(stringVal(m["contextText"]))
+			oldChars += len(content) + len(ctxTxt)
+			if len(content) > 4000 {
+				content = content[:3000] + "\n...[截断]...\n" + content[len(content)-800:]
+			}
+			if role == "tool" {
+				if len(content) > 1200 {
+					content = content[:1200] + "…"
+				}
+				transcript.WriteString("[工具输出] ")
+				transcript.WriteString(content)
+				transcript.WriteString("\n")
+				continue
+			}
+			label := "用户"
+			if role == "assistant" {
+				label = "助手"
+			}
+			if content != "" {
+				transcript.WriteString(label)
+				transcript.WriteString("：")
+				transcript.WriteString(content)
+				transcript.WriteString("\n")
+			}
+			if ctxTxt != "" {
+				if len(ctxTxt) > 1500 {
+					ctxTxt = ctxTxt[:1500] + "…"
+				}
+				transcript.WriteString("[附带工作区上下文] ")
+				transcript.WriteString(ctxTxt)
+				transcript.WriteString("\n")
+			}
+		}
+	}
+	rawTrans := transcript.String()
+	if len(rawTrans) > 64*1024 {
+		rawTrans = rawTrans[:48*1024] + "\n...[中间记录已节选]...\n" + rawTrans[len(rawTrans)-12*1024:]
+	}
+
+	provider, model, err := e.resolveAIModel("")
+	if err != nil {
+		return nil, err
+	}
+	baseURL := firstNonEmpty(stringVal(provider["baseURL"]), stringVal(provider["baseUrl"]))
+	apiKey := e.store.decryptString(stringVal(provider["apiKey"]))
+	modelName := stringVal(model["name"])
+
+	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	temp := 0.2
+	maxTok := 1600
+	res, err := chatCompletionStream(cctx, streamOpts{
+		BaseURL:     baseURL,
+		APIKey:      apiKey,
+		Model:       modelName,
+		Temperature: &temp,
+		MaxTokens:   &maxTok,
+		Messages: []map[string]any{
+			{
+				"role": "system",
+				"content": "你是严谨的 Linux 运维上下文压缩器。请将以下早期运维对话历史浓缩为高密度中文结构化摘要，务必保留：1）涉及的主机名/IP/路径/端口；2）已查明的关键事实与配置；3）已经执行的变更或结果；4）尚未解决的事项与用户约束。不要编造任何未出现的数据。",
+			},
+			{
+				"role":    "user",
+				"content": rawTrans,
+			},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("压缩上下文失败: %w", err)
+	}
+	summary := strings.TrimSpace(res.Content)
+	if summary == "" {
+		return nil, errors.New("模型未返回有效摘要内容")
+	}
+
+	compactedMsg := map[string]any{
+		"role":           "user",
+		"compactSummary": true,
+		"compactedTurns": len(olderGroups),
+		"compactedMsgs":  oldMsgCount,
+		"content":        "【早期对话压缩摘要】\n" + summary,
+	}
+	nextMsgs := make([]map[string]any, 0, len(msgs))
+	nextMsgs = append(nextMsgs, compactedMsg)
+	for _, g := range recentGroups {
+		nextMsgs = append(nextMsgs, g.items...)
+	}
+
+	clearedCtx := map[string]any{"trimmed": false, "droppedTurns": 0}
+	e.agent.mu.Lock()
+	if r := e.agent.runs[chatID]; r != nil {
+		if r.busy {
+			e.agent.mu.Unlock()
+			return nil, errors.New("压缩期间对话启动了新任务，请稍后重试")
+		}
+		r.messages = cloneMsgSlice(nextMsgs)
+		r.contextState = clearedCtx
+	}
+	e.agent.mu.Unlock()
+
+	e.upsertChatMessages(key, chatID, "", nextMsgs)
+	savedChars := oldChars - len(summary)
+	if savedChars < 0 {
+		savedChars = 0
+	}
+	e.BroadcastAll(map[string]any{"type": "chat-context-state", "chatId": chatID, "trimmed": false, "droppedTurns": 0})
+	e.BroadcastAll(map[string]any{
+		"type":           "chat-compacted",
+		"chatId":         chatID,
+		"beforeMsgs":     len(msgs),
+		"afterMsgs":      len(nextMsgs),
+		"compactedTurns": len(olderGroups),
+		"savedChars":     savedChars,
+	})
+	e.BroadcastAll(map[string]any{"type": "chat-list-changed"})
+	return map[string]any{
+		"ok":             true,
+		"chatId":         chatID,
+		"beforeMsgs":     len(msgs),
+		"afterMsgs":      len(nextMsgs),
+		"compactedTurns": len(olderGroups),
+		"savedChars":     savedChars,
+		"summary":        summary,
+		"messages":       nextMsgs,
+	}, nil
 }
 
 func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, wsSnap map[string]any, hostJSON string) string {
@@ -1459,7 +1772,15 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 		maxTokPtr = &mt
 	}
 
-	*msgs = append(*msgs, map[string]any{"role": "user", "content": job.Text})
+	attContextText, attImageParts, attMetas := e.BuildWorkspaceAttachmentContext(job.Attachments)
+	userMsg := map[string]any{"role": "user", "content": job.Text}
+	if len(attMetas) > 0 {
+		userMsg["attachments"] = attMetas
+	}
+	if attContextText != "" {
+		userMsg["contextText"] = attContextText
+	}
+	*msgs = append(*msgs, userMsg)
 	e.agent.mu.Lock()
 	if r := e.agent.runs[chatID]; r != nil {
 		r.messages = cloneMsgSlice(*msgs)
@@ -1516,7 +1837,32 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 		hostListRes, _ := tc.Call(ctx, "vps_list", map[string]any{})
 		hostJSON := mustJSON(hostListRes["hosts"])
 		sysText := e.buildAgentSystemPrompt(settings, tc.Mode, wsSnap, hostJSON)
-		trimmedHistory := trimMessagesByContextChars(len(sysText), *msgs, historyLimit, contextChars)
+		// Only attach raw image base64 parts on step 1 to avoid re-sending large images on subsequent tool rounds.
+		var stepImages []map[string]any
+		if step == 1 && len(attImageParts) > 0 {
+			stepImages = attImageParts
+		}
+		trimmedHistory, trimInfo := trimMessagesByContextChars(len(sysText), *msgs, historyLimit, contextChars, stepImages)
+		if trimInfo.Trimmed {
+			ctxEv := map[string]any{
+				"type":         "chat-context-state",
+				"chatId":       chatID,
+				"trimmed":      true,
+				"reason":       "trimmed",
+				"droppedTurns": trimInfo.DroppedTurns,
+				"totalTurns":   trimInfo.TotalTurns,
+				"totalChars":   trimInfo.TotalChars,
+				"keptChars":    trimInfo.KeptChars,
+				"budgetChars":  trimInfo.BudgetChars,
+				"historyLimit": trimInfo.HistoryLimit,
+			}
+			e.agent.mu.Lock()
+			if r := e.agent.runs[chatID]; r != nil {
+				r.contextState = ctxEv
+			}
+			e.agent.mu.Unlock()
+			e.BroadcastAll(ctxEv)
+		}
 		reqMsgs := make([]map[string]any, 0, len(trimmedHistory)+1)
 		reqMsgs = append(reqMsgs, map[string]any{"role": "system", "content": sysText})
 		reqMsgs = append(reqMsgs, trimmedHistory...)
@@ -1540,6 +1886,23 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 			},
 		})
 		if err != nil {
+			if isContextLimitError(err) {
+				ctxEv := map[string]any{
+					"type":         "chat-context-state",
+					"chatId":       chatID,
+					"trimmed":      true,
+					"reason":       "overflow",
+					"droppedTurns": trimInfo.DroppedTurns,
+					"totalTurns":   trimInfo.TotalTurns,
+					"totalChars":   trimInfo.TotalChars,
+				}
+				e.agent.mu.Lock()
+				if r := e.agent.runs[chatID]; r != nil {
+					r.contextState = ctxEv
+				}
+				e.agent.mu.Unlock()
+				e.BroadcastAll(ctxEv)
+			}
 			return err
 		}
 		if res.Usage != nil {

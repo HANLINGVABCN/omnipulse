@@ -24,11 +24,53 @@ var (
 	unsupportedUsageMu    sync.Mutex
 	unsupportedUsage      = map[string]bool{}
 
-	reGLM    = regexp.MustCompile(`(?i)glm|chatglm|zhipu`)
-	reQwen   = regexp.MustCompile(`(?i)qwen|qwq`)
-	reClaude = regexp.MustCompile(`(?i)claude`)
-	reUnkPar = regexp.MustCompile(`(?i)(unknown|unrecognized|unexpected|unsupported|invalid)[^\n]{0,40}(parameter|argument|field|key)|not\s+support|不支持的参数|无效的参数`)
+	reGLM        = regexp.MustCompile(`(?i)glm|chatglm|zhipu`)
+	reQwen       = regexp.MustCompile(`(?i)qwen|qwq`)
+	reClaude     = regexp.MustCompile(`(?i)claude`)
+	reUnkPar     = regexp.MustCompile(`(?i)(unknown|unrecognized|unexpected|unsupported|invalid)[^\n]{0,40}(parameter|argument|field|key)|not\s+support|不支持的参数|无效的参数`)
+	reVisionErr  = regexp.MustCompile(`(?i)image_url|multimodal|vision|does not support image|content must be a string|not support.*image`)
+	reContextErr = regexp.MustCompile(`(?i)context_length_exceeded|maximum context length|too many tokens|prompt is too long|exceeds.*context|token limit|input.*too long|上下文.*超|超出.*上下文`)
 )
+
+func isContextLimitError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return reContextErr.MatchString(err.Error())
+}
+
+func flattenMultimodalMessages(msgs []map[string]any) ([]map[string]any, bool) {
+	changed := false
+	out := make([]map[string]any, len(msgs))
+	for i, m := range msgs {
+		arr, ok := m["content"].([]any)
+		if !ok {
+			out[i] = m
+			continue
+		}
+		var parts []string
+		for _, item := range arr {
+			pm, _ := item.(map[string]any)
+			if pm == nil {
+				continue
+			}
+			if pm["type"] == "text" {
+				if t := stringVal(pm["text"]); t != "" {
+					parts = append(parts, t)
+				}
+			} else if pm["type"] == "image_url" {
+				changed = true
+			}
+		}
+		cp := make(map[string]any, len(m))
+		for k, v := range m {
+			cp[k] = v
+		}
+		cp["content"] = strings.Join(parts, "\n") + "\n（注：当前模型接口不支持直接接收图片输入，图片内容已降级为上方工作区路径说明）"
+		out[i] = cp
+	}
+	return out, changed
+}
 
 type streamOpts struct {
 	BaseURL         string
@@ -227,11 +269,23 @@ func chatCompletionStream(ctx context.Context, opts streamOpts) (*streamResult, 
 		return nil, err
 	}
 	transientRetries := 0
+	flattenedVision := false
 	for attempt := 0; attempt < 5 && resp.StatusCode >= 400; attempt++ {
 		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		_ = resp.Body.Close()
 		errText := strings.TrimSpace(string(rawErr))
 		lowErr := strings.ToLower(errText)
+		if resp.StatusCode == http.StatusBadRequest && !flattenedVision && reVisionErr.MatchString(errText) {
+			if flat, changed := flattenMultimodalMessages(opts.Messages); changed {
+				flattenedVision = true
+				baseBody["messages"] = flat
+				resp, err = doReq(extra)
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
 		if isRetryableHTTPStatus(resp.StatusCode) && transientRetries < 2 {
 			transientRetries++
 			backoff := time.Duration(transientRetries) * 1500 * time.Millisecond

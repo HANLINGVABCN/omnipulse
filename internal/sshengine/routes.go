@@ -501,6 +501,16 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if len(parts) == 3 && parts[2] == "compact" && r.Method == http.MethodPost {
+			cid := parts[1]
+			res, err := e.CompactChat(r.Context(), key, cid)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 
 	// ---- Remote FS APIs ----

@@ -4,6 +4,7 @@ import {ws} from '../ws.js';
 import {collectWorkspaceDrop, workspaceSelection, workspaceUploadBody} from '../workspace-upload.js';
 
 const full = (parent,name) => parent ? parent+'/'+name : name;
+const WS_DRAG_MIME = 'application/x-omnipulse-workspace-items';
 const size = entry => entry.directory ? '—' : entry.size<1024 ? entry.size+' B' : entry.size<1048576 ? (entry.size/1024).toFixed(1)+' KB' : (entry.size/1048576).toFixed(1)+' MB';
 const time = value => value ? new Date(value).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).replaceAll('/','-') : '—';
 let clipboard = null;
@@ -100,6 +101,15 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
     setPrompt(null);
   });
   const context = (event,entry) => {event.preventDefault();event.stopPropagation();if(entry&&!selected.has(entry.name)) setSelected(new Set([entry.name]));setMenu({x:Math.min(event.clientX,window.innerWidth-195),y:Math.min(event.clientY,window.innerHeight-245),entry});};
+  const buildAttachItems = (entry) => {
+    const list = entry && selected.has(entry.name) && chosen.length > 0 ? chosen : entry ? [entry] : [];
+    return list.map((item) => ({ path: full(path, item.name), name: item.name, directory: !!item.directory, size: item.size || 0 }));
+  };
+  const sendToChat = (entry) => {
+    const items = buildAttachItems(entry);
+    if (!items.length) return;
+    window.dispatchEvent(new CustomEvent('omnipulse-ssh-chat-attach', { detail: items }));
+  };
   return <div className="fm-wrap workspace-file-manager">
     <div className="fm-toolbar">
       <button className="btn btn-sm" title="上一级" disabled={busy||!enabled||!path} onClick={()=>navigate(path.split('/').slice(0,-1).join('/'))}>↑</button>
@@ -130,17 +140,24 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
         <div className="fm-row fm-head">{[['name','名称','fm-name'],['size','大小','fm-size'],['mtime','修改时间','fm-time']].map(([key,label,style])=><span key={key} className={style+' fm-sortable'} onClick={()=>setSort({key,descending:sort.key===key?!sort.descending:false})}>{label} {sort.key===key&&(sort.descending?'▼':'▲')}</span>)}</div>
         {busy&&!progress && <div className="fm-loading">处理中…</div>}
         {!busy&&!entries.length && <div className="fm-loading">空目录，可上传或拖入文件和文件夹</div>}
-        {sorted.map(entry=><div key={entry.name} data-name={entry.name} className={'fm-row'+(selected.has(entry.name)?' on':'')} tabIndex={0}
+        {sorted.map(entry=><div key={entry.name} data-name={entry.name} className={'fm-row'+(selected.has(entry.name)?' on':'')} tabIndex={0} draggable
+          onDragStart={event=>{
+            const items = buildAttachItems(entry);
+            event.dataTransfer.setData(WS_DRAG_MIME, JSON.stringify(items));
+            event.dataTransfer.setData('text/plain', items.map((x) => '/workspace/' + x.path).join('\n'));
+            event.dataTransfer.effectAllowed = 'copy';
+          }}
           onClick={event=>setSelected(previous=>{const next=event.ctrlKey||event.metaKey?new Set(previous):new Set();next.has(entry.name)?next.delete(entry.name):next.add(entry.name);return next;})}
           onDoubleClick={()=>entry.directory?navigate(full(path,entry.name)):read(entry)} onKeyDown={event=>{if(event.key==='Enter') entry.directory?navigate(full(path,entry.name)):read(entry);}}
           onContextMenu={event=>context(event,entry)} onDrop={event=>drop(event,entry.directory?full(path,entry.name):path)}>
-          <span className="fm-name" title={entry.name}>{entry.directory?'📁':'📄'} {entry.name}</span><span className="fm-size">{size(entry)}</span><span className="fm-time">{time(entry.mtime)}</span>
+          <span className="fm-name" title={entry.name + '（可拖拽到 AI 对话窗口作为上下文）'}>{entry.directory?'📁':'📄'} {entry.name}</span><span className="fm-size">{size(entry)}</span><span className="fm-time">{time(entry.mtime)}</span>
         </div>)}
       </div>
-      <div className="workspace-file-status"><span>{entries.length} 项{selected.size?'，已选 '+selected.size+' 项':''}</span><span title={config.directory}>{config.directory}</span></div>
+      <div className="workspace-file-status"><span>{entries.length} 项{selected.size?'，已选 '+selected.size+' 项':''} · 可拖拽到 AI 对话作为上下文</span><span title={config.directory}>{config.directory}</span></div>
     </> : <div className="workspace-file-empty"><span>📁</span><p>工作区未启用，请先配置目录并启用工作区</p><button className="btn primary" onClick={onConfigure}>⚙ 前往配置</button></div>}
     {error && <div className="fm-err" role="alert">{error}<button className="btn btn-sm" onClick={()=>act(()=>load())}>重试</button></div>}
     {menu && <div className="fm-menu" style={{left:menu.x,top:menu.y}} onMouseDown={event=>event.stopPropagation()}>
+      {menu.entry && <button className="fm-menu-item" onClick={()=>{const entry=menu.entry;setMenu(null);sendToChat(entry);}}>💬 发送到 AI 对话</button>}
       <button className="fm-menu-item" onClick={()=>{const target=menu.entry?.directory?full(path,menu.entry.name):path;setMenu(null);onOpenTerminal(target);}}>在此处打开终端</button>
       {menu.entry && <button className="fm-menu-item" onClick={()=>{const entry=menu.entry;setMenu(null);entry.directory?navigate(full(path,entry.name)):read(entry);}}>打开</button>}
       <button className="fm-menu-item" onClick={()=>{setMenu(null);uploadFolder();}}>上传文件夹</button>

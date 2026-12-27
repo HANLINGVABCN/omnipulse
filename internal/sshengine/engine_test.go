@@ -645,9 +645,9 @@ func TestMultiChatConcurrentIsolationAndContextBudgetAndAutoTitle(t *testing.T) 
 		{"role": "user", "content": "latest question"},
 		{"role": "assistant", "content": "latest reply"},
 	}
-	trimmed := trimMessagesByContextChars(100, oldPair, 0, 450)
-	if len(trimmed) != 2 || trimmed[0]["content"] != "latest question" {
-		t.Fatalf("expected budget trim to drop whole old turn cleanly, got len=%d first=%+v", len(trimmed), trimmed[0])
+	trimmed, trimInfo := trimMessagesByContextChars(100, oldPair, 0, 450, nil)
+	if len(trimmed) != 2 || trimmed[0]["content"] != "latest question" || !trimInfo.Trimmed || trimInfo.DroppedTurns != 1 {
+		t.Fatalf("expected budget trim to drop 1 whole old turn cleanly, got len=%d info=%+v", len(trimmed), trimInfo)
 	}
 
 	// 2. Verify two chats can run concurrently without blocking chat-select or chat-clear,
@@ -790,5 +790,128 @@ func TestLegacyShellPilotPromptMigrationAndOmniPulseContext(t *testing.T) {
 		if !strings.Contains(fullPrompt, want) {
 			t.Fatalf("expected %q in built system prompt, got:\n%s", want, fullPrompt)
 		}
+	}
+}
+
+func TestWorkspaceAttachmentsAndManualCompact(t *testing.T) {
+	eng := newTestEngine(t)
+	wsDir := filepath.Join(t.TempDir(), "ws")
+	en := true
+	if _, err := eng.ConfigureWorkspace(&en, wsDir, nil); err != nil {
+		t.Fatalf("ConfigureWorkspace failed: %v", err)
+	}
+
+	// Prepare text file, valid PNG image, binary file, directory, and outside symlink escape attempt.
+	if err := os.WriteFile(filepath.Join(wsDir, "nginx.conf"), []byte("server { listen 80; }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal valid 1x1 PNG bytes
+	pngBytes := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+		0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+		0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+		0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+		0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "shot.png"), pngBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "app.bin"), []byte{0x7F, 'E', 'L', 'F', 0x00, 0x01, 0x02}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wsDir, "scripts"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(wsDir, "scripts", "deploy.sh"), []byte("#!/bin/sh\necho hi\n"), 0644)
+
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	_ = os.WriteFile(outside, []byte("TOP_SECRET_OUTSIDE"), 0644)
+	_ = os.Symlink(outside, filepath.Join(wsDir, "escape.txt"))
+
+	ctxBlock, imgParts, metas := eng.BuildWorkspaceAttachmentContext([]WorkspaceAttachment{
+		{Path: "nginx.conf", Name: "nginx.conf"},
+		{Path: "shot.png", Name: "shot.png"},
+		{Path: "app.bin", Name: "app.bin"},
+		{Path: "scripts", Name: "scripts", Directory: true},
+		{Path: "escape.txt", Name: "escape.txt"},
+	})
+	if len(imgParts) != 1 {
+		t.Fatalf("expected 1 multimodal image part for shot.png, got %d", len(imgParts))
+	}
+	if !strings.Contains(ctxBlock, "server { listen 80; }") {
+		t.Fatalf("expected nginx.conf text content inlined, got:\n%s", ctxBlock)
+	}
+	if !strings.Contains(ctxBlock, "/workspace/app.bin") || strings.Contains(ctxBlock, "ELF") {
+		t.Fatalf("expected binary app.bin to be path-only without raw bytes, got:\n%s", ctxBlock)
+	}
+	if !strings.Contains(ctxBlock, "deploy.sh") {
+		t.Fatalf("expected directory listing summary for scripts/, got:\n%s", ctxBlock)
+	}
+	if strings.Contains(ctxBlock, "TOP_SECRET_OUTSIDE") {
+		t.Fatalf("symlink escape leaked outside file content!")
+	}
+	kindByName := map[string]string{}
+	for _, m := range metas {
+		kindByName[stringVal(m["name"])] = stringVal(m["kind"])
+	}
+	if kindByName["nginx.conf"] != "text" || kindByName["shot.png"] != "image" || kindByName["app.bin"] != "path" || kindByName["scripts"] != "dir" {
+		t.Fatalf("unexpected attachment kind classification: %+v", kindByName)
+	}
+
+	// Test manual compaction (never automatic) preserves recent turns and clears trimmed contextState.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"- 主机 hostdzire 运行正常\n- 已检查 nginx 配置"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	_, err := eng.UpdateSettings(map[string]any{
+		"providers":      []any{map[string]any{"id": "p1", "name": "mock", "baseURL": srv.URL, "apiKey": "k"}},
+		"models":         []any{map[string]any{"id": "m1", "name": "mock-llm", "providerId": "p1"}},
+		"defaultModelId": "m1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cid := "chat_compact_1"
+	seed := []map[string]any{
+		{"role": "user", "content": "第1轮问题"},
+		{"role": "assistant", "content": "第1轮回答"},
+		{"role": "user", "content": "第2轮问题"},
+		{"role": "assistant", "content": "第2轮回答"},
+		{"role": "user", "content": "第3轮问题"},
+		{"role": "assistant", "content": "第3轮回答"},
+		{"role": "user", "content": "第4轮问题"},
+		{"role": "assistant", "content": "第4轮回答"},
+	}
+	eng.upsertChatMessages(chatStoreKey, cid, "测试压缩", seed)
+	eng.agent.mu.Lock()
+	r := eng.getOrCreateRunLocked(cid, seed)
+	r.contextState = map[string]any{"trimmed": true, "droppedTurns": 2}
+	eng.agent.mu.Unlock()
+
+	res, err := eng.CompactChat(t.Context(), chatStoreKey, cid)
+	if err != nil {
+		t.Fatalf("CompactChat failed: %v", err)
+	}
+	if !boolArg(res, "ok", false) {
+		t.Fatalf("expected ok=true, got %+v", res)
+	}
+	rec := eng.GetChat(chatStoreKey, cid)
+	// Older 2 turns -> 1 summary message + latest 2 turns (4 messages) = 5 messages
+	if rec == nil || len(rec.Messages) != 5 {
+		t.Fatalf("expected 5 messages after compacting 2 older turns and keeping 2 recent turns, got %+v", rec)
+	}
+	if !boolArg(rec.Messages[0], "compactSummary", false) || !strings.Contains(stringVal(rec.Messages[0]["content"]), "hostdzire") {
+		t.Fatalf("expected first message to be compactSummary, got %+v", rec.Messages[0])
+	}
+	if stringVal(rec.Messages[1]["content"]) != "第3轮问题" || stringVal(rec.Messages[4]["content"]) != "第4轮回答" {
+		t.Fatalf("expected latest 2 turns preserved verbatim, got %+v", rec.Messages)
+	}
+	st := eng.AgentStatus(cid)
+	if cs, _ := st["contextState"].(map[string]any); boolArg(cs, "trimmed", true) {
+		t.Fatalf("expected contextState.trimmed cleared after manual compact, got %+v", cs)
 	}
 }
