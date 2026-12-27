@@ -1274,6 +1274,17 @@ async function main() {
       setDesktopCollapsed(next);
     }
   };
+  const brandLink = document.getElementById('brandHomeLink');
+  if (brandLink) {
+    brandLink.addEventListener('click', (e) => {
+      const sb = document.getElementById('sidebar');
+      if (!isMobileViewport() && sb && sb.classList.contains('collapsed')) {
+        e.preventDefault();
+        e.stopPropagation();
+        setDesktopCollapsed(false);
+      }
+    });
+  }
   document.getElementById('btnMobileMenu').onclick = () => {
     if (document.getElementById('sidebar').classList.contains('open')) {
       closeMobileSidebar();
