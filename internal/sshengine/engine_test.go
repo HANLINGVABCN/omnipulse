@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func newTestEngine(t *testing.T) *Engine {
@@ -586,9 +587,10 @@ func TestAgentLoopMaxStepsZeroUnlimitedAndStats(t *testing.T) {
 func TestSubmitChatJobModeAndEffortAliasesAndFullModeAutoAllow(t *testing.T) {
 	eng := newTestEngine(t)
 
-	// Pause queue so we can inspect the queued ChatJob parsed from frontend "mode"/"effort" fields.
-	eng.PauseChatQueue(true)
-	_, err := eng.SubmitChatJob(map[string]any{
+	// Pause a specific chat so we can inspect the queued ChatJob parsed from frontend "mode"/"effort" fields.
+	eng.PauseChatQueue("chat_unit_1", true)
+	_, chatID, err := eng.SubmitChatJob(map[string]any{
+		"chatId": "chat_unit_1",
 		"text":   "检查所有机器",
 		"mode":   "full",
 		"effort": "high",
@@ -596,12 +598,16 @@ func TestSubmitChatJobModeAndEffortAliasesAndFullModeAutoAllow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitChatJob failed: %v", err)
 	}
-	eng.agent.mu.Lock()
-	if len(eng.agent.queue) != 1 {
-		eng.agent.mu.Unlock()
-		t.Fatalf("expected 1 queued job, got %d", len(eng.agent.queue))
+	if chatID != "chat_unit_1" {
+		t.Fatalf("expected chatID=chat_unit_1, got %q", chatID)
 	}
-	gotJob := eng.agent.queue[0]
+	eng.agent.mu.Lock()
+	run := eng.agent.runs[chatID]
+	if run == nil || len(run.queue) != 1 {
+		eng.agent.mu.Unlock()
+		t.Fatalf("expected 1 queued job in chat_unit_1, got %+v", run)
+	}
+	gotJob := run.queue[0]
 	eng.agent.mu.Unlock()
 
 	if gotJob.ApprovalMode != "full" {
@@ -617,13 +623,172 @@ func TestSubmitChatJobModeAndEffortAliasesAndFullModeAutoAllow(t *testing.T) {
 	// Verify full mode and auto mode allow echo "OK $(hostname)" immediately without user approval.
 	h := HostConfig{ID: "h_1", Name: "node1"}
 	for _, m := range []string{"full", "auto"} {
-		tc := &ToolContext{Engine: eng, Scope: []string{"h_1"}, Mode: m, Source: "ai"}
+		tc := &ToolContext{Engine: eng, Scope: []string{"h_1"}, Mode: m, Source: "ai", ChatID: chatID}
 		res, aErr := tc.authorize(t.Context(), h, `echo "OK $(hostname)"`, nil)
 		if aErr != nil {
 			t.Fatalf("mode %s should auto-allow command without blocking, got err: %v", m, aErr)
 		}
 		if stringVal(res["by"]) != "policy" || stringVal(res["decision"]) != "allow" {
 			t.Fatalf("mode %s expected policy allow, got %+v", m, res)
+		}
+	}
+}
+
+func TestMultiChatConcurrentIsolationAndContextBudgetAndAutoTitle(t *testing.T) {
+	eng := newTestEngine(t)
+
+	// 1. Verify trimMessagesByContextChars keeps whole tool_call/tool pairs and enforces budget.
+	oldPair := []map[string]any{
+		{"role": "user", "content": "old question " + strings.Repeat("A", 400)},
+		{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "c1", "function": map[string]any{"name": "vps_list", "arguments": "{}"}}}},
+		{"role": "tool", "tool_call_id": "c1", "content": strings.Repeat("B", 400)},
+		{"role": "user", "content": "latest question"},
+		{"role": "assistant", "content": "latest reply"},
+	}
+	trimmed := trimMessagesByContextChars(100, oldPair, 0, 450)
+	if len(trimmed) != 2 || trimmed[0]["content"] != "latest question" {
+		t.Fatalf("expected budget trim to drop whole old turn cleanly, got len=%d first=%+v", len(trimmed), trimmed[0])
+	}
+
+	// 2. Verify two chats can run concurrently without blocking chat-select or chat-clear,
+	//    and auto-title updates the title when titleModelId is configured.
+	gateA := make(chan struct{})
+	startedA := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		msgs, _ := body["messages"].([]any)
+		var lastUser string
+		for i := len(msgs) - 1; i >= 0; i-- {
+			if m, ok := msgs[i].(map[string]any); ok && m["role"] == "user" {
+				lastUser = stringVal(m["content"])
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(lastUser, "用户：") {
+			// Title generation call
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"主机状态快速巡检"},"finish_reason":"stop"}]}`))
+			return
+		}
+		if strings.Contains(lastUser, "TASK_A") {
+			select {
+			case startedA <- struct{}{}:
+			default:
+			}
+			<-gateA
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"DONE_A"},"finish_reason":"stop"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"DONE_B"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	_, err := eng.UpdateSettings(map[string]any{
+		"providers":      []any{map[string]any{"id": "p1", "name": "mock", "baseURL": srv.URL, "apiKey": "k"}},
+		"models":         []any{map[string]any{"id": "m1", "name": "mock-llm", "providerId": "p1"}},
+		"defaultModelId": "m1",
+		"titleModelId":   "m1",
+	})
+	if err != nil {
+		t.Fatalf("UpdateSettings failed: %v", err)
+	}
+
+	// Start slow chat A
+	_, chatA, err := eng.SubmitChatJob(map[string]any{"chatId": "", "text": "TASK_A", "mode": "full"})
+	if err != nil {
+		t.Fatalf("SubmitChatJob A failed: %v", err)
+	}
+	<-startedA
+
+	// While chat A is actively running: switching to new blank chat and submitting chat B must succeed without stopping A!
+	eng.ClearActiveChat()
+	_, chatB, err := eng.SubmitChatJob(map[string]any{"chatId": "", "text": "TASK_B", "mode": "full"})
+	if err != nil {
+		t.Fatalf("SubmitChatJob B failed while A running: %v", err)
+	}
+	if chatA == chatB {
+		t.Fatalf("expected distinct chat IDs for concurrent chats, both got %q", chatA)
+	}
+
+	// Wait for fast chat B to finish while chat A is still blocked.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		stB := eng.AgentStatus(chatB)
+		if !boolArg(stB, "busy", true) {
+			if rec := eng.GetChat(chatStoreKey, chatB); rec != nil && len(rec.Messages) >= 2 {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stA := eng.AgentStatus(chatA)
+	if !boolArg(stA, "busy", false) {
+		t.Fatalf("expected chat A to still be running in background")
+	}
+
+	// Switch view back to running chat A seamlessly (no error!).
+	eng.SelectChat(chatA)
+	close(gateA)
+
+	// Wait for chat A and its async auto-title to finish.
+	deadline = time.Now().Add(5 * time.Second)
+	var titled bool
+	for time.Now().Before(deadline) {
+		stA = eng.AgentStatus(chatA)
+		recA := eng.GetChat(chatStoreKey, chatA)
+		if !boolArg(stA, "busy", true) && recA != nil && recA.Title == "主机状态快速巡检" {
+			titled = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !titled {
+		recA := eng.GetChat(chatStoreKey, chatA)
+		t.Fatalf("expected chat A to finish and receive auto-generated title, got rec=%+v", recA)
+	}
+	recB := eng.GetChat(chatStoreKey, chatB)
+	if recB == nil || len(recB.Messages) < 2 || stringVal(recB.Messages[1]["content"]) != "DONE_B" {
+		t.Fatalf("expected chat B messages isolated as DONE_B, got %+v", recB)
+	}
+}
+
+func TestLegacyShellPilotPromptMigrationAndOmniPulseContext(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ssh")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	legacySettings := `{"systemPrompt":"你是 ShellPilot，一个严谨的 Linux VPS 运维助手。用简体中文回答，回答简洁、直接给出可执行的方案。执行任何命令前，先用一句话说明目的。优先使用只读命令诊断问题；修改配置、重启服务、删除文件等有风险的操作，必须先向用户确认再执行。"}`
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(legacySettings), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	eng, err := New(dir, "prompt-test", ManagedHostHooks{}, nil)
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	gotPrompt := stringVal(eng.GetSettingsRaw()["systemPrompt"])
+	if strings.Contains(gotPrompt, "ShellPilot") || !strings.Contains(gotPrompt, "OmniPulse") {
+		t.Fatalf("expected legacy ShellPilot default prompt to migrate to OmniPulse prompt, got: %s", gotPrompt)
+	}
+
+	// Custom user prompt must NOT be overwritten on reload.
+	if _, err := eng.UpdateSettings(map[string]any{"systemPrompt": "自定义专属提示词"}); err != nil {
+		t.Fatal(err)
+	}
+	eng2, err := New(dir, "prompt-test", ManagedHostHooks{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stringVal(eng2.GetSettingsRaw()["systemPrompt"]) != "自定义专属提示词" {
+		t.Fatalf("custom user prompt should be preserved, got: %s", stringVal(eng2.GetSettingsRaw()["systemPrompt"]))
+	}
+
+	// Verify buildAgentSystemPrompt injects OmniPulse platform background, mode rules, and workspace sandbox info.
+	fullPrompt := eng.buildAgentSystemPrompt(eng.GetSettingsRaw(), "full", eng.WorkspaceStatus(), `[{"id":"h1","access":"omnipulse-agent"}]`)
+	for _, want := range []string{"OmniPulse", "omnipulse-agent", "完全托管（full）", "本机独立工作区状态"} {
+		if !strings.Contains(fullPrompt, want) {
+			t.Fatalf("expected %q in built system prompt, got:\n%s", want, fullPrompt)
 		}
 	}
 }

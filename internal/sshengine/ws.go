@@ -98,10 +98,13 @@ func (e *Engine) HandleWS(w http.ResponseWriter, r *http.Request) {
 		close(doneCh)
 	}()
 
-	// Send initial chat state if active
+	// Send initial running chats summary if any active chat exists
 	e.agent.mu.Lock()
-	activeChatID := e.agent.chatID
-	activeBusy := e.agent.busy
+	activeChatID := e.agent.activeChatID
+	activeBusy := false
+	if r := e.agent.runs[activeChatID]; r != nil {
+		activeBusy = r.busy
+	}
 	e.agent.mu.Unlock()
 	if activeChatID != "" {
 		title := "对话"
@@ -224,59 +227,42 @@ func (e *Engine) HandleWS(w http.ResponseWriter, r *http.Request) {
 			sendWSJSON(outCh, map[string]any{"type": "metrics-batch", "hostId": hostID, "samples": samples})
 
 		case "chat":
-			jobID, err := e.SubmitChatJob(m)
+			jobID, chatID, err := e.SubmitChatJob(m)
 			if err != nil {
 				handleErr = err
 			} else {
-				sendWSJSON(outCh, map[string]any{"type": "chat-accepted", "jobId": jobID})
+				sendWSJSON(outCh, map[string]any{"type": "chat-accepted", "jobId": jobID, "chatId": chatID})
 			}
 
 		case "chat-pause":
-			e.PauseChatQueue(true)
+			e.PauseChatQueue(stringVal(m["chatId"]), true)
 		case "chat-resume":
-			e.PauseChatQueue(false)
+			e.PauseChatQueue(stringVal(m["chatId"]), false)
 		case "chat-stop":
-			e.StopActiveChat()
+			e.StopActiveChat(stringVal(m["chatId"]))
 		case "chat-queue-remove":
-			handleErr = e.EditQueueJob(stringVal(m["jobId"]), nil)
+			handleErr = e.EditQueueJob(stringVal(m["chatId"]), stringVal(m["jobId"]), nil)
 		case "chat-queue-edit":
 			txt := stringVal(m["text"])
-			handleErr = e.EditQueueJob(stringVal(m["jobId"]), &txt)
+			handleErr = e.EditQueueJob(stringVal(m["chatId"]), stringVal(m["jobId"]), &txt)
 		case "chat-queue-take":
-			job, err := e.TakeQueueJob(stringVal(m["jobId"]))
+			job, err := e.TakeQueueJob(stringVal(m["chatId"]), stringVal(m["jobId"]))
 			if err != nil {
 				handleErr = err
 			} else {
-				sendWSJSON(outCh, map[string]any{"type": "chat-queue-taken", "jobId": job.ID, "text": job.Text})
+				sendWSJSON(outCh, map[string]any{"type": "chat-queue-taken", "chatId": stringVal(m["chatId"]), "jobId": job.ID, "text": job.Text})
 			}
 		case "chat-queue-clear":
-			e.agent.mu.Lock()
-			e.agent.queue = nil
-			e.agent.mu.Unlock()
-			e.broadcastQueueState()
+			e.ClearChatQueue(stringVal(m["chatId"]))
 		case "chat-clear":
-			e.agent.mu.Lock()
-			if e.agent.busy || len(e.agent.queue) > 0 {
-				e.agent.mu.Unlock()
-				handleErr = &SSHError{Message: "请先结束任务并处理队列，再新建对话"}
-			} else {
-				e.agent.messages = nil
-				e.agent.chatID = ""
-				e.agent.mu.Unlock()
-				e.BroadcastAll(map[string]any{"type": "chat-cleared"})
-			}
+			// Non-blocking: moves focus to a fresh blank chat without interrupting background running chats.
+			e.ClearActiveChat()
+			sendWSJSON(outCh, map[string]any{"type": "chat-cleared"})
 		case "chat-select":
+			// Non-blocking: switches view to any chat while other chats continue running safely in background.
 			cid := stringVal(m["chatId"])
-			if ch := e.GetChat(chatStoreKey, cid); ch != nil {
-				e.agent.mu.Lock()
-				if e.agent.busy || len(e.agent.queue) > 0 {
-					e.agent.mu.Unlock()
-					handleErr = &SSHError{Message: "请先停止当前任务并处理队列，再切换对话"}
-				} else {
-					e.agent.chatID = ch.ID
-					e.agent.messages = ch.Messages
-					e.agent.mu.Unlock()
-				}
+			if cid != "" {
+				e.SelectChat(cid)
 			}
 		case "agent-scope":
 			var reqIDs []string
@@ -288,15 +274,8 @@ func (e *Engine) HandleWS(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			scope := normalizeScope(e.ListHosts(), reqIDs)
-			e.agent.mu.Lock()
-			if e.agent.busy {
-				e.agent.mu.Unlock()
-				handleErr = &SSHError{Message: "任务执行中不能变更机器范围"}
-			} else {
-				e.agent.scope = scope
-				e.agent.mu.Unlock()
-				e.BroadcastAll(map[string]any{"type": "agent-scope", "hostIds": scope})
-			}
+			e.SetAgentScope(stringVal(m["chatId"]), scope)
+			e.BroadcastAll(map[string]any{"type": "agent-scope", "hostIds": scope})
 		case "tool-approve":
 			e.resolveApproval(stringVal(m["reqId"]), true, boolArg(m, "remember", false))
 		case "tool-deny":

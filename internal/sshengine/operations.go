@@ -15,6 +15,7 @@ type ToolContext struct {
 	Scope  []string
 	Mode   string // "readonly" | "ask" | "ai" | "auto" | "full"
 	Source string // "ai" | "mcp" | "cli:<name>"
+	ChatID string // associated AI chat ID when Source == "ai"
 }
 
 func ToolSchemas() []map[string]any {
@@ -39,9 +40,9 @@ func ToolSchemas() []map[string]any {
 			"timeout":   map[string]any{"type": "integer", "minimum": 1, "maximum": 600},
 			"maxOutput": map[string]any{"type": "integer", "minimum": 1024, "maximum": 65536},
 		}, []string{"host", "command"}),
-		add("vps_exec_batch", "并行执行独立命令，最多16条、4个并发；与单条执行共用当前权限和命令黑名单，无额外白名单。支持组合命令和修改操作，依赖前一步结果的操作应分开执行；结果保持输入顺序", map[string]any{
+		add("vps_exec_batch", "并行执行独立命令，最多64条、8个并发；与单条执行共用当前权限和命令黑名单，无额外白名单。支持组合命令和修改操作，依赖前一步结果的操作应分开执行；结果保持输入顺序", map[string]any{
 			"commands": map[string]any{
-				"type": "array", "maxItems": 16, "minItems": 1,
+				"type": "array", "maxItems": 64, "minItems": 1,
 				"items": map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -69,8 +70,8 @@ func ToolSchemas() []map[string]any {
 			"expectedHash": map[string]any{"type": "string"},
 		}, []string{"host", "path", "content"}),
 		add("vps_metrics", "获取指定主机的实时性能指标", map[string]any{"host": hostProp}, []string{"host"}),
-		add("vps_metrics_batch", "一次并行获取多台主机指标；省略 hosts 则查询本次授权范围", map[string]any{
-			"hosts": map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string"}},
+		add("vps_metrics_batch", "一次并行获取多台主机指标（最多64台）；省略 hosts 则查询本次授权范围全部主机", map[string]any{
+			"hosts": map[string]any{"type": "array", "maxItems": 64, "items": map[string]any{"type": "string"}},
 		}, []string{}),
 		add("vps_diagnose", "一次收集完整诊断证据；CPU/内存/磁盘/网络/服务故障优先使用此工具，减少逐条执行命令", map[string]any{
 			"host": hostProp,
@@ -308,7 +309,7 @@ func (tc *ToolContext) authorize(ctx context.Context, host HostConfig, command s
 		return map[string]any{"decision": "allow", "by": "policy"}, nil
 	}
 	if tc.Mode == "ai" && preview == nil {
-		tc.Engine.BroadcastAll(map[string]any{"type": "chat-ai-judging", "command": command, "host": host.Name})
+		tc.Engine.BroadcastAll(map[string]any{"type": "chat-ai-judging", "chatId": tc.ChatID, "command": command, "host": host.Name})
 		decision, reason, ok := tc.Engine.runAIJudge(ctx, host, command)
 		if ok {
 			act := "ai-denied"
@@ -317,7 +318,7 @@ func (tc *ToolContext) authorize(ctx context.Context, host HostConfig, command s
 			}
 			audit(act, reason)
 			tc.Engine.BroadcastAll(map[string]any{
-				"type": "chat-ai-verdict", "command": command, "host": host.Name,
+				"type": "chat-ai-verdict", "chatId": tc.ChatID, "command": command, "host": host.Name,
 				"decision": decision, "reason": reason,
 			})
 			if decision == "deny" {
@@ -327,7 +328,7 @@ func (tc *ToolContext) authorize(ctx context.Context, host HostConfig, command s
 		}
 	}
 	audit("asked", "人工确认")
-	allowed := tc.Engine.requestApproval(ctx, host, command, preview, tc.Source)
+	allowed := tc.Engine.requestApproval(ctx, host, command, preview, tc.Source, tc.ChatID)
 	if !allowed {
 		audit("denied", "拒绝或审批超时")
 		return nil, errors.New("用户拒绝执行或审批已超时")
@@ -348,6 +349,13 @@ func (tc *ToolContext) Call(ctx context.Context, name string, args map[string]an
 	switch name {
 	case "vps_list":
 		hosts := tc.Engine.ListHosts()
+		probeSnap := tc.Engine.probes.Snapshot()
+		probeByID := make(map[string]map[string]any, len(probeSnap))
+		for _, ps := range probeSnap {
+			if hid := stringVal(ps["hostId"]); hid != "" {
+				probeByID[hid] = ps
+			}
+		}
 		allowed := make(map[string]bool, len(tc.Scope))
 		for _, id := range tc.Scope {
 			allowed[id] = true
@@ -357,12 +365,34 @@ func (tc *ToolContext) Call(ctx context.Context, name string, args map[string]an
 			if !allowed[h.ID] {
 				continue
 			}
+			access := "direct-ssh"
+			if h.Managed {
+				access = "omnipulse-agent"
+			}
 			item := map[string]any{
-				"id": h.ID, "name": h.Name, "host": h.Host, "port": h.Port,
-				"username": h.Username, "group": h.Group,
+				"id":       h.ID,
+				"name":     h.Name,
+				"host":     h.Host,
+				"port":     h.Port,
+				"username": h.Username,
+				"group":    h.Group,
+				"access":   access,
 			}
 			if len(h.Tags) > 0 {
 				item["tags"] = h.Tags
+			}
+			online := h.Online != nil && *h.Online
+			if ps := probeByID[h.ID]; ps != nil && stringVal(ps["state"]) == "online" {
+				online = true
+			}
+			item["online"] = online
+			if last := tc.Engine.probes.Last(h.ID); last != nil {
+				if last.OS != "" {
+					item["os"] = last.OS
+				}
+				if last.Platform != "" {
+					item["platform"] = last.Platform
+				}
 			}
 			list = append(list, item)
 		}
@@ -370,8 +400,8 @@ func (tc *ToolContext) Call(ctx context.Context, name string, args map[string]an
 
 	case "vps_exec_batch":
 		rawCmds, ok := args["commands"].([]any)
-		if !ok || len(rawCmds) == 0 || len(rawCmds) > 16 {
-			return nil, errors.New("批量命令数量应为 1–16")
+		if !ok || len(rawCmds) == 0 || len(rawCmds) > 64 {
+			return nil, errors.New("批量命令数量应为 1–64")
 		}
 		type itemSpec struct {
 			host     HostConfig
@@ -411,7 +441,7 @@ func (tc *ToolContext) Call(ctx context.Context, name string, args map[string]an
 			validated[i].approval = appr
 		}
 		results := make([]map[string]any, len(validated))
-		sem := make(chan struct{}, 4)
+		sem := make(chan struct{}, 8)
 		var wg sync.WaitGroup
 		for i, spec := range validated {
 			wg.Add(1)
@@ -451,8 +481,8 @@ func (tc *ToolContext) Call(ctx context.Context, name string, args map[string]an
 		} else {
 			queries = append([]string(nil), tc.Scope...)
 		}
-		if len(queries) == 0 || len(queries) > 16 {
-			return nil, errors.New("批量指标查询应选择 1–16 台机器")
+		if len(queries) == 0 || len(queries) > 64 {
+			return nil, errors.New("批量指标查询应选择 1–64 台机器")
 		}
 		hosts := tc.Engine.ListHosts()
 		for _, q := range queries {
@@ -461,7 +491,7 @@ func (tc *ToolContext) Call(ctx context.Context, name string, args map[string]an
 			}
 		}
 		results := make([]map[string]any, len(queries))
-		sem := make(chan struct{}, 4)
+		sem := make(chan struct{}, 8)
 		var wg sync.WaitGroup
 		for i, q := range queries {
 			wg.Add(1)

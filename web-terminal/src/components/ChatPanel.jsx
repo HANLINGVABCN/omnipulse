@@ -8,14 +8,23 @@ import { reconcileScope, sameScope } from '../scope.js';
 import ToolCard from './ToolCard.jsx';
 import ResizableChatInput from './ResizableChatInput.jsx';
 import ReplyStats from './ReplyStats.jsx';
-import {workspaceSupported} from './WorkspacePanel.jsx';
+import { workspaceSupported } from './WorkspacePanel.jsx';
 
 function UserMessage({ text }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const long = text.length > 280 || text.split('\n').length > 6;
   useEffect(() => setExpanded(false), [text]);
-  return <div className="msg user"><div id={id} className={'user-text' + (long && !expanded ? ' collapsed' : '')}>{text}</div>{long && <button className="user-message-toggle" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded((value) => !value)}>{expanded ? '收起' : '展开全文'}</button>}</div>;
+  return (
+    <div className="msg user">
+      <div id={id} className={'user-text' + (long && !expanded ? ' collapsed' : '')}>{text}</div>
+      {long && (
+        <button className="user-message-toggle" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded((value) => !value)}>
+          {expanded ? '收起' : '展开全文'}
+        </button>
+      )}
+    </div>
+  );
 }
 
 marked.setOptions({ breaks: true });
@@ -24,12 +33,13 @@ const render = (text) => {
   const key = text || '';
   const hit = mdCache.get(key);
   if (hit !== undefined) return hit;
-  const val = {
-    __html: DOMPurify.sanitize(marked.parse(key), {
-      FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'button', 'select', 'iframe', 'object', 'embed'],
-      FORBID_ATTR: ['style'],
-    }),
-  };
+  const clean = DOMPurify.sanitize(marked.parse(key), {
+    FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'button', 'select', 'iframe', 'object', 'embed'],
+    FORBID_ATTR: ['style'],
+  });
+  // Wrap sanitized <pre> blocks with a lightweight copy trigger handled by event delegation.
+  const enhanced = clean.replace(/<pre>/g, '<div class="md-code-wrap"><span class="md-code-copy" role="button" tabindex="0">复制</span><pre>').replace(/<\/pre>/g, '</pre></div>');
+  const val = { __html: enhanced };
   if (mdCache.size >= 250) {
     mdCache.delete(mdCache.keys().next().value);
   }
@@ -41,7 +51,7 @@ const MODES = [
   { id: 'ask', label: '审批执行', desc: '危险命令先弹条问我' },
   { id: 'ai', label: 'AI 审批', desc: '小模型替我审危险命令' },
   { id: 'auto', label: '自动执行', desc: '命令直接跑，高风险仍拦截' },
-  { id: 'full', label: '完全托管', desc: '高风险命令也不问，慎用！' }
+  { id: 'full', label: '完全托管', desc: '高风险命令也不问，慎用！' },
 ];
 
 const EFFORTS = [
@@ -49,11 +59,13 @@ const EFFORTS = [
   { id: 'minimal', label: '极低', desc: '最省 token 的浅思考' },
   { id: 'low', label: '低', desc: '快而略加思考' },
   { id: 'medium', label: '中', desc: '平衡模式（默认）' },
-  { id: 'high', label: '高', desc: '深度思考，更慢更贵' }
+  { id: 'high', label: '高', desc: '深度思考，更慢更贵' },
 ];
 
-// 把存储的 OpenAI 格式消息转成按真实时间顺序的内容片段
-function storedToDisplay(messages) {
+const EXEC_TOOL_NAMES = new Set(['exec_command', 'vps_exec', 'vps_exec_batch', 'vps_write_file', 'workspace_upload_to_server']);
+
+// 把存储的 OpenAI 格式消息（以及可选的实时流式片段）转成按真实时间顺序的内容片段
+function storedToDisplay(messages, isBusy = false, streamingParts = []) {
   const out = [];
   let cur = null;
   const ensureAi = () => {
@@ -63,13 +75,13 @@ function storedToDisplay(messages) {
     out.push(cur);
     return cur;
   };
-  for (const m of messages) {
+  for (const m of messages || []) {
     if (m.role === 'user') {
       cur = null;
       out.push({ role: 'user', text: typeof m.content === 'string' ? m.content : JSON.stringify(m.content) });
     } else if (m.role === 'assistant') {
       const ai = ensureAi();
-      if(m.stats)ai.stats=m.stats;
+      if (m.stats) ai.stats = m.stats;
       const reasoning = m.reasoning_content || m.reasoning;
       if (reasoning) {
         ai.parts.push({ type: 'reasoning', text: reasoning });
@@ -93,149 +105,296 @@ function storedToDisplay(messages) {
       if (Array.isArray(m.tool_calls)) {
         for (const tc of m.tool_calls) {
           let args = {};
-          try { args = JSON.parse(tc.function.arguments || '{}'); } catch {}
-          ai.parts.push({ type: 'tool', callId: tc.id, name: tc.function.name, args, status: 'done' });
+          try {
+            args = JSON.parse(tc.function.arguments || '{}');
+          } catch {}
+          ai.parts.push({
+            type: 'tool',
+            callId: tc.id,
+            name: tc.function.name,
+            args,
+            status: isBusy ? 'running' : 'done',
+          });
         }
       }
     } else if (m.role === 'tool') {
       const ai = ensureAi();
       const raw = String(m.content || '');
-      // 审批结论随工具结果持久化（[[SP-JUDGE]] 标记）→ 重建审批卡片，刷新前后一致
       const jIdx = raw.indexOf('[[SP-JUDGE]]');
       const judge = jIdx >= 0 ? raw.slice(jIdx + 11) : null;
       const content = jIdx >= 0 ? raw.slice(0, jIdx) : raw;
-      const p = ai.parts.find((x) => x.type === 'tool' && x.callId === m.tool_call_id)
-        || [...ai.parts].reverse().find((x) => x.type === 'tool' && x.result === undefined);
+      const p =
+        ai.parts.find((x) => x.type === 'tool' && x.callId === m.tool_call_id) ||
+        [...ai.parts].reverse().find((x) => x.type === 'tool' && x.result === undefined);
       if (p) {
+        p.status = 'done';
         p.result = content;
-        try { const result = JSON.parse(content); p.isError = !!result.error || (result.exitCode !== undefined && result.exitCode !== 0); p.host = result.host; } catch {}
-        // 审批结论随工具结果持久化 → 直接挂在 run 卡上（刷新前后一致）
+        try {
+          const result = JSON.parse(content);
+          p.isError = !!result.error || (result.exitCode !== undefined && result.exitCode !== 0);
+          p.host = result.host;
+        } catch {}
         if (judge) p.judge = judge.trim();
       }
+    }
+  }
+  if (isBusy) {
+    if (Array.isArray(streamingParts) && streamingParts.length > 0) {
+      const ai = ensureAi();
+      ai.streaming = true;
+      for (const sp of streamingParts) {
+        if (!sp || !sp.type) continue;
+        const lp = ai.parts[ai.parts.length - 1];
+        if ((sp.type === 'text' || sp.type === 'reasoning') && lp && lp.type === sp.type) {
+          lp.text += sp.text || '';
+        } else {
+          ai.parts.push({ ...sp });
+        }
+      }
+    } else if (cur) {
+      cur.streaming = true;
     }
   }
   return out;
 }
 
 const fmtTime = (ts) => {
-  if(!ts)return '';
+  if (!ts) return '';
   const d = new Date(ts);
-  if(Number.isNaN(d.getTime()))return '';
+  if (Number.isNaN(d.getTime())) return '';
   const now = new Date();
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   return d.toDateString() === now.toDateString() ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 };
 
-// 全局 AI 对话：不绑定某台机器；用「机器」多选决定 AI 能操作哪些服务器
-function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert, onCollapse, active=true, keyboardOpen=false }) {
+function extractPlainAnswer(msg) {
+  return (msg?.parts || [])
+    .filter((p) => p.type === 'text' && p.text)
+    .map((p) => p.text)
+    .join('\n\n')
+    .trim();
+}
+
+// 多对话并发 AI 运维助手：每个对话拥有独立的后端运行队列与状态，支持后台并发、自由切换与无缝恢复
+function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert, onCollapse, active = true, keyboardOpen = false }) {
   const [msgs, setMsgs] = useState([]);
   const [input, setInput] = useState('');
   const [modelName, setModelName] = useState('');
   const [noModel, setNoModel] = useState(false);
-  const [workspaceEnabled,setWorkspaceEnabled]=useState(false);
-  useEffect(()=>{
-    const load=()=>{if(workspaceSupported())api('/workspace').then(config=>setWorkspaceEnabled(!!config.enabled)).catch(()=>{});};
-    load();return ws.on('workspace-changed',load);
-  },[]);
+  const [workspaceEnabled, setWorkspaceEnabled] = useState(false);
+
+  useEffect(() => {
+    const load = () => {
+      if (workspaceSupported()) api('/workspace').then((config) => setWorkspaceEnabled(!!config.enabled)).catch(() => {});
+    };
+    load();
+    return ws.on('workspace-changed', load);
+  }, []);
+
   const [modelMenu, setModelMenu] = useState(false);
   const [models, setModels] = useState([]);
   const [mode, setMode] = useState(() => {
-    const saved=localStorage.getItem('omnipulse-ssh-mode');
-    return MODES.some(item=>item.id===saved)?saved:'full';
+    const saved = localStorage.getItem('omnipulse-ssh-mode');
+    return MODES.some((item) => item.id === saved) ? saved : 'full';
   });
   const [modeMenu, setModeMenu] = useState(false);
   const [effort, setEffort] = useState(() => localStorage.getItem('omnipulse-ssh-effort') || 'medium');
   const [effortMenu, setEffortMenu] = useState(false);
   const [chatMenu, setChatMenu] = useState(false);
   const [chats, setChats] = useState([]);
-  const [manageChats,setManageChats]=useState(false);
-  const [selectedChats,setSelectedChats]=useState([]);
-  const [deleteRequest,setDeleteRequest]=useState(null);
-  const [deleting,setDeleting]=useState(false);
-  const [deleteError,setDeleteError]=useState('');
+  const [manageChats, setManageChats] = useState(false);
+  const [selectedChats, setSelectedChats] = useState([]);
+  const [deleteRequest, setDeleteRequest] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [renamingId, setRenamingId] = useState(null);
+  const [renameText, setRenameText] = useState('');
+
   const [chatId, setChatId] = useState(() => localStorage.getItem('omnipulse-ssh-chat-id') || null);
+  const activeChatIdRef = useRef(chatId);
+  activeChatIdRef.current = chatId;
+  const pendingNewChatRef = useRef(false);
+  const syncSeqRef = useRef(0);
+
   const [chatTitle, setChatTitle] = useState('新对话');
+  const [runningChatIds, setRunningChatIds] = useState([]);
   const [toolReqs, setToolReqs] = useState([]);
-  const toolReq = toolReqs[0];
+  // Prioritize approvals for the currently viewed chat, while still surfacing background approvals so they never stall.
+  const toolReq = toolReqs.find((item) => !item.chatId || item.chatId === chatId) || toolReqs[0];
+
   const [progress, setProgress] = useState(null);
-  const streamActive=useRef(false);
-  const [takingQueue,setTakingQueue]=useState(null);
-  const editorRef=useRef(null);
+  const streamActive = useRef(false);
+  const [takingQueue, setTakingQueue] = useState(null);
+  const [copiedIndex, setCopiedIndex] = useState(-1);
+  const editorRef = useRef(null);
+
   const [scope, setScope] = useState(() => {
-    try { const saved = JSON.parse(localStorage.getItem('omnipulse-ssh-agent-scope') || 'null'); return Array.isArray(saved) ? saved : null; } catch { return null; }
-  }); // null = 未初始化；[] = 明确取消勾选
+    try {
+      const saved = JSON.parse(localStorage.getItem('omnipulse-ssh-agent-scope') || 'null');
+      return Array.isArray(saved) ? saved : null;
+    } catch {
+      return null;
+    }
+  });
   const hostsRef = useRef(hosts);
   hostsRef.current = hosts;
   const validScope = reconcileScope(scope || [], hosts) || [];
   const [scopeMenu, setScopeMenu] = useState(false);
-  const [busy, setBusy] = useState(false);  // AI 正在输出/执行
-  const [paused,setPaused]=useState(false),[pauseReady,setPauseReady]=useState(false),[queue,setQueue]=useState([]);
-  const [memoryNote,setMemoryNote]=useState('');
-  const [queueError,setQueueError]=useState('');
-  const jobStateRef=useRef({busy:false,paused:false,queue:[]});
-  const applyJobState=(state,authoritative=false)=>{
-    const sameServer=!state.processId||!jobStateRef.current.processId||state.processId===jobStateRef.current.processId;
-    if(sameServer&&state.revision && jobStateRef.current.revision && state.revision<jobStateRef.current.revision)return false;
-    if(authoritative||!sameServer)streamActive.current=!!state.busy||!!state.activeId;
-    jobStateRef.current=state;
-    setBusy(!!state.busy||!!state.activeId||streamActive.current);
-    setPaused(!!state.paused);setPauseReady(!!state.pauseReady);setQueue(state.queue||[]);
+
+  const [busy, setBusy] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [pauseReady, setPauseReady] = useState(false);
+  const [queue, setQueue] = useState([]);
+  const [memoryNote, setMemoryNote] = useState('');
+  const [queueError, setQueueError] = useState('');
+  const jobStateRef = useRef({ busy: false, paused: false, queue: [] });
+
+  const applyJobState = (state, authoritative = false) => {
+    if (Array.isArray(state.runningChatIds)) {
+      setRunningChatIds(state.runningChatIds);
+    }
+    const targetId = state.chatId || '';
+    const curId = activeChatIdRef.current || '';
+    if (!authoritative && targetId && targetId !== curId) {
+      return false;
+    }
+    if (authoritative) {
+      streamActive.current = !!state.busy || !!state.activeId;
+    }
+    jobStateRef.current = state;
+    setBusy(!!state.busy || !!state.activeId || streamActive.current);
+    setPaused(!!state.paused);
+    setPauseReady(!!state.pauseReady);
+    setQueue(state.queue || []);
     return true;
   };
+
   const listRef = useRef(null);
   const followBottomRef = useRef(true);
   const lastScrollTopRef = useRef(0);
   const lastListHeightRef = useRef(0);
-  const [readingHistory,setReadingHistory] = useState(false);
-  const setFollowBottom = (follow) => {followBottomRef.current=follow;setReadingHistory(!follow);};
+  const [readingHistory, setReadingHistory] = useState(false);
+  const setFollowBottom = (follow) => {
+    followBottomRef.current = follow;
+    setReadingHistory(!follow);
+  };
   const scrollToLatest = () => {
     setFollowBottom(true);
-    const list=listRef.current;
-    if(list){list.scrollTop=list.scrollHeight;lastScrollTopRef.current=list.scrollTop;}
+    const list = listRef.current;
+    if (list) {
+      list.scrollTop = list.scrollHeight;
+      lastScrollTopRef.current = list.scrollTop;
+    }
   };
   const onListScroll = () => {
-    const list=listRef.current;if(!list)return;
-    const movedUp=list.scrollTop<lastScrollTopRef.current-1;
-    const resized=lastListHeightRef.current!==list.clientHeight;
-    lastListHeightRef.current=list.clientHeight;
-    lastScrollTopRef.current=list.scrollTop;
-    const atBottom=list.scrollHeight-list.clientHeight-list.scrollTop<=24;
-    // Growing the available viewport can clamp scrollTop upward. That is a
-    // layout change, not a request to stop following newly generated output.
-    if(movedUp && resized)return;
-    if(movedUp)setFollowBottom(false);
-    else if(atBottom)setFollowBottom(true);
+    const list = listRef.current;
+    if (!list) return;
+    const movedUp = list.scrollTop < lastScrollTopRef.current - 1;
+    const resized = lastListHeightRef.current !== list.clientHeight;
+    lastListHeightRef.current = list.clientHeight;
+    lastScrollTopRef.current = list.scrollTop;
+    const atBottom = list.scrollHeight - list.clientHeight - list.scrollTop <= 24;
+    if (movedUp && resized) return;
+    if (movedUp) setFollowBottom(false);
+    else if (atBottom) setFollowBottom(true);
   };
   const touchY = useRef(null);
-  const msgsCountRef = useRef(0);
-  msgsCountRef.current = msgs.length;
 
-  const loadModels = () => api('/settings').then((s) => {
-    const list = s.models.map((m) => ({
-      ...m,
-      providerName: (s.providers.find((p) => p.id === m.providerId) || {}).name || '?'
-    }));
-    setModels(list);
-    const cur = list.find((x) => x.id === s.defaultModelId) || list[0];
-    if (cur) { setModelName(cur.name); setNoModel(false); }
-    else { setNoModel(true); setModelName(''); }
-  }).catch(() => {});
+  const loadModels = () =>
+    api('/settings')
+      .then((s) => {
+        const list = s.models.map((m) => ({
+          ...m,
+          providerName: (s.providers.find((p) => p.id === m.providerId) || {}).name || '?',
+        }));
+        setModels(list);
+        const cur = list.find((x) => x.id === s.defaultModelId) || list[0];
+        if (cur) {
+          setModelName(cur.name);
+          setNoModel(false);
+        } else {
+          setNoModel(true);
+          setModelName('');
+        }
+      })
+      .catch(() => {});
 
-  const loadChats = () => api('/chats/__global__').then((list)=>{
-    setChats(list);setSelectedChats((ids)=>ids.filter((id)=>list.some((chat)=>chat.id===id)));
-  }).catch(() => {});
+  const loadChats = () =>
+    api('/chats/__global__')
+      .then((list) => {
+        setChats(list || []);
+        setSelectedChats((ids) => ids.filter((id) => (list || []).some((chat) => chat.id === id)));
+        const running = (list || []).filter((c) => c.busy || c.queueCount > 0).map((c) => c.id);
+        setRunningChatIds((prev) => {
+          const merged = new Set([...prev, ...running]);
+          return [...merged].filter((id) => (list || []).some((c) => c.id === id && (c.busy || c.queueCount > 0)));
+        });
+      })
+      .catch(() => {});
 
-  useEffect(() => { loadModels(); loadChats(); }, []);
-  useEffect(() => {
-    const restore = () => api('/agent/status').then((status) => {
-      if(!applyJobState(status,true))return;
-      if ((status.busy || status.queue?.length) && status.chatId) {
-        setChatId(status.chatId);
-        setMsgs(storedToDisplay(status.messages || []));
-        if (Array.isArray(status.scope)) setScope(status.scope);
+  // 统一无阻塞同步指定对话的实时视图（支持挂载恢复、收起重开、WS 重连、切换历史对话）
+  const syncChatView = async (targetId, { selectOnServer = false } = {}) => {
+    const seq = ++syncSeqRef.current;
+    const cleanId = targetId || '';
+    try {
+      const qs = cleanId ? '?chatId=' + encodeURIComponent(cleanId) : '';
+      const status = await api('/agent/status' + qs);
+      if (seq !== syncSeqRef.current) return;
+
+      if (Array.isArray(status.runningChatIds)) {
+        setRunningChatIds(status.runningChatIds);
       }
       setToolReqs(status.approvals || []);
-    }).catch(() => {});
+
+      if (!cleanId) {
+        // Explicit blank new chat view
+        streamActive.current = false;
+        jobStateRef.current = { busy: false, paused: false, queue: [] };
+        setBusy(false);
+        setPaused(false);
+        setPauseReady(false);
+        setQueue([]);
+        setProgress(null);
+        setMsgs([]);
+        setChatTitle('新对话');
+        return;
+      }
+
+      // If requested chat no longer exists (and isn't actively running), return cleanly to a fresh chat.
+      if (!status.title && !status.busy && (!status.messages || status.messages.length === 0)) {
+        activeChatIdRef.current = null;
+        setChatId(null);
+        setChatTitle('新对话');
+        setMsgs([]);
+        setBusy(false);
+        setPaused(false);
+        setPauseReady(false);
+        setQueue([]);
+        setProgress(null);
+        return;
+      }
+
+      activeChatIdRef.current = cleanId;
+      setChatId(cleanId);
+      setChatTitle(status.title || '对话');
+      const isBusyNow = !!status.busy || !!status.activeId;
+      applyJobState({ ...status, chatId: cleanId }, true);
+      setProgress(isBusyNow ? status.progress || null : null);
+      setMsgs(storedToDisplay(status.messages || [], isBusyNow, status.streamingParts || []));
+      if (selectOnServer) {
+        ws.send({ type: 'chat-select', chatId: cleanId });
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadModels();
+    loadChats();
+  }, []);
+
+  // 挂载 & WS 重连时恢复当前对话状态（绝不因后台任务报错）
+  useEffect(() => {
+    const restore = () => syncChatView(activeChatIdRef.current || '');
     restore();
     return ws.on('_open', restore);
   }, []);
@@ -249,18 +408,24 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     });
   }, [hosts, hostsLoaded]);
 
-  // 范围变化 → 告诉后端；WS 断线重连后也要补发（范围状态在服务端内存里）
+  // 范围变化 → 同步到服务端；后端已允许非阻塞随时变更
   useEffect(() => {
-    if (scope === null || !hostsLoaded || busy) return;
+    if (scope === null || !hostsLoaded) return;
     const selected = reconcileScope(scope, hosts) || [];
     localStorage.setItem('omnipulse-ssh-agent-scope', JSON.stringify(selected));
-    ws.send({ type: 'agent-scope', hostIds: selected });
-    return ws.on('_open', () => ws.send({ type: 'agent-scope', hostIds: selected }));
-  }, [scope, hostsLoaded, hosts, busy]);
-  useEffect(() => ws.on('agent-scope', (message) => {
-    if (!Array.isArray(message.hostIds)) return;
-    setScope((previous) => sameScope(previous, message.hostIds) ? previous : message.hostIds);
-  }), []);
+    const pushScope = () => ws.send({ type: 'agent-scope', chatId: activeChatIdRef.current || '', hostIds: selected });
+    pushScope();
+    return ws.on('_open', pushScope);
+  }, [scope, hostsLoaded, hosts]);
+
+  useEffect(
+    () =>
+      ws.on('agent-scope', (message) => {
+        if (!Array.isArray(message.hostIds)) return;
+        setScope((previous) => (sameScope(previous, message.hostIds) ? previous : message.hostIds));
+      }),
+    []
+  );
 
   // 点面板其他地方收起下拉
   useEffect(() => {
@@ -268,31 +433,64 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
       if (!e.target.closest('.model-wrap')) setModelMenu(false);
       if (!e.target.closest('.mode-wrap')) setModeMenu(false);
       if (!e.target.closest('.effort-wrap')) setEffortMenu(false);
-      if (!e.target.closest('.chat-menu-wrap')) setChatMenu(false);
+      if (!e.target.closest('.chat-menu-wrap')) {
+        setChatMenu(false);
+        setRenamingId(null);
+      }
       if (!e.target.closest('.scope-wrap')) setScopeMenu(false);
     };
     document.addEventListener('click', close);
     return () => document.removeEventListener('click', close);
   }, []);
 
+  // 记住当前对话 ID
   useEffect(() => {
+    try {
+      if (chatId) localStorage.setItem('omnipulse-ssh-chat-id', chatId);
+      else localStorage.removeItem('omnipulse-ssh-chat-id');
+    } catch {}
+  }, [chatId]);
+
+  useEffect(() => {
+    const matchesCurrent = (m, allowClaim = false) => {
+      const evCid = m?.chatId || '';
+      const curCid = activeChatIdRef.current || '';
+      if (!evCid) return true;
+      if (evCid === curCid) return true;
+      if (allowClaim && !curCid && pendingNewChatRef.current) {
+        pendingNewChatRef.current = false;
+        activeChatIdRef.current = evCid;
+        setChatId(evCid);
+        return true;
+      }
+      return false;
+    };
+
     const offs = [
+      ws.on('chat-accepted', (m) => {
+        if (m.chatId && !activeChatIdRef.current && pendingNewChatRef.current) {
+          pendingNewChatRef.current = false;
+          activeChatIdRef.current = m.chatId;
+          setChatId(m.chatId);
+        }
+      }),
       ws.on('chat-start', (message) => {
+        if (!matchesCurrent(message, true)) return;
         setBusy(true);
-        streamActive.current=true;
-        jobStateRef.current={...jobStateRef.current,busy:true};
+        streamActive.current = true;
+        jobStateRef.current = { ...jobStateRef.current, busy: true };
         setMsgs((prev) => {
           const next = [...prev];
-          if(message.text)next.push({role:'user',text:message.text});
           const last = next[next.length - 1];
-          if (last && last.role === 'assistant' && last.streaming) return next;
-          next.push({ role: 'assistant', streaming: true, parts: [] });
+          if (!(last && last.role === 'user' && last.text === message.text)) {
+            next.push({ role: 'user', text: message.text });
+          }
           return next;
         });
       }),
-      // 推理/思考流式片段
       ws.on('chat-reasoning-delta', (m) => {
-        streamActive.current=true;
+        if (!matchesCurrent(m, true)) return;
+        streamActive.current = true;
         setBusy(true);
         setMsgs((prev) => {
           const next = [...prev];
@@ -312,9 +510,9 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
           return next;
         });
       }),
-      // 流式文字：追加到最后的文字片段，保持真实顺序
       ws.on('chat-delta', (m) => {
-        streamActive.current=true;
+        if (!matchesCurrent(m, true)) return;
+        streamActive.current = true;
         setBusy(true);
         setMsgs((prev) => {
           const next = [...prev];
@@ -334,9 +532,9 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
           return next;
         });
       }),
-      // 工具卡片：作为新片段插入到当前流式位置
       ws.on('chat-tool-start', (m) => {
-        streamActive.current=true;
+        if (!matchesCurrent(m, true)) return;
+        streamActive.current = true;
         setBusy(true);
         setMsgs((prev) => {
           const next = [...prev];
@@ -345,17 +543,23 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
             next.push({ role: 'assistant', streaming: true, parts: [] });
             last = next[next.length - 1];
           }
-          next[next.length - 1] = { ...last, parts: [...last.parts, { type: 'tool', callId: m.callId, name: m.name, args: m.args, host: m.host, status: 'running', judge: null }] };
+          next[next.length - 1] = {
+            ...last,
+            parts: [...last.parts, { type: 'tool', callId: m.callId, name: m.name, args: m.args, host: m.host, status: 'running', judge: null }],
+          };
           return next;
         });
       }),
       ws.on('chat-tool-end', (m) => {
+        if (!matchesCurrent(m)) return;
         setMsgs((prev) => {
           const next = [...prev];
           for (let i = next.length - 1; i >= 0; i--) {
             const msg = next[i];
             if (msg.role !== 'assistant') continue;
-            const ridx = [...msg.parts].reverse().findIndex((p) => p.type === 'tool' && (m.callId ? p.callId === m.callId : p.name === m.name && p.status === 'running'));
+            const ridx = [...msg.parts]
+              .reverse()
+              .findIndex((p) => p.type === 'tool' && (m.callId ? p.callId === m.callId : p.name === m.name && p.status === 'running'));
             if (ridx >= 0) {
               const idx = msg.parts.length - 1 - ridx;
               const parts = [...msg.parts];
@@ -368,45 +572,62 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
         });
       }),
       ws.on('chat-done', (m) => {
-        streamActive.current=false;
-        setBusy(!!jobStateRef.current.activeId||!!jobStateRef.current.busy);
+        if (!matchesCurrent(m)) return;
+        streamActive.current = false;
+        setBusy(false);
         setProgress(null);
-        setToolReqs((items) => items.filter((item) => item.source !== 'ai'));
+        setToolReqs((items) => items.filter((item) => !(item.source === 'ai' && (!m.chatId || item.chatId === m.chatId))));
         setMsgs((prev) => {
           const next = [...prev];
           const last = next[next.length - 1];
           if (last && last.role === 'assistant' && last.streaming) {
-            next[next.length - 1] = { ...last, streaming: false, error: m.error || null,stats:m.stats };
+            next[next.length - 1] = { ...last, streaming: false, error: m.error || null, stats: m.stats };
           } else if (m.error) {
-            next.push({ role: 'assistant', streaming: false, parts: [], error: m.error,stats:m.stats });
+            next.push({ role: 'assistant', streaming: false, parts: [], error: m.error, stats: m.stats });
           }
           return next;
         });
       }),
-      ws.on('chat-cleared', () => { streamActive.current=false;setBusy(false); setMsgs([]); setChatId(null); setChatTitle('新对话'); }),
       ws.on('tool-request', (m) => {
         setToolReqs((items) => [...items.filter((item) => item.reqId !== m.reqId), m]);
       }),
       ws.on('tool-request-expired', (m) => setToolReqs((items) => items.filter((item) => item.reqId !== m.reqId))),
-      ws.on('chat-progress', setProgress),
-      ws.on('chat-job-state',applyJobState),
-      ws.on('error',(message)=>{if(message.requestType?.startsWith('chat-')){setQueueError(message.message);setTakingQueue(null);}}),
-      ws.on("memory-saved",message=>{setMemoryNote("已记住："+message.memory.content);setTimeout(()=>setMemoryNote(""),5000);}),
-      ws.on('chat-queue-taken',message=>{
-        setInput(previous=>previous.trim()?previous+'\n'+message.text:message.text);
-        setTakingQueue(null);
-        requestAnimationFrame(()=>editorRef.current?.focus());
+      ws.on('chat-progress', (m) => {
+        if (!matchesCurrent(m, true)) return;
+        setProgress(m);
       }),
-      ws.on('chat-rejected', (m) => setMsgs((items) => [...items, {role:'assistant',parts:[],error:m.error}])),
+      ws.on('chat-job-state', (m) => {
+        applyJobState(m, false);
+      }),
+      ws.on('error', (message) => {
+        if (message.requestType?.startsWith('chat')) {
+          setQueueError(message.message);
+          setTakingQueue(null);
+        }
+      }),
+      ws.on('memory-saved', (message) => {
+        setMemoryNote('已记住：' + message.memory.content);
+        setTimeout(() => setMemoryNote(''), 5000);
+      }),
+      ws.on('chat-queue-taken', (message) => {
+        setInput((previous) => (previous.trim() ? previous + '\n' + message.text : message.text));
+        setTakingQueue(null);
+        requestAnimationFrame(() => editorRef.current?.focus());
+      }),
+      ws.on('chat-rejected', (m) => {
+        if (!matchesCurrent(m)) return;
+        setMsgs((items) => [...items, { role: 'assistant', parts: [], error: m.error }]);
+      }),
       ws.on('chat-ai-judging', (m) => {
-        // 审批中状态直接标在执行类工具卡上
-        const execTools = new Set(['exec_command', 'vps_exec', 'vps_exec_batch', 'vps_write_file', 'workspace_upload_to_server']);
+        if (!matchesCurrent(m)) return;
         setMsgs((prev) => {
           const next = [...prev];
           for (let i = next.length - 1; i >= 0; i--) {
             const msg = next[i];
             if (msg.role !== 'assistant') continue;
-            const ridx = [...msg.parts].reverse().findIndex((p) => p.type === 'tool' && execTools.has(p.name) && p.status === 'running' && !p.judge);
+            const ridx = [...msg.parts]
+              .reverse()
+              .findIndex((p) => p.type === 'tool' && EXEC_TOOL_NAMES.has(p.name) && p.status === 'running' && !p.judge);
             if (ridx >= 0) {
               const idx = msg.parts.length - 1 - ridx;
               const parts = [...msg.parts];
@@ -419,15 +640,16 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
         });
       }),
       ws.on('chat-ai-verdict', (m) => {
-        // 审批结论标在执行类工具卡上（不单独出卡片）
-        const execTools = new Set(['exec_command', 'vps_exec', 'vps_exec_batch', 'vps_write_file', 'workspace_upload_to_server']);
+        if (!matchesCurrent(m)) return;
         const what = m.decision === 'allow' ? '✅ AI 审批官放行' : m.decision === 'deny' ? '🚫 AI 审批官拒绝' : '🙋 转人工确认';
         setMsgs((prev) => {
           const next = [...prev];
           for (let i = next.length - 1; i >= 0; i--) {
             const msg = next[i];
             if (msg.role !== 'assistant') continue;
-            const ridx = [...msg.parts].reverse().findIndex((p) => p.type === 'tool' && execTools.has(p.name) && p.status === 'running' && !p.judge);
+            const ridx = [...msg.parts]
+              .reverse()
+              .findIndex((p) => p.type === 'tool' && EXEC_TOOL_NAMES.has(p.name) && p.status === 'running' && !p.judge);
             if (ridx >= 0) {
               const idx = msg.parts.length - 1 - ridx;
               const parts = [...msg.parts];
@@ -440,58 +662,45 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
         });
       }),
       ws.on('chat-meta', (m) => {
-        setChatId(m.chatId);
-        setChatTitle(m.title);
-        loadChats();
-        // 面板还是空的（比如刚刷新）→ 拉取当前对话内容，保证刷新前后一致
-        if (msgsCountRef.current === 0 && m.chatId && !jobStateRef.current.busy) {
-          api('/chats/__global__/' + m.chatId).then((full) => {
-            setMsgs(storedToDisplay(full.messages || []));
-          }).catch(() => {});
+        if (matchesCurrent(m, true) && m.title) {
+          setChatTitle(m.title);
         }
+        loadChats();
       }),
-      ws.on('chat-list-changed', () => loadChats())
+      ws.on('chat-list-changed', () => loadChats()),
     ];
     return () => offs.forEach((f) => f());
   }, []);
 
   useEffect(() => {
-    if(followBottomRef.current){
-      const list=listRef.current;
-      if(list){list.scrollTop=list.scrollHeight;lastScrollTopRef.current=list.scrollTop;lastListHeightRef.current=list.clientHeight;}
+    if (followBottomRef.current) {
+      const list = listRef.current;
+      if (list) {
+        list.scrollTop = list.scrollHeight;
+        lastScrollTopRef.current = list.scrollTop;
+        lastListHeightRef.current = list.clientHeight;
+      }
     }
   }, [msgs]);
-  useEffect(() => {
-    const list=listRef.current;if(!list)return;
-    const observer=new ResizeObserver(()=>{if(followBottomRef.current){list.scrollTop=list.scrollHeight;lastScrollTopRef.current=list.scrollTop;lastListHeightRef.current=list.clientHeight;}});
-    observer.observe(list);return ()=>observer.disconnect();
-  },[]);
 
-  // 记住当前对话：刷新后自动回到上次正在看的对话（内容、标题一致）
   useEffect(() => {
-    try {
-      if (chatId) localStorage.setItem('omnipulse-ssh-chat-id', chatId);
-      else localStorage.removeItem('omnipulse-ssh-chat-id');
-    } catch {}
-  }, [chatId]);
-
-  // 启动时恢复上次对话
-  useEffect(() => {
-    const saved = localStorage.getItem('omnipulse-ssh-chat-id');
-    if (!saved) return;
-    api('/chats/__global__/' + saved).then((full) => {
-      setMsgs(storedToDisplay(full.messages || []));
-      setChatId(full.id);
-      setChatTitle(full.title || '对话');
-      ws.send({ type: 'chat-select', chatId: saved });
-    }).catch(() => {});
+    const list = listRef.current;
+    if (!list) return;
+    const observer = new ResizeObserver(() => {
+      if (followBottomRef.current) {
+        list.scrollTop = list.scrollHeight;
+        lastScrollTopRef.current = list.scrollTop;
+        lastListHeightRef.current = list.clientHeight;
+      }
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
   }, []);
 
   const chooseModel = async (id) => {
     setModelMenu(false);
     try {
-      const s = await api('/settings');
-      await api('/settings', 'PUT', { ...s, defaultModelId: id });
+      await api('/settings', 'PUT', { defaultModelId: id });
       loadModels();
     } catch {}
   };
@@ -502,7 +711,11 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     localStorage.setItem('omnipulse-ssh-mode', m.id);
   };
 
-  const pickEffort = (ef) => { setEffortMenu(false); setEffort(ef.id); localStorage.setItem('omnipulse-ssh-effort', ef.id); };
+  const pickEffort = (ef) => {
+    setEffortMenu(false);
+    setEffort(ef.id);
+    localStorage.setItem('omnipulse-ssh-effort', ef.id);
+  };
 
   const toggleScope = (id) => {
     if (busy || !hostsRef.current.some((host) => host.id === id)) return;
@@ -516,55 +729,119 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     if (busy || !hostsLoaded) return;
     const currentHosts = hostsRef.current;
     const ids = currentHosts.map((host) => host.id);
-    setScope((previous) => (reconcileScope(previous || [], currentHosts) || []).length === ids.length ? [] : ids);
+    setScope((previous) => ((reconcileScope(previous || [], currentHosts) || []).length === ids.length ? [] : ids));
   };
 
+  // 随时新建对话：后台运行中的其他对话不受任何影响
   const newChat = () => {
-    if (busy || queue.length) return;
+    pendingNewChatRef.current = false;
+    activeChatIdRef.current = null;
+    syncSeqRef.current++;
+    streamActive.current = false;
+    jobStateRef.current = { busy: false, paused: false, queue: [] };
     setFollowBottom(true);
     setChatMenu(false);
+    setRenamingId(null);
     setMsgs([]);
     setChatId(null);
     setChatTitle('新对话');
+    setBusy(false);
+    setPaused(false);
+    setPauseReady(false);
+    setQueue([]);
+    setProgress(null);
+    setQueueError('');
     ws.send({ type: 'chat-clear' });
+    requestAnimationFrame(() => editorRef.current?.focus());
   };
 
+  // 随时切换任意历史对话（包括正在后台运行中的对话，无缝接续实时流）
   const openChat = async (c) => {
-    if (busy || queue.length) return;
+    const targetId = typeof c === 'string' ? c : c?.id;
+    if (!targetId) return;
+    pendingNewChatRef.current = false;
     setFollowBottom(true);
     setChatMenu(false);
-    try {
-      const full = await api(`/chats/__global__/${c.id}`);
-      ws.send({ type: 'chat-select', chatId: c.id });
-      setMsgs(storedToDisplay(full.messages || []));
-      setChatId(c.id);
-      setChatTitle(full.title);
-    } catch {}
+    setRenamingId(null);
+    setQueueError('');
+    if (targetId !== activeChatIdRef.current) {
+      activeChatIdRef.current = targetId;
+      setChatId(targetId);
+      if (typeof c === 'object' && c?.title) setChatTitle(c.title);
+    }
+    await syncChatView(targetId, { selectOnServer: true });
   };
 
-  const removeChat = async (e, c) => {
+  const startRename = (e, c) => {
     e.stopPropagation();
-    if (busy || queue.length) return;
-    setDeleteRequest({ids:[c.id],title:c.title,all:false});setDeleteError('');
+    setRenamingId(c.id);
+    setRenameText(c.title || '');
   };
-  const deleteChats=async()=>{
-    if(!deleteRequest || deleting || busy || queue.length)return;
-    setDeleting(true);setDeleteError('');
-    try {
-      const result=await api('/chats/__global__/delete','POST',deleteRequest.all?{all:true}:{ids:deleteRequest.ids});
-      if(result.currentCleared) {setMsgs([]);setChatId(null);setChatTitle('新对话');}
-      setDeleteRequest(null);setSelectedChats([]);await loadChats();
-    }catch(error){setDeleteError(error.message);}
-    finally {setDeleting(false);}
-  };
-  const toggleChatSelection=(id)=>setSelectedChats((ids)=>ids.includes(id)?ids.filter((selected)=>selected!==id):[...ids,id]);
 
-  const send = () => {
-    const text = input.trim();
+  const submitRename = async (e, id) => {
+    if (e) e.stopPropagation();
+    const nextTitle = renameText.trim();
+    if (!nextTitle) {
+      setRenamingId(null);
+      return;
+    }
+    try {
+      await api(`/chats/__global__/${id}`, 'PATCH', { title: nextTitle });
+      if (id === activeChatIdRef.current) setChatTitle(nextTitle);
+      setRenamingId(null);
+      loadChats();
+    } catch (err) {
+      setDeleteError(err.message);
+    }
+  };
+
+  const removeChat = (e, c) => {
+    e.stopPropagation();
+    if (deleting) return;
+    if (c.busy || runningChatIds.includes(c.id)) {
+      setDeleteError(`「${c.title}」正在后台运行中，请先停止该对话后再删除`);
+      return;
+    }
+    setDeleteRequest({ ids: [c.id], title: c.title, all: false });
+    setDeleteError('');
+  };
+
+  const deleteChats = async () => {
+    if (!deleteRequest || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      const result = await api('/chats/__global__/delete', 'POST', deleteRequest.all ? { all: true } : { ids: deleteRequest.ids });
+      if (result.currentCleared || (activeChatIdRef.current && deleteRequest.ids.includes(activeChatIdRef.current) && !busy)) {
+        newChat();
+      }
+      if (result.skippedBusy > 0) {
+        setDeleteError(`已删除 ${result.deleted || 0} 条，跳过 ${result.skippedBusy} 条运行中的对话`);
+      }
+      setDeleteRequest(null);
+      setSelectedChats([]);
+      await loadChats();
+    } catch (error) {
+      setDeleteError(error.message);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const toggleChatSelection = (id) => setSelectedChats((ids) => (ids.includes(id) ? ids.filter((selected) => selected !== id) : [...ids, id]));
+
+  const sendText = (rawText) => {
+    const text = (rawText || '').trim();
     if (!text || noModel) return;
-    setInput('');
+    setQueueError('');
+    const curCid = activeChatIdRef.current || '';
+    if (!curCid) {
+      pendingNewChatRef.current = true;
+    }
     ws.send({
       type: 'chat',
+      chatId: curCid,
+      newChat: !curCid,
       text,
       mode,
       approvalMode: mode,
@@ -574,8 +851,34 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     });
   };
 
+  const send = () => {
+    const text = input.trim();
+    if (!text || noModel) return;
+    setInput('');
+    sendText(text);
+  };
+
+  const retryFromIndex = (aiIndex) => {
+    if (busy || noModel) return;
+    for (let k = aiIndex - 1; k >= 0; k--) {
+      if (msgs[k]?.role === 'user' && msgs[k].text) {
+        sendText(msgs[k].text);
+        return;
+      }
+    }
+  };
+
+  const copyAnswer = (index, msg) => {
+    const text = extractPlainAnswer(msg);
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedIndex(index);
+      setTimeout(() => setCopiedIndex((cur) => (cur === index ? -1 : cur)), 1500);
+    }).catch(() => {});
+  };
+
   const stopTask = () => {
-    ws.send({ type: 'chat-stop' });
+    ws.send({ type: 'chat-stop', chatId: activeChatIdRef.current || '' });
   };
 
   const fillQuickPrompt = (txt) => {
@@ -598,43 +901,188 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
   const decide = (approve, remember) => {
     if (!toolReq) return;
     ws.send({ type: approve ? 'tool-approve' : 'tool-deny', reqId: toolReq.reqId, command: toolReq.command, remember });
-    setToolReqs((items) => items.slice(1));
+    setToolReqs((items) => items.filter((item) => item.reqId !== toolReq.reqId));
   };
 
   const curMode = MODES.find((m) => m.id === mode) || MODES.find((m) => m.id === 'full');
   const curEffort = EFFORTS.find((e) => e.id === effort) || EFFORTS[3];
   const scopeCount = validScope.length;
+  const otherRunningIds = runningChatIds.filter((id) => id && id !== chatId);
   const dotOf = (h) => {
     const p = (probeMap || {})[h.id] || {};
     return p.state === 'online' ? 'green' : p.state === 'connecting' ? 'amber' : p.state === 'error' ? 'red' : 'gray';
   };
 
+  const handleMarkdownClick = (event) => {
+    const btn = event.target?.closest?.('.md-code-copy');
+    if (!btn) return;
+    const pre = btn.parentElement?.querySelector('pre');
+    const code = pre?.innerText || pre?.textContent || '';
+    if (!code) return;
+    navigator.clipboard?.writeText(code).then(() => {
+      btn.textContent = '✓ 已复制';
+      setTimeout(() => { btn.textContent = '复制'; }, 1400);
+    }).catch(() => {});
+  };
+
   return (
-    <div id="ai-panel" className="chat-panel" style={{ width, minWidth: width, '--sp-chat-width':`${width}px` }} inert={inert}>
+    <div id="ai-panel" className="chat-panel" style={{ width, minWidth: width, '--sp-chat-width': `${width}px` }} inert={inert}>
       <div className={'chat-head' + (onCollapse ? ' has-collapse' : '')}>
         <div className="chat-menu-wrap">
-          <button className="chat-model chat-title-btn" title="对话记录" onClick={() => { const v = !chatMenu; setChatMenu(v); if (v) loadChats(); }}>
-            # {chatTitle} ▾
+          <button
+            className="chat-model chat-title-btn"
+            title="切换、新建或管理对话（后台对话可并发运行）"
+            onClick={() => {
+              const v = !chatMenu;
+              setChatMenu(v);
+              setRenamingId(null);
+              if (v) loadChats();
+            }}
+          >
+            {busy && <span className="ci-running-dot" aria-hidden="true" />}
+            <span># {chatTitle} ▾</span>
           </button>
+          {otherRunningIds.length > 0 && (
+            <button
+              type="button"
+              className="chat-bg-badge"
+              title="点击查看后台正在运行的对话"
+              onClick={(e) => {
+                e.stopPropagation();
+                setChatMenu(true);
+                loadChats();
+              }}
+            >
+              <span className="bg-dot" />
+              <span>{otherRunningIds.length} 后台</span>
+            </button>
+          )}
           {chatMenu && (
             <div className="dropdown-menu chat-menu">
-              <button className="menu-item manage" disabled={busy || queue.length>0} onClick={newChat}>＋ 新对话</button>
+              <button className="menu-item manage" onClick={newChat}>
+                ＋ 新对话
+              </button>
               <div className="chat-history-actions">
-                <button className="btn btn-sm" disabled={busy || queue.length>0 || deleting || !chats.length} onClick={()=>{setManageChats((value)=>!value);setSelectedChats([]);setDeleteRequest(null);}}>{manageChats?'退出管理':'管理对话'}</button>
-                <button className="btn btn-sm danger" disabled={busy || queue.length>0 || deleting || !chats.length} onClick={()=>{setDeleteRequest({all:true,ids:chats.map((chat)=>chat.id)});setDeleteError('');}}>清空对话</button>
+                <button
+                  className="btn btn-sm"
+                  disabled={deleting || !chats.length}
+                  onClick={() => {
+                    setManageChats((value) => !value);
+                    setSelectedChats([]);
+                    setDeleteRequest(null);
+                    setDeleteError('');
+                  }}
+                >
+                  {manageChats ? '退出管理' : '管理对话'}
+                </button>
+                <button
+                  className="btn btn-sm danger"
+                  disabled={deleting || !chats.length}
+                  onClick={() => {
+                    setDeleteRequest({ all: true, ids: chats.map((chat) => chat.id) });
+                    setDeleteError('');
+                  }}
+                >
+                  清空空闲对话
+                </button>
               </div>
-              {manageChats && <div className="chat-history-actions"><button className="btn btn-sm" disabled={deleting} onClick={()=>setSelectedChats(selectedChats.length===chats.length?[]:chats.map((chat)=>chat.id))}>{selectedChats.length===chats.length?'取消全选':'全选'}</button><button className="btn btn-sm danger" disabled={busy || deleting || !selectedChats.length} onClick={()=>{setDeleteRequest({all:false,ids:[...selectedChats]});setDeleteError('');}}>删除所选（{selectedChats.length}）</button></div>}
-              {deleteRequest && <div className="chat-delete-confirm" role="group" aria-label="删除对话确认"><p>{deleteRequest.all?'清空全部对话？':deleteRequest.title?`删除「${deleteRequest.title}」？`:`删除选中的 ${deleteRequest.ids.length} 个对话？`}</p><span>删除后无法恢复。</span>{deleteError && <p role="alert">{deleteError}</p>}<div className="chat-history-actions"><button className="btn btn-sm" disabled={deleting} onClick={()=>setDeleteRequest(null)}>取消删除</button><button className="btn btn-sm danger" disabled={busy || deleting} onClick={deleteChats}>{deleting?'正在删除…':'确认删除'}</button></div></div>}
-              {(busy || queue.length>0) && <div className="menu-hint">结束任务并处理队列后可切换对话</div>}
-              {chats.length === 0 && <div className="menu-hint">还没有历史对话</div>}
-              {chats.map((c) => (
-                <div key={c.id} className={'chat-item' + (c.id === chatId ? ' on' : '')} onClick={() => manageChats ? toggleChatSelection(c.id) : !deleting && openChat(c)}>
-                  {manageChats && <input type="checkbox" aria-label={`选择对话 ${c.title}`} disabled={deleting || busy} checked={selectedChats.includes(c.id)} onClick={(event)=>event.stopPropagation()} onChange={()=>toggleChatSelection(c.id)} />}
-                  <span className="ci-title" title={c.title}>{c.title}</span>
-                  <span className="ci-time">{fmtTime(c.updatedAt)}</span>
-                  <button className="ci-del" title={`删除对话 ${c.title}`} aria-label={`删除对话 ${c.title}`} disabled={busy || queue.length>0 || deleting} onClick={(e) => removeChat(e, c)}>删除</button>
+              {manageChats && (
+                <div className="chat-history-actions">
+                  <button
+                    className="btn btn-sm"
+                    disabled={deleting}
+                    onClick={() => setSelectedChats(selectedChats.length === chats.length ? [] : chats.map((chat) => chat.id))}
+                  >
+                    {selectedChats.length === chats.length ? '取消全选' : '全选'}
+                  </button>
+                  <button
+                    className="btn btn-sm danger"
+                    disabled={deleting || !selectedChats.length}
+                    onClick={() => {
+                      setDeleteRequest({ all: false, ids: [...selectedChats] });
+                      setDeleteError('');
+                    }}
+                  >
+                    删除所选（{selectedChats.length}）
+                  </button>
                 </div>
-              ))}
+              )}
+              {deleteError && !deleteRequest && <div className="menu-hint" role="alert">{deleteError}</div>}
+              {deleteRequest && (
+                <div className="chat-delete-confirm" role="group" aria-label="删除对话确认">
+                  <p>{deleteRequest.all ? '清空全部空闲对话？' : deleteRequest.title ? `删除「${deleteRequest.title}」？` : `删除选中的 ${deleteRequest.ids.length} 个对话？`}</p>
+                  <span>删除后无法恢复（正在后台运行的对话会自动跳过）。</span>
+                  {deleteError && <p role="alert">{deleteError}</p>}
+                  <div className="chat-history-actions">
+                    <button className="btn btn-sm" disabled={deleting} onClick={() => setDeleteRequest(null)}>
+                      取消删除
+                    </button>
+                    <button className="btn btn-sm danger" disabled={deleting} onClick={deleteChats}>
+                      {deleting ? '正在删除…' : '确认删除'}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {chats.length === 0 && <div className="menu-hint">还没有历史对话</div>}
+              {chats.map((c) => {
+                const isRunning = !!(c.busy || runningChatIds.includes(c.id));
+                if (renamingId === c.id) {
+                  return (
+                    <div key={c.id} className="ci-rename-row" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        autoFocus
+                        value={renameText}
+                        onChange={(e) => setRenameText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') submitRename(e, c.id);
+                          if (e.key === 'Escape') setRenamingId(null);
+                        }}
+                      />
+                      <button className="btn btn-sm primary" onClick={(e) => submitRename(e, c.id)}>
+                        保存
+                      </button>
+                      <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); setRenamingId(null); }}>
+                        取消
+                      </button>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={c.id}
+                    className={'chat-item' + (c.id === chatId ? ' on' : '')}
+                    onClick={() => (manageChats ? toggleChatSelection(c.id) : !deleting && openChat(c))}
+                  >
+                    {manageChats && (
+                      <input
+                        type="checkbox"
+                        aria-label={`选择对话 ${c.title}`}
+                        disabled={deleting || isRunning}
+                        checked={selectedChats.includes(c.id)}
+                        onClick={(event) => event.stopPropagation()}
+                        onChange={() => toggleChatSelection(c.id)}
+                      />
+                    )}
+                    {isRunning && <span className="ci-running-dot" title="后台运行中" />}
+                    <span className="ci-title" title={c.title}>
+                      {c.title}
+                    </span>
+                    {isRunning ? <span className="ci-running-tag">运行中</span> : <span className="ci-time">{fmtTime(c.updatedAt)}</span>}
+                    <button className="ci-rename" title="重命名对话" aria-label={`重命名对话 ${c.title}`} onClick={(e) => startRename(e, c)}>
+                      ✎
+                    </button>
+                    <button
+                      className="ci-del"
+                      title={isRunning ? '该对话正在后台运行中' : `删除对话 ${c.title}`}
+                      aria-label={`删除对话 ${c.title}`}
+                      disabled={deleting || isRunning}
+                      onClick={(e) => removeChat(e, c)}
+                    >
+                      删除
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -642,21 +1090,36 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
           <button className="btn btn-sm mode-btn" title="选择 AI 可以操作哪些机器" onClick={() => setScopeMenu(!scopeMenu)}>
             机器 {scopeCount}/{hosts.length}
           </button>
-          {scopeMenu && <div className="dropdown-menu scope-menu">
-            <label className="scope-select-all">
-              <input type="checkbox" disabled={busy || !hostsLoaded || hosts.length === 0} checked={hosts.length > 0 && scopeCount === hosts.length}
-                ref={(element) => { if (element) element.indeterminate = scopeCount > 0 && scopeCount < hosts.length; }} onChange={toggleAllScope} />
-              <span>全选</span>
-            </label>
-            {hosts.length === 0 && <div className="menu-hint">还没有服务器，先去左侧添加</div>}
-            {hosts.map((h) => <label key={h.id} className="scope-item">
-              <input type="checkbox" aria-label={`选择机器 ${h.name}`} disabled={busy} checked={validScope.includes(h.id)} onChange={() => toggleScope(h.id)} />
-              <span className={'dot ' + dotOf(h)} />
-              <span className="si-name" title={h.name}>{h.name}</span>
-              <span className="si-addr" title={`${h.username}@${h.host}`}>{h.username}@{h.host}</span>
-            </label>)}
-            <div className="menu-note">AI 只会在勾选的机器上执行命令</div>
-          </div>}
+          {scopeMenu && (
+            <div className="dropdown-menu scope-menu">
+              <label className="scope-select-all">
+                <input
+                  type="checkbox"
+                  disabled={busy || !hostsLoaded || hosts.length === 0}
+                  checked={hosts.length > 0 && scopeCount === hosts.length}
+                  ref={(element) => {
+                    if (element) element.indeterminate = scopeCount > 0 && scopeCount < hosts.length;
+                  }}
+                  onChange={toggleAllScope}
+                />
+                <span>全选</span>
+              </label>
+              {hosts.length === 0 && <div className="menu-hint">还没有服务器，先去左侧添加</div>}
+              {hosts.map((h) => (
+                <label key={h.id} className="scope-item">
+                  <input type="checkbox" aria-label={`选择机器 ${h.name}`} disabled={busy} checked={validScope.includes(h.id)} onChange={() => toggleScope(h.id)} />
+                  <span className={'dot ' + dotOf(h)} />
+                  <span className="si-name" title={h.name}>
+                    {h.name}
+                  </span>
+                  <span className="si-addr" title={`${h.username}@${h.host}`}>
+                    {h.username}@{h.host}
+                  </span>
+                </label>
+              ))}
+              <div className="menu-note">AI 只会在勾选的机器上执行命令</div>
+            </div>
+          )}
         </div>
         {onCollapse && (
           <button type="button" className="mob-wb-btn mob-wb-close chat-collapse-btn" aria-label="收起 AI 助手" title="收起右侧 AI 助手" onClick={onCollapse}>
@@ -666,95 +1129,226 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
         )}
       </div>
 
+      {memoryNote && (
+        <div className="memory-note" role="status">
+          {memoryNote}
+        </div>
+      )}
 
-      {memoryNote && <div className="memory-note" role="status">{memoryNote}</div>}
+      <div className="chat-history">
+        <div
+          className="chat-list"
+          ref={listRef}
+          onScroll={onListScroll}
+          onWheel={(event) => {
+            if (event.deltaY < 0) setFollowBottom(false);
+          }}
+          onTouchStart={(event) => {
+            touchY.current = event.touches[0]?.clientY;
+          }}
+          onTouchMove={(event) => {
+            const y = event.touches[0]?.clientY;
+            if (touchY.current !== null && y > touchY.current + 2) setFollowBottom(false);
+            touchY.current = y;
+          }}
+          onKeyDown={(event) => {
+            if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) setFollowBottom(false);
+          }}
+          onPointerDown={(event) => {
+            const right = event.currentTarget.getBoundingClientRect().right;
+            if (event.clientX >= right - 14 || event.target.closest('details,.command-card,.user-message-toggle')) setFollowBottom(false);
+          }}
+        >
+          {msgs.length === 0 && (
+            <div className="chat-empty">
+              <div className="chat-empty-big">AI 运维助手</div>
+              <div className="chat-empty-sub">支持多对话后台并发运行，随时切换不打断</div>
+              <div className="chat-empty-chips">
+                <button type="button" className="chat-empty-chip" onClick={() => fillQuickPrompt('粗略检查所有设备的负载、内存和磁盘状态')}>
+                  巡检所有机器状态
+                </button>
+                <button type="button" className="chat-empty-chip" onClick={() => fillQuickPrompt('看看 CPU 怎么这么高')}>
+                  看看 CPU 怎么这么高
+                </button>
+                <button type="button" className="chat-empty-chip" onClick={() => fillQuickPrompt('检查各机器运行中的容器和异常日志')}>
+                  检查容器和异常日志
+                </button>
+              </div>
+              <div className="chat-empty-warn">
+                {curMode.label} · {curMode.desc}
+              </div>
+            </div>
+          )}
+          {msgs.map((m, i) =>
+            m.role === 'user' ? (
+              <UserMessage key={i} text={m.text} />
+            ) : (
+              <div key={i} className={'msg ai' + (m.error ? ' has-err' : '')}>
+                {(m.parts || []).map((p, j) => {
+                  if (p.type === 'reasoning') {
+                    const isStillThinking =
+                      m.streaming && !(m.parts || []).some((x, k) => k > j && ((x.type === 'text' && x.text) || x.type === 'tool'));
+                    return (
+                      <details key={j} className="reasoning-box" open={isStillThinking}>
+                        <summary className="reasoning-summary">
+                          {isStillThinking ? <span className="spinner-dot"></span> : <span>🧠</span>}
+                          <span className="reasoning-title">{isStillThinking ? '思考中…' : '已深度思考（点击展开/折叠）'}</span>
+                          <span className="reasoning-arrow">▶</span>
+                        </summary>
+                        <div className="reasoning-content">{p.text}</div>
+                      </details>
+                    );
+                  }
+                  return p.type === 'tool' ? (
+                    <ToolCard key={p.callId || j} part={p} />
+                  ) : p.text ? (
+                    <div key={j} className="md" onClick={handleMarkdownClick} dangerouslySetInnerHTML={render(p.text)} />
+                  ) : null;
+                })}
+                {(m.streaming || (busy && i === msgs.length - 1)) && (
+                  <div className="streaming-indicator" role="status" aria-live="polite">
+                    <span className="spinner-dot"></span>
+                    <span className="si-text">{getStreamLabel(m)}</span>
+                    {progress?.step > 0 && (
+                      <span className="si-step">
+                        {progress.maxSteps ? `· ${progress.step}/${progress.maxSteps} 轮` : `· 第 ${progress.step} 轮`}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {m.error && <div className="chat-err">⚠️ {m.error}</div>}
+                {!m.streaming && !(busy && i === msgs.length - 1) && (
+                  <div className="reply-footer">
+                    <ReplyStats stats={m.stats} />
+                    <div className="reply-actions">
+                      {extractPlainAnswer(m) && (
+                        <button type="button" className="reply-act-btn" onClick={() => copyAnswer(i, m)}>
+                          {copiedIndex === i ? '✓ 已复制' : '复制'}
+                        </button>
+                      )}
+                      {m.error && !busy && (
+                        <button type="button" className="reply-act-btn warn" onClick={() => retryFromIndex(i)}>
+                          重试
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )
+          )}
+          {busy && (msgs.length === 0 || msgs[msgs.length - 1].role !== 'assistant') && (
+            <div className="msg ai streaming-placeholder">
+              <div className="streaming-indicator" role="status" aria-live="polite">
+                <span className="spinner-dot"></span>
+                <span className="si-text">{getStreamLabel(null)}</span>
+                {progress?.step > 0 && (
+                  <span className="si-step">
+                    {progress.maxSteps ? `· ${progress.step}/${progress.maxSteps} 轮` : `· 第 ${progress.step} 轮`}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
-      <div className="chat-history"><div className="chat-list" ref={listRef} onScroll={onListScroll}
-        onWheel={(event)=>{if(event.deltaY<0)setFollowBottom(false);}}
-        onTouchStart={(event)=>{touchY.current=event.touches[0]?.clientY;}}
-        onTouchMove={(event)=>{const y=event.touches[0]?.clientY;if(touchY.current!==null&&y>touchY.current+2)setFollowBottom(false);touchY.current=y;}}
-        onKeyDown={(event)=>{if(['ArrowUp','PageUp','Home'].includes(event.key))setFollowBottom(false);}}
-        onPointerDown={(event)=>{
-          const right=event.currentTarget.getBoundingClientRect().right;
-          if(event.clientX>=right-14 || event.target.closest('details,.command-card,.user-message-toggle'))setFollowBottom(false);
-        }}>
-        {msgs.length === 0 && (
-          <div className="chat-empty">
-            <div className="chat-empty-big">AI 运维助手</div>
-            <div className="chat-empty-sub">直接说出需求，自动跨机排查与执行</div>
-            <div className="chat-empty-chips">
-              <button type="button" className="chat-empty-chip" onClick={() => fillQuickPrompt('看看 CPU 怎么这么高')}>看看 CPU 怎么这么高</button>
-              <button type="button" className="chat-empty-chip" onClick={() => fillQuickPrompt('对比几台机器的磁盘和内存占用')}>对比几台机器的磁盘和内存占用</button>
-              <button type="button" className="chat-empty-chip" onClick={() => fillQuickPrompt('检查各机器运行中的容器和异常日志')}>检查各机器运行中的容器和异常日志</button>
-            </div>
-            <div className="chat-empty-warn">{curMode.label} · {curMode.desc}</div>
-          </div>
-        )}
-        {msgs.map((m, i) =>
-          m.role === 'user' ? (
-            <UserMessage key={i} text={m.text} />
-          ) : (
-            <div key={i} className={'msg ai' + (m.error ? ' has-err' : '')}>
-              {(m.parts || []).map((p, j) => {
-                if (p.type === 'reasoning') {
-                  const isStillThinking = m.streaming && !(m.parts || []).some((x, k) => k > j && ((x.type === 'text' && x.text) || x.type === 'tool'));
-                  return (
-                    <details key={j} className="reasoning-box" open={isStillThinking}>
-                      <summary className="reasoning-summary">
-                        {isStillThinking ? <span className="spinner-dot"></span> : <span>🧠</span>}
-                        <span className="reasoning-title">
-                          {isStillThinking ? '思考中…' : '已深度思考（点击展开/折叠）'}
-                        </span>
-                        <span className="reasoning-arrow">▶</span>
-                      </summary>
-                      <div className="reasoning-content">{p.text}</div>
-                    </details>
-                  );
-                }
-                return p.type === 'tool' ? <ToolCard key={p.callId || j} part={p} /> : (p.text ? <div key={j} className="md" dangerouslySetInnerHTML={render(p.text)} /> : null);
-              })}
-              {(m.streaming || (busy && i === msgs.length - 1)) && (
-                <div className="streaming-indicator" role="status" aria-live="polite">
-                  <span className="spinner-dot"></span>
-                  <span className="si-text">{getStreamLabel(m)}</span>
-                  {progress?.step > 1 && (
-                    <span className="si-step">
-                      {progress.maxSteps ? `· ${progress.step}/${progress.maxSteps} 轮` : `· 第 ${progress.step} 轮`}
-                    </span>
-                  )}
-                </div>
-              )}
-              {m.error && <div className="chat-err">⚠️ {m.error}</div>}
-              {!m.streaming && !(busy && i === msgs.length - 1) && <ReplyStats stats={m.stats}/>}
-            </div>
-          )
-        )}
-        {busy && (msgs.length === 0 || msgs[msgs.length - 1].role !== 'assistant') && (
-          <div className="msg ai streaming-placeholder">
-            <div className="streaming-indicator" role="status" aria-live="polite">
-              <span className="spinner-dot"></span>
-              <span className="si-text">{getStreamLabel(null)}</span>
-            </div>
-          </div>
+        {readingHistory && (
+          <button className="chat-jump-latest" aria-label="滚到最新消息" onClick={scrollToLatest}>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 4v15M6 13l6 6 6-6" />
+            </svg>
+          </button>
         )}
       </div>
 
-      {readingHistory && <button className="chat-jump-latest" aria-label="滚到最新消息" onClick={scrollToLatest}><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v15M6 13l6 6 6-6"/></svg></button>}</div>
-      {queueError && <div className="queue-panel"><div className="form-err" role="alert">{queueError}</div><button className="btn btn-sm" onClick={()=>setQueueError('')}>知道了</button></div>}
-      {queue.length>0 && <div className="queue-panel"><div className="queue-heading"><span>排队消息（{queue.length}）</span><div className="queue-actions">{paused && <button className="btn btn-sm primary" onClick={()=>ws.send({type:"chat-resume"})}>继续执行</button>}<button className="btn btn-sm" onClick={()=>ws.send({type:"chat-queue-clear"})}>清空队列</button></div></div>{queue.map((job,index)=><div className="queue-item" key={job.id}><button className="queue-message" aria-label={"取回排队消息 "+(index+1)} disabled={!!takingQueue} onClick={()=>{setTakingQueue(job.id);ws.send({type:"chat-queue-take",jobId:job.id});}}>{index+1}. {job.text}</button><button className="queue-remove" title="取消排队" aria-label="取消排队" onClick={()=>ws.send({type:"chat-queue-remove",jobId:job.id})}>×</button></div>)}</div>}
+      {queueError && (
+        <div className="queue-panel">
+          <div className="form-err" role="alert">
+            {queueError}
+          </div>
+          <button className="btn btn-sm" onClick={() => setQueueError('')}>
+            知道了
+          </button>
+        </div>
+      )}
+
+      {queue.length > 0 && (
+        <div className="queue-panel">
+          <div className="queue-heading">
+            <span>排队消息（{queue.length}）</span>
+            <div className="queue-actions">
+              {paused && (
+                <button className="btn btn-sm primary" onClick={() => ws.send({ type: 'chat-resume', chatId: activeChatIdRef.current || '' })}>
+                  继续执行
+                </button>
+              )}
+              <button className="btn btn-sm" onClick={() => ws.send({ type: 'chat-queue-clear', chatId: activeChatIdRef.current || '' })}>
+                清空队列
+              </button>
+            </div>
+          </div>
+          {queue.map((job, index) => (
+            <div className="queue-item" key={job.id}>
+              <button
+                className="queue-message"
+                aria-label={'取回排队消息 ' + (index + 1)}
+                disabled={!!takingQueue}
+                onClick={() => {
+                  setTakingQueue(job.id);
+                  ws.send({ type: 'chat-queue-take', chatId: activeChatIdRef.current || '', jobId: job.id });
+                }}
+              >
+                {index + 1}. {job.text}
+              </button>
+              <button
+                className="queue-remove"
+                title="取消排队"
+                aria-label="取消排队"
+                onClick={() => ws.send({ type: 'chat-queue-remove', chatId: activeChatIdRef.current || '', jobId: job.id })}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {toolReq && (
         <div className="approval-bar">
           <div className="ab-row">
-            <span className="ab-title">AI 请求执行{toolReq.host ? `（${toolReq.host}）` : ''}</span>
+            <span className="ab-title">
+              AI 请求执行{toolReq.host ? `（${toolReq.host}）` : ''}
+              {toolReq.chatId && toolReq.chatId !== chatId && (
+                <>
+                  <span className="approval-chat-tag">· 来自后台对话</span>
+                  <button type="button" className="reply-act-btn" style={{ marginLeft: 6 }} onClick={() => openChat(toolReq.chatId)}>
+                    查看对话
+                  </button>
+                </>
+              )}
+            </span>
             <code className="ab-cmd">{toolReq.command}</code>
           </div>
-          {toolReq.preview && <details className="approval-preview" open><summary>文件修改预览：{toolReq.preview.path}</summary><div>修改前</div><pre>{toolReq.preview.before || '（新文件）'}</pre><div>修改后</div><pre>{toolReq.preview.after}</pre></details>}
+          {toolReq.preview && (
+            <details className="approval-preview" open>
+              <summary>文件修改预览：{toolReq.preview.path}</summary>
+              <div>修改前</div>
+              <pre>{toolReq.preview.before || '（新文件）'}</pre>
+              <div>修改后</div>
+              <pre>{toolReq.preview.after}</pre>
+            </details>
+          )}
           <div className="ab-actions">
             <label className="ab-remember">
-              <input type="checkbox" id="ab-remember" disabled={!!toolReq.preview} />记住此机器上的命令
+              <input type="checkbox" id="ab-remember" disabled={!!toolReq.preview} />
+              记住此机器上的命令
             </label>
-            <button className="btn btn-sm danger" onClick={() => decide(false, false)}>拒绝</button>
-            <button className="btn btn-sm primary" onClick={() => decide(true, document.getElementById('ab-remember').checked)}>✔ 允许</button>
+            <button className="btn btn-sm danger" onClick={() => decide(false, false)}>
+              拒绝
+            </button>
+            <button className="btn btn-sm primary" onClick={() => decide(true, document.getElementById('ab-remember').checked)}>
+              ✔ 允许
+            </button>
           </div>
         </div>
       )}
@@ -764,37 +1358,85 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
           <ResizableChatInput
             inputRef={editorRef}
             value={input}
-            placeholder={workspaceEnabled?'输入工作区或服务器任务…':hosts.length === 0 ? '先在左侧添加一台服务器' : scopeCount === 0 ? '先在上方「机器」里勾选 AI 能操作的服务器' : busy ? '输出中…可输入下一条加入队列，或点击停止打断' : '输入任务，回车发送…'}
+            placeholder={
+              workspaceEnabled
+                ? '输入工作区或服务器任务…'
+                : hosts.length === 0
+                  ? '先在左侧添加一台服务器'
+                  : scopeCount === 0
+                    ? '先在上方「机器」里勾选 AI 能操作的服务器'
+                    : busy
+                      ? '当前对话执行中…可输入加入队列、停止，或直接切到其他对话'
+                      : '输入任务，回车发送…'
+            }
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
             }}
           />
           <div className="chat-actions">
             <div className="ca-left">
               <div className="mode-wrap">
-                <button className="btn btn-sm mode-btn composer-pill" title="切换 AI 执行命令的审批模式" onClick={() => setModeMenu(!modeMenu)}>{curMode.label}</button>
-                {modeMenu && <div className="dropdown-menu mode-menu">
-                  {MODES.map((m) => <button key={m.id} className={'menu-item' + (m.id === mode ? ' on' : '')} onClick={() => pickMode(m)}>
-                    <span className="mi-main"><span className="mi-label">{m.label}</span><span className="mi-desc">{m.desc}</span></span>
-                  </button>)}
-                </div>}
+                <button className="btn btn-sm mode-btn composer-pill" title="切换 AI 执行命令的审批模式" onClick={() => setModeMenu(!modeMenu)}>
+                  {curMode.label}
+                </button>
+                {modeMenu && (
+                  <div className="dropdown-menu mode-menu">
+                    {MODES.map((m) => (
+                      <button key={m.id} className={'menu-item' + (m.id === mode ? ' on' : '')} onClick={() => pickMode(m)}>
+                        <span className="mi-main">
+                          <span className="mi-label">{m.label}</span>
+                          <span className="mi-desc">{m.desc}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="model-wrap">
-                <button className="btn btn-sm chat-model model-select-btn composer-pill" aria-label="选择模型" title={noModel ? '选择模型' : modelName}
-                  onClick={() => { const next = !modelMenu; setModelMenu(next); if (next) loadModels(); }}>
-                  <span className="model-select-label">{noModel ? '选择模型' : modelName}</span><span aria-hidden="true">▾</span>
+                <button
+                  className="btn btn-sm chat-model model-select-btn composer-pill"
+                  aria-label="选择模型"
+                  title={noModel ? '选择模型' : modelName}
+                  onClick={() => {
+                    const next = !modelMenu;
+                    setModelMenu(next);
+                    if (next) loadModels();
+                  }}
+                >
+                  <span className="model-select-label">{noModel ? '选择模型' : modelName}</span>
+                  <span aria-hidden="true">▾</span>
                 </button>
-                {modelMenu && <div className="dropdown-menu model-menu">
-                  {models.length === 0 && <div className="menu-hint">还没有模型，点下面去添加</div>}
-                  {models.map((m) => <button key={m.id} className={'menu-item' + (m.name === modelName ? ' on' : '')} onClick={() => chooseModel(m.id)}>
-                    <span className="mi-name">{m.name}</span><span className="mi-prov">{m.providerName}</span>
-                  </button>)}
-                  <button className="menu-item manage" onClick={() => { setModelMenu(false); onOpenSettings(); }}>管理服务商与模型…</button>
-                </div>}
+                {modelMenu && (
+                  <div className="dropdown-menu model-menu">
+                    {models.length === 0 && <div className="menu-hint">还没有模型，点下面去添加</div>}
+                    {models.map((m) => (
+                      <button key={m.id} className={'menu-item' + (m.name === modelName ? ' on' : '')} onClick={() => chooseModel(m.id)}>
+                        <span className="mi-name">{m.name}</span>
+                        <span className="mi-prov">{m.providerName}</span>
+                      </button>
+                    ))}
+                    <button
+                      className="menu-item manage"
+                      onClick={() => {
+                        setModelMenu(false);
+                        onOpenSettings();
+                      }}
+                    >
+                      管理服务商与模型…
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="effort-wrap">
-                <button className="btn btn-sm mode-btn composer-pill" title="思考深度 — 参数会按模型自动翻译，不支持时自动忽略，不会报错" onClick={() => setEffortMenu(!effortMenu)}>
+                <button
+                  className="btn btn-sm mode-btn composer-pill"
+                  title="思考深度 — 参数会按模型自动翻译，不支持时自动忽略，不会报错"
+                  onClick={() => setEffortMenu(!effortMenu)}
+                >
                   思考·{curEffort.label}
                 </button>
                 {effortMenu && (
@@ -814,19 +1456,25 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
             </div>
             <div className="ca-right">
               {busy && !input.trim() ? (
-                <button type="button" className="btn btn-sm chat-stop-btn" title="打断并停止当前回复" aria-label="停止回复" onClick={stopTask}>
-                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.8" /></svg>
+                <button type="button" className="btn btn-sm chat-stop-btn" title="打断并停止当前对话回复" aria-label="停止回复" onClick={stopTask}>
+                  <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+                    <rect x="2" y="2" width="8" height="8" rx="1.8" />
+                  </svg>
                   <span>停止</span>
                 </button>
               ) : (
                 <>
                   {busy && (
-                    <button type="button" className="btn btn-sm chat-stop-icon-btn" title="打断并停止当前回复" aria-label="停止回复" onClick={stopTask}>
-                      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect x="2" y="2" width="8" height="8" rx="1.8" /></svg>
+                    <button type="button" className="btn btn-sm chat-stop-icon-btn" title="打断并停止当前对话回复" aria-label="停止回复" onClick={stopTask}>
+                      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor">
+                        <rect x="2" y="2" width="8" height="8" rx="1.8" />
+                      </svg>
                     </button>
                   )}
                   <button type="button" className="btn btn-sm primary chat-send-btn" onClick={send} disabled={noModel || !input.trim()}>
-                    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
+                    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M12 19V5M5 12l7-7 7 7" />
+                    </svg>
                     <span>{busy ? '排队' : '发送'}</span>
                   </button>
                 </>

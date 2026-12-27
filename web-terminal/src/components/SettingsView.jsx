@@ -538,7 +538,18 @@ export default function SettingsView() {
                 <input type="number" min="0" step="10000" value={s.params.contextChars ?? 0} onChange={(e) => setS((prev) => ({ ...prev, params: { ...prev.params, contextChars: +e.target.value } }))} />
               </div>
             </div>
-            <label>系统提示词</label>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <label style={{ margin: 0 }}>系统提示词</label>
+              {s.defaultSystemPrompt && s.systemPrompt !== s.defaultSystemPrompt && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setS((prev) => ({ ...prev, systemPrompt: prev.defaultSystemPrompt }))}
+                >
+                  恢复 OmniPulse 默认提示词
+                </button>
+              )}
+            </div>
             <textarea rows={4} value={s.systemPrompt} onChange={(e) => setS((prev) => ({ ...prev, systemPrompt: e.target.value }))} />
             <div className="card-actions">
               <button className="btn primary" onClick={() => save(s)}>保存参数</button>

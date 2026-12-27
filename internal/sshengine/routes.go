@@ -345,7 +345,7 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reply": res.Content, "ms": res.GenerationMs})
 
 	case sub == "agent/status" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, e.AgentStatus())
+		writeJSON(w, http.StatusOK, e.AgentStatus(r.URL.Query().Get("chatId")))
 
 	case sub == "terminal/history":
 		if r.Method == http.MethodGet {
@@ -462,23 +462,13 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
-			e.DeleteChats(key, ids)
-			currentCleared := false
-			if key == chatStoreKey && len(ids) > 0 {
-				idSet := make(map[string]bool, len(ids))
-				for _, id := range ids {
-					idSet[id] = true
-				}
-				e.agent.mu.Lock()
-				if !e.agent.busy && e.agent.chatID != "" && idSet[e.agent.chatID] {
-					e.agent.chatID = ""
-					e.agent.messages = nil
-					currentCleared = true
-				}
-				e.agent.mu.Unlock()
-			}
-			e.BroadcastAll(map[string]any{"type": "chat-list-changed"})
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(ids), "currentCleared": currentCleared})
+			deleted, skippedBusy, currentCleared := e.DeleteChats(key, ids)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":             true,
+				"deleted":        deleted,
+				"skippedBusy":    skippedBusy,
+				"currentCleared": currentCleared,
+			})
 			return
 		}
 		if len(parts) == 2 {
@@ -492,9 +482,22 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusOK, ch)
 				return
 			}
-			if r.Method == http.MethodDelete {
-				e.DeleteChats(key, []string{cid})
+			if r.Method == http.MethodPut || r.Method == http.MethodPatch {
+				b, _ := readJSONBody(r)
+				if err := e.RenameChat(key, cid, stringVal(b["title"])); err != nil {
+					writeErr(w, http.StatusBadRequest, err.Error())
+					return
+				}
 				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+				return
+			}
+			if r.Method == http.MethodDelete {
+				deleted, skippedBusy, _ := e.DeleteChats(key, []string{cid})
+				if skippedBusy > 0 && deleted == 0 {
+					writeErr(w, http.StatusConflict, "该对话正在后台执行中，请先停止后再删除")
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 				return
 			}
 		}

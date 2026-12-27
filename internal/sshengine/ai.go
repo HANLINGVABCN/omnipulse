@@ -83,6 +83,57 @@ func buildThinkingParams(model, effort string) map[string]any {
 	}
 }
 
+func extractFriendlyAPIError(status int, raw []byte) string {
+	trimmed := strings.TrimSpace(string(raw))
+	var parsed map[string]any
+	if json.Unmarshal(raw, &parsed) == nil {
+		if errObj, ok := parsed["error"].(map[string]any); ok {
+			if msg := strings.TrimSpace(stringVal(errObj["message"])); msg != "" {
+				trimmed = msg
+			}
+		} else if msg := strings.TrimSpace(stringVal(parsed["message"])); msg != "" {
+			trimmed = msg
+		} else if msg := strings.TrimSpace(stringVal(parsed["detail"])); msg != "" {
+			trimmed = msg
+		}
+	}
+	if len(trimmed) > 360 {
+		trimmed = trimmed[:360] + "…"
+	}
+	switch status {
+	case http.StatusUnauthorized:
+		return fmt.Sprintf("API Key 鉴权失败 (HTTP 401)：%s", trimmed)
+	case http.StatusForbidden:
+		return fmt.Sprintf("模型访问被拒绝 (HTTP 403)：%s", trimmed)
+	case http.StatusNotFound:
+		return fmt.Sprintf("接口路径或模型不存在 (HTTP 404)：%s", trimmed)
+	case http.StatusTooManyRequests:
+		return fmt.Sprintf("触发模型限流 (HTTP 429)：%s", trimmed)
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return fmt.Sprintf("模型上游服务暂时不可用 (HTTP %d)：%s", status, trimmed)
+	default:
+		return fmt.Sprintf("模型接口返回 HTTP %d：%s", status, trimmed)
+	}
+}
+
+func isRetryableHTTPStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 func friendlyHTTPError(err error) string {
 	if err == nil {
 		return ""
@@ -175,11 +226,24 @@ func chatCompletionStream(ctx context.Context, opts streamOpts) (*streamResult, 
 	if err != nil {
 		return nil, err
 	}
-	for attempt := 0; attempt < 3 && resp.StatusCode >= 400; attempt++ {
+	transientRetries := 0
+	for attempt := 0; attempt < 5 && resp.StatusCode >= 400; attempt++ {
 		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		_ = resp.Body.Close()
 		errText := strings.TrimSpace(string(rawErr))
 		lowErr := strings.ToLower(errText)
+		if isRetryableHTTPStatus(resp.StatusCode) && transientRetries < 2 {
+			transientRetries++
+			backoff := time.Duration(transientRetries) * 1500 * time.Millisecond
+			if sErr := sleepWithContext(ctx, backoff); sErr != nil {
+				return nil, errors.New("任务已停止")
+			}
+			resp, err = doReq(extra)
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if strings.Contains(lowErr, "stream_options") || strings.Contains(lowErr, "include_usage") {
 			unsupportedUsageMu.Lock()
 			unsupportedUsage[cacheKey] = true
@@ -220,15 +284,68 @@ func chatCompletionStream(ctx context.Context, opts streamOpts) (*streamResult, 
 			}
 			continue
 		}
-		return nil, fmt.Errorf("模型接口返回 HTTP %d：%s", resp.StatusCode, errText)
+		return nil, errors.New(extractFriendlyAPIError(resp.StatusCode, rawErr))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 400 {
-		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("模型接口返回 HTTP %d：%s", resp.StatusCode, strings.TrimSpace(string(rawErr)))
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		return nil, errors.New(extractFriendlyAPIError(resp.StatusCode, rawErr))
 	}
 
 	result := &streamResult{}
+
+	// Compatibility fallback: some OpenAI-compatible gateways ignore stream=true and return a single JSON body.
+	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	if strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
+		rawBody, rErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		if rErr != nil {
+			return nil, errors.New(friendlyHTTPError(rErr))
+		}
+		var doc map[string]any
+		if json.Unmarshal(rawBody, &doc) != nil {
+			return nil, fmt.Errorf("模型响应 JSON 解析失败：%s", strings.TrimSpace(string(rawBody)))
+		}
+		if errObj, ok := doc["error"].(map[string]any); ok && len(errObj) > 0 {
+			return nil, errors.New(extractFriendlyAPIError(resp.StatusCode, rawBody))
+		}
+		if u, ok := doc["usage"].(map[string]any); ok && len(u) > 0 {
+			result.Usage = u
+		}
+		if choices, _ := doc["choices"].([]any); len(choices) > 0 {
+			if c0, ok := choices[0].(map[string]any); ok {
+				result.FinishReason = stringVal(c0["finish_reason"])
+				if msgObj, ok := c0["message"].(map[string]any); ok {
+					for _, rk := range []string{"reasoning_content", "reasoning"} {
+						if rc, ok := msgObj[rk].(string); ok && rc != "" {
+							result.Reasoning += rc
+							if opts.OnReasoning != nil {
+								opts.OnReasoning(rc)
+							}
+						}
+					}
+					if content, ok := msgObj["content"].(string); ok && content != "" {
+						result.Content = content
+						if opts.OnDelta != nil {
+							opts.OnDelta(content)
+						}
+					}
+					if tcs, ok := msgObj["tool_calls"].([]any); ok {
+						for _, rawTC := range tcs {
+							if tcm, ok := rawTC.(map[string]any); ok && tcm != nil {
+								if stringVal(tcm["id"]) == "" {
+									tcm["id"] = randomID("call")
+								}
+								result.ToolCalls = append(result.ToolCalls, tcm)
+							}
+						}
+					}
+				}
+			}
+		}
+		result.GenerationMs = time.Since(started).Milliseconds()
+		return result, nil
+	}
+
 	toolBuilders := map[int]map[string]any{}
 	maxToolIdx := -1
 
@@ -358,4 +475,50 @@ func testProviderModels(ctx context.Context, baseURL, apiKey string) ([]string, 
 		}
 	}
 	return out, nil
+}
+
+func generateChatTitle(ctx context.Context, baseURL, apiKey, modelName, userText, replyText string) (string, error) {
+	u := strings.TrimSpace(userText)
+	if len([]rune(u)) > 300 {
+		u = string([]rune(u)[:300])
+	}
+	r := strings.TrimSpace(replyText)
+	if len([]rune(r)) > 400 {
+		r = string([]rune(r)[:400])
+	}
+	temp := 0.2
+	maxTok := 40
+	res, err := chatCompletionStream(ctx, streamOpts{
+		BaseURL:     baseURL,
+		APIKey:      apiKey,
+		Model:       modelName,
+		Temperature: &temp,
+		MaxTokens:   &maxTok,
+		Messages: []map[string]any{
+			{
+				"role":    "system",
+				"content": "为这段服务器运维对话起一个极简中文标题（4到14个字），不要加引号、书名号、序号、标点或解释，只输出标题本身。",
+			},
+			{
+				"role":    "user",
+				"content": fmt.Sprintf("用户：%s\n助手：%s", u, r),
+			},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	title := strings.TrimSpace(res.Content)
+	if idx := strings.IndexAny(title, "\r\n"); idx >= 0 {
+		title = strings.TrimSpace(title[:idx])
+	}
+	title = strings.Trim(title, "\"'`“”‘’《》【】[]()（）:：。,.，!！?？-— ")
+	runes := []rune(title)
+	if len(runes) == 0 {
+		return "", errors.New("empty generated title")
+	}
+	if len(runes) > 24 {
+		title = string(runes[:24])
+	}
+	return title, nil
 }
