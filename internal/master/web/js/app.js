@@ -887,227 +887,6 @@ export async function refreshCurrentPage({ source = 'manual' } = {}) {
   return refreshInFlight;
 }
 
-function initPullToRefresh() {
-  const pill = document.getElementById('opPtrIndicator');
-  if (!pill) return { handleExternal: () => {} };
-  const ic = pill.querySelector('.op-ptr-ic');
-  const label = pill.querySelector('.op-ptr-label');
-  const THRESHOLD = 42;
-  const REST_Y = 56;
-  const HIDE_Y = -48;
-
-  let active = false;
-  let pulling = false;
-  let refreshing = false;
-  let startX = 0;
-  let startY = 0;
-  let currentPull = 0;
-  let hideTimer = null;
-
-  const isEnabledViewport = () =>
-    window.matchMedia && window.matchMedia('(max-width: 820px), (hover: none) and (pointer: coarse), (display-mode: standalone)').matches;
-
-  const toElement = (node) => (node && node.nodeType === 1 ? node : node?.parentElement || null);
-
-  const isOverlayOpen = () => {
-    const ids = ['loginModal', 'modalRoot', 'cmdPaletteRoot', 'sideBackdrop', 'sideFocusDropdown'];
-    for (const id of ids) {
-      const el = document.getElementById(id);
-      if (el && !el.classList.contains('hidden')) return true;
-    }
-    const sb = document.getElementById('sidebar');
-    if (sb && sb.classList.contains('open')) return true;
-    if (document.querySelector('.modal-backdrop:not(.hidden), .op-ssh-wb .overlay, .op-ssh-wb .android-app.mobile-sidebar-open, .drive-ctx-menu, .ipcare-view .modal:not(.hidden)')) {
-      return true;
-    }
-    return false;
-  };
-
-  const isScrolledToTop = (target) => {
-    if ((window.scrollY || window.pageYOffset || 0) > 2) return false;
-    if (document.documentElement && document.documentElement.scrollTop > 2) return false;
-    if (document.body && document.body.scrollTop > 2) return false;
-    const se = document.scrollingElement;
-    if (se && se.scrollTop > 2) return false;
-    if (viewHost && viewHost.scrollTop > 2) return false;
-    if (activeView === 'ipcare') {
-      const iv = paneIPCare?.querySelector('.ipcare-view');
-      if (iv && iv.scrollTop > 2) return false;
-    }
-    let el = toElement(target);
-    while (el) {
-      if (el.scrollTop > 2) return false;
-      el = el.parentElement;
-    }
-    return true;
-  };
-
-  const canStartPull = (target) => {
-    if (!booted || refreshing || !isEnabledViewport() || isOverlayOpen()) return false;
-    const el = toElement(target);
-    if (!el || typeof el.closest !== 'function') return false;
-    // Top mobile header bar always acts as a reliable pull handle even over SSH terminal / Drive iframe
-    if (el.closest('.mobile-bar')) {
-      return !el.closest('button, a, input, select');
-    }
-    if (el.closest('.xterm, .terminal-el, .terminal-keyboard, .workspace-terminal, .fm-editor, .cm-editor, .uplot, input, textarea, select, [contenteditable="true"], [data-no-ptr], iframe')) {
-      return false;
-    }
-    return isScrolledToTop(el);
-  };
-
-  const setPillVisual = (pull, state) => {
-    clearTimeout(hideTimer);
-    pill.classList.toggle('is-dragging', state === 'drag');
-    pill.classList.toggle('is-armed', state === 'armed');
-    pill.classList.toggle('is-refreshing', state === 'refreshing');
-    pill.classList.toggle('is-done', state === 'done');
-
-    if (state === 'hidden') {
-      pill.style.opacity = '0';
-      pill.style.transform = `translate3d(-50%, ${HIDE_Y}px, 0)`;
-      if (ic) ic.style.transform = '';
-      pill.setAttribute('aria-hidden', 'true');
-      return;
-    }
-    pill.setAttribute('aria-hidden', 'false');
-    if (state === 'refreshing') {
-      pill.style.opacity = '1';
-      pill.style.transform = `translate3d(-50%, ${REST_Y}px, 0)`;
-      if (ic) ic.style.transform = '';
-      if (label) label.textContent = '正在刷新…';
-      return;
-    }
-    if (state === 'done') {
-      pill.style.opacity = '1';
-      pill.style.transform = `translate3d(-50%, ${REST_Y}px, 0)`;
-      if (ic) ic.style.transform = '';
-      if (label) label.textContent = '已刷新';
-      hideTimer = setTimeout(() => setPillVisual(0, 'hidden'), 420);
-      return;
-    }
-    const clamped = Math.max(0, Math.min(88, pull));
-    const progress = Math.min(1, clamped / THRESHOLD);
-    const y = HIDE_Y + progress * (REST_Y - HIDE_Y) + Math.max(0, clamped - THRESHOLD) * 0.45;
-    const opacity = Math.min(1, clamped / 16);
-    pill.style.opacity = String(opacity);
-    pill.style.transform = `translate3d(-50%, ${y.toFixed(1)}px, 0)`;
-    if (ic) ic.style.transform = `rotate(${Math.round(clamped * 5)}deg)`;
-    if (label) label.textContent = state === 'armed' ? '松手立即刷新' : '下拉刷新';
-  };
-
-  const triggerRefresh = async () => {
-    if (refreshing) return;
-    refreshing = true;
-    try { if (navigator.vibrate) navigator.vibrate(10); } catch {}
-    setPillVisual(THRESHOLD, 'refreshing');
-    const started = Date.now();
-    try {
-      await refreshCurrentPage({ source: 'ptr' });
-    } finally {
-      const elapsed = Date.now() - started;
-      if (elapsed < 280) {
-        await new Promise((r) => setTimeout(r, 280 - elapsed));
-      }
-      refreshing = false;
-      setPillVisual(0, 'done');
-    }
-  };
-
-  let fromMobileBar = false;
-
-  document.addEventListener('touchstart', (e) => {
-    active = false;
-    pulling = false;
-    fromMobileBar = false;
-    currentPull = 0;
-    if (!e.touches || e.touches.length !== 1) return;
-    if (!canStartPull(e.target)) return;
-    const el = toElement(e.target);
-    fromMobileBar = !!(el && el.closest && el.closest('.mobile-bar'));
-    startX = e.touches[0].clientX;
-    startY = e.touches[0].clientY;
-    active = true;
-  }, { passive: true });
-
-  document.addEventListener('touchmove', (e) => {
-    if (!active || refreshing || !e.touches || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - startX;
-    const dy = e.touches[0].clientY - startY;
-    if (!fromMobileBar && !isScrolledToTop(e.target)) {
-      if (pulling) setPillVisual(0, 'hidden');
-      active = false;
-      pulling = false;
-      currentPull = 0;
-      return;
-    }
-    if (!pulling) {
-      // Wait past micro-jitter deadzone before judging gesture direction on high-Hz touchscreens
-      if (dy < -10) {
-        active = false;
-        return;
-      }
-      if (Math.abs(dx) > 16 && Math.abs(dx) > Math.max(0, dy) * 1.15) {
-        active = false;
-        return;
-      }
-      if (dy < 12) return;
-      if (Math.abs(dx) > dy * 1.15) {
-        active = false;
-        return;
-      }
-      pulling = true;
-    }
-    if (dy <= 4) {
-      currentPull = 0;
-      pulling = false;
-      setPillVisual(0, 'hidden');
-      return;
-    }
-    currentPull = Math.min(88, (dy - 8) * 0.65);
-    setPillVisual(currentPull, currentPull >= THRESHOLD ? 'armed' : 'drag');
-  }, { passive: true });
-
-  const endPull = () => {
-    if (!active) return;
-    const wasPulling = pulling;
-    const pull = currentPull;
-    active = false;
-    pulling = false;
-    currentPull = 0;
-    if (!wasPulling) return;
-    if (pull >= THRESHOLD) {
-      triggerRefresh();
-    } else {
-      setPillVisual(0, 'hidden');
-    }
-  };
-
-  document.addEventListener('touchend', endPull, { passive: true });
-  document.addEventListener('touchcancel', () => {
-    if (pulling) setPillVisual(0, 'hidden');
-    active = false;
-    pulling = false;
-    currentPull = 0;
-  }, { passive: true });
-
-  return {
-    handleExternal(data) {
-      if (!data || refreshing || !booted || isOverlayOpen()) return;
-      if (data.phase === 'move') {
-        const p = Number(data.pull) || 0;
-        setPillVisual(p, p >= THRESHOLD ? 'armed' : 'drag');
-      } else if (data.phase === 'release') {
-        const p = Number(data.pull) || 0;
-        if (p >= THRESHOLD) triggerRefresh();
-        else setPillVisual(0, 'hidden');
-      } else if (data.phase === 'cancel') {
-        setPillVisual(0, 'hidden');
-      }
-    },
-  };
-}
-
 function renderMasterStatusLabel(ov) {
   const el = document.getElementById('masterVerLabel');
   if (!el || !ov || !ov.master_version) return;
@@ -1515,8 +1294,6 @@ async function main() {
     }
   });
 
-  const ptrController = initPullToRefresh();
-
   window.addEventListener('message', (e) => {
     if (e.origin !== window.location.origin || !e.data) return;
     if (e.data.type === 'omnipulse-navigate' && e.data.view) {
@@ -1525,8 +1302,6 @@ async function main() {
       navigatePath('/drive', true);
     } else if (e.data.type === 'omnipulse-drive-settings') {
       openDriveSettingsFromEmbed(e.data.mountId || '');
-    } else if (e.data.type === 'omnipulse-drive-ptr') {
-      ptrController.handleExternal(e.data);
     } else if (e.data.type === 'omnipulse-auth-expired') {
       markUnauthenticated();
     }
@@ -1551,41 +1326,16 @@ async function main() {
   if (btnCmd) btnCmd.onclick = openCommandPalette;
   const btnMobRefresh = document.getElementById('btnMobileRefresh');
   if (btnMobRefresh) {
-    let lpTimer = null;
-    let lpTriggered = false;
-    let lpStartX = 0;
-    let lpStartY = 0;
-    const cancelLongPress = () => {
-      if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
-    };
-    btnMobRefresh.addEventListener('pointerdown', (e) => {
-      if (e.button && e.button !== 0) return;
-      lpTriggered = false;
-      lpStartX = e.clientX;
-      lpStartY = e.clientY;
-      cancelLongPress();
-      lpTimer = setTimeout(() => {
-        lpTimer = null;
-        lpTriggered = true;
-        try { if (navigator.vibrate) navigator.vibrate(18); } catch {}
-        toast('正在重新加载整个应用…');
-        setTimeout(() => window.location.reload(), 120);
-      }, 650);
-    });
-    btnMobRefresh.addEventListener('pointermove', (e) => {
-      if (lpTimer && (Math.abs(e.clientX - lpStartX) > 10 || Math.abs(e.clientY - lpStartY) > 10)) {
-        cancelLongPress();
-      }
-    });
-    btnMobRefresh.addEventListener('pointerup', cancelLongPress);
-    btnMobRefresh.addEventListener('pointercancel', cancelLongPress);
-    btnMobRefresh.addEventListener('pointerleave', cancelLongPress);
-    btnMobRefresh.addEventListener('contextmenu', (e) => { e.preventDefault(); });
+    let lastTapAt = 0;
     btnMobRefresh.onclick = () => {
-      if (lpTriggered) {
-        lpTriggered = false;
+      const now = Date.now();
+      if (now - lastTapAt < 450) {
+        lastTapAt = 0;
+        toast('正在重新加载整个应用…');
+        setTimeout(() => window.location.reload(), 100);
         return;
       }
+      lastTapAt = now;
       refreshCurrentPage({ source: 'button' });
     };
   }
