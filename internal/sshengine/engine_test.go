@@ -291,23 +291,21 @@ func TestWorkspaceSandboxPreventsTraversal(t *testing.T) {
 	_ = buf
 }
 
-func TestLegacyLiveDataMigration(t *testing.T) {
-	base := t.TempDir()
-	legacyDir := filepath.Join(base, "shellpilot")
-	if err := os.MkdirAll(legacyDir, 0700); err != nil {
+func TestManagedIDMapAndLiveDataPreservation(t *testing.T) {
+	newDir := filepath.Join(t.TempDir(), "ssh")
+	if err := os.MkdirAll(newDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate live hostdzire layout: managed node + manual NAT host + mcp-http-auth + settings + __global__ chats
-	_ = os.WriteFile(filepath.Join(legacyDir, "hosts.json"), []byte(`[
-		{"id":"h_9lgnxd0p","name":"hostdzire","host":"127.0.0.1","port":22,"username":"root","authType":"key","group":"OmniPulse","managedBy":"omnipulse","managedNodeId":"node-12ccb8d0"},
+	// Simulate live hostdzire ssh data layout: managed-id-map + manual NAT host + mcp-http-auth + settings + chats
+	_ = os.WriteFile(filepath.Join(newDir, "managed-id-map.json"), []byte(`{"node-12ccb8d0":"h_9lgnxd0p"}`), 0600)
+	_ = os.WriteFile(filepath.Join(newDir, "manual-hosts.json"), []byte(`[
 		{"id":"h_o9tuhajr","name":"台湾hinet独角鲸","host":"tw.fuckip.me","port":27650,"username":"root","authType":"key","group":"nat小鸡","keyContent":"-----BEGIN TEST KEY-----"}
 	]`), 0600)
-	_ = os.WriteFile(filepath.Join(legacyDir, "mcp-http-auth.json"), []byte(`{"token":"tok_live_123","pathPrefix":"LivePrefix1234567890LivePrefix123456","allowedDomains":["https://vps.hanling.me"]}`), 0600)
-	_ = os.WriteFile(filepath.Join(legacyDir, "settings.json"), []byte(`{"mcpEnabled":true,"mcpHostIds":["h_9lgnxd0p","h_o9tuhajr"]}`), 0600)
-	_ = os.WriteFile(filepath.Join(legacyDir, "chats.json"), []byte(`{"__global__":[{"id":"c1","title":"旧对话","createdAt":1,"updatedAt":2,"messages":[{"role":"user","content":"hi"}]}]}`), 0600)
-	_ = os.WriteFile(filepath.Join(legacyDir, "terminal-history.json"), []byte(`{"h_9lgnxd0p":["uptime","df -h"]}`), 0600)
+	_ = os.WriteFile(filepath.Join(newDir, "mcp-http-auth.json"), []byte(`{"token":"tok_live_123","pathPrefix":"LivePrefix1234567890LivePrefix123456","allowedDomains":["https://vps.hanling.me"]}`), 0600)
+	_ = os.WriteFile(filepath.Join(newDir, "settings.json"), []byte(`{"mcpEnabled":true,"mcpHostIds":["h_9lgnxd0p","h_o9tuhajr"]}`), 0600)
+	_ = os.WriteFile(filepath.Join(newDir, "chats.json"), []byte(`{"__global__":[{"id":"c1","title":"旧对话","createdAt":1,"updatedAt":2,"messages":[{"role":"user","content":"hi"}]}]}`), 0600)
+	_ = os.WriteFile(filepath.Join(newDir, "terminal-history.json"), []byte(`{"h_9lgnxd0p":["uptime","df -h"]}`), 0600)
 
-	newDir := filepath.Join(base, "ssh")
 	eng, err := New(newDir, "test-secret", ManagedHostHooks{
 		ListNodes: func() []ManagedNodeInfo {
 			return []ManagedNodeInfo{
@@ -316,7 +314,7 @@ func TestLegacyLiveDataMigration(t *testing.T) {
 		},
 	}, nil)
 	if err != nil {
-		t.Fatalf("New with legacy migration: %v", err)
+		t.Fatalf("New with live ssh data: %v", err)
 	}
 
 	hosts := eng.ListHosts()
@@ -753,23 +751,15 @@ func TestMultiChatConcurrentIsolationAndContextBudgetAndAutoTitle(t *testing.T) 
 	}
 }
 
-func TestLegacyShellPilotPromptMigrationAndOmniPulseContext(t *testing.T) {
+func TestDefaultSystemPromptAndOmniPulseContext(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "ssh")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	legacySettings := `{"systemPrompt":"你是 ShellPilot，一个严谨的 Linux VPS 运维助手。用简体中文回答，回答简洁、直接给出可执行的方案。执行任何命令前，先用一句话说明目的。优先使用只读命令诊断问题；修改配置、重启服务、删除文件等有风险的操作，必须先向用户确认再执行。"}`
-	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(legacySettings), 0600); err != nil {
-		t.Fatal(err)
-	}
-
 	eng, err := New(dir, "prompt-test", ManagedHostHooks{}, nil)
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
 	gotPrompt := stringVal(eng.GetSettingsRaw()["systemPrompt"])
-	if strings.Contains(gotPrompt, "ShellPilot") || !strings.Contains(gotPrompt, "OmniPulse") {
-		t.Fatalf("expected legacy ShellPilot default prompt to migrate to OmniPulse prompt, got: %s", gotPrompt)
+	if !strings.Contains(gotPrompt, "OmniPulse") {
+		t.Fatalf("expected default prompt to reference OmniPulse, got: %s", gotPrompt)
 	}
 
 	// Custom user prompt must NOT be overwritten on reload.

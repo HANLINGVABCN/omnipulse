@@ -237,29 +237,17 @@ type NodeCapabilities struct {
 }
 
 // UnmarshalJSON defaults Sites and Docker to true for legacy records created before
-// those two fields existed in NodeCapabilities JSON, and silently reads legacy SSH keys.
+// those two fields existed in NodeCapabilities JSON.
 func (c *NodeCapabilities) UnmarshalJSON(data []byte) error {
 	type alias NodeCapabilities
-	aux := struct {
-		alias
-		SSH    *bool `json:"ssh"`
-		Legacy *bool `json:"shellpilot"`
-	}{
-		alias: alias{
-			Sites:  true,
-			Docker: true,
-		},
+	aux := alias{
+		Sites:  true,
+		Docker: true,
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	res := NodeCapabilities(aux.alias)
-	if aux.SSH != nil {
-		res.SSH = *aux.SSH
-	} else if aux.Legacy != nil {
-		res.SSH = *aux.Legacy
-	}
-	*c = res
+	*c = NodeCapabilities(aux)
 	return nil
 }
 
