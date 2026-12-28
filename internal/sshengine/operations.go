@@ -33,7 +33,7 @@ func ToolSchemas() []map[string]any {
 		}
 	}
 	return []map[string]any{
-		add("vps_list", "列出已授权主机，不包含凭据；优先使用返回的 ID", map[string]any{}, []string{}),
+		add("vps_list", "列出已授权主机（含实时在线状态、Mesh IP、当前路由及 WSS/Mesh RTT 延迟，不包含凭据）；优先使用返回的 ID", map[string]any{}, []string{}),
 		add("vps_exec", "执行命令，返回退出码、stdout、stderr和截断状态。修改操作受权限策略控制", map[string]any{
 			"host":      hostProp,
 			"command":   map[string]any{"type": "string"},
@@ -386,6 +386,27 @@ func (tc *ToolContext) Call(ctx context.Context, name string, args map[string]an
 				online = true
 			}
 			item["online"] = online
+			if h.IsSelf {
+				item["isSelf"] = true
+			}
+			if h.PublicIPv6 != "" && h.PublicIPv6 != h.Host {
+				item["publicIpv6"] = h.PublicIPv6
+			}
+			if h.MeshIP != "" {
+				item["meshIp"] = h.MeshIP
+			}
+			if h.ActiveRoute != "" {
+				item["activeRoute"] = h.ActiveRoute
+			}
+			if h.WSSRTTMs > 0 {
+				item["wssRttMs"] = h.WSSRTTMs
+			}
+			if h.MeshRTTMs > 0 {
+				item["meshRttMs"] = h.MeshRTTMs
+			}
+			if h.MeshConnType != "" {
+				item["meshConnType"] = h.MeshConnType
+			}
 			if last := tc.Engine.probes.Last(h.ID); last != nil {
 				if last.OS != "" {
 					item["os"] = last.OS
@@ -619,6 +640,9 @@ func (tc *ToolContext) readFile(ctx context.Context, host HostConfig, args map[s
 	if !validRemotePath(p) {
 		return nil, errors.New("请提供有效的远程绝对路径")
 	}
+	if tc.Source == "ai" && IsBlockedSecretFilePath(p) {
+		return nil, errors.New("安全策略禁止 AI 直接读取私钥或系统口令等敏感凭据文件")
+	}
 	offset := intArg(args, "offset", 0, 0, 1<<30)
 	limit := intArg(args, "limit", 16*1024, 1, maxOutputLimit)
 	qp := shq(p)
@@ -660,6 +684,9 @@ func (tc *ToolContext) previewFile(ctx context.Context, host HostConfig, args ma
 	}
 	if !validRemotePath(p) {
 		return nil, errors.New("请提供有效的远程绝对路径")
+	}
+	if tc.Source == "ai" && IsBlockedSecretFilePath(p) {
+		return nil, errors.New("安全策略禁止 AI 直接读取私钥或系统口令等敏感凭据文件")
 	}
 	content, ok := args["content"].(string)
 	if !ok {

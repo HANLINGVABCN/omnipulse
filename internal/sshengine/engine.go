@@ -257,6 +257,13 @@ func (e *Engine) ListHosts() []HostConfig {
 				Managed:       true,
 				ManagedNodeID: n.NodeID,
 				Online:        &online,
+				PublicIPv6:    strings.TrimSpace(n.PublicIPv6),
+				MeshIP:        strings.TrimSpace(n.MeshIP),
+				ActiveRoute:   strings.TrimSpace(n.ActiveRoute),
+				WSSRTTMs:      n.WSSRTTMs,
+				MeshRTTMs:     n.MeshRTTMs,
+				MeshConnType:  strings.TrimSpace(n.MeshConnType),
+				IsSelf:        n.IsSelf,
 			})
 			seenIDs[hostID] = true
 			seenIDs[n.NodeID] = true

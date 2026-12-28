@@ -785,11 +785,22 @@ func TestLegacyShellPilotPromptMigrationAndOmniPulseContext(t *testing.T) {
 	}
 
 	// Verify buildAgentSystemPrompt injects OmniPulse platform background, mode rules, and workspace sandbox info.
-	fullPrompt := eng.buildAgentSystemPrompt(eng.GetSettingsRaw(), "full", eng.WorkspaceStatus(), `[{"id":"h1","access":"omnipulse-agent"}]`)
-	for _, want := range []string{"OmniPulse", "omnipulse-agent", "完全托管（full）", "本机独立工作区状态"} {
+	fullPrompt := eng.buildAgentSystemPrompt(eng.GetSettingsRaw(), "full", eng.WorkspaceStatus(), `[{"id":"h1","access":"omnipulse-agent"}]`, "2026-12-28 08:00 +0800", 1, 0)
+	for _, want := range []string{"OmniPulse", "omnipulse-agent", "完全托管（full）", "本机独立工作区状态", "wssRttMs", "easytier-cli", "严禁读取或打印"} {
 		if !strings.Contains(fullPrompt, want) {
 			t.Fatalf("expected %q in built system prompt, got:\n%s", want, fullPrompt)
 		}
+	}
+	if strings.Contains(fullPrompt, "【轮次收敛提醒】") {
+		t.Fatalf("did not expect step convergence reminder on step 1")
+	}
+	step12Prompt := eng.buildAgentSystemPrompt(eng.GetSettingsRaw(), "full", eng.WorkspaceStatus(), `[]`, "2026-12-28 08:00 +0800", 12, 0)
+	if !strings.Contains(step12Prompt, "【轮次收敛提醒】") {
+		t.Fatalf("expected soft convergence reminder on step 12, got:\n%s", step12Prompt)
+	}
+	finalPrompt := eng.buildAgentSystemPrompt(eng.GetSettingsRaw(), "full", eng.WorkspaceStatus(), `[]`, "2026-12-28 08:00 +0800", 20, 20)
+	if !strings.Contains(finalPrompt, "最后一轮（第 20/20 轮）") {
+		t.Fatalf("expected final-step wrap-up reminder, got:\n%s", finalPrompt)
 	}
 }
 
@@ -913,5 +924,129 @@ func TestWorkspaceAttachmentsAndManualCompact(t *testing.T) {
 	st := eng.AgentStatus(cid)
 	if cs, _ := st["contextState"].(map[string]any); boolArg(cs, "trimmed", true) {
 		t.Fatalf("expected contextState.trimmed cleared after manual compact, got %+v", cs)
+	}
+}
+
+func TestVPSListTransportTelemetryAndSecretGuardrails(t *testing.T) {
+	eng, err := New(t.TempDir(), "telemetry-test", ManagedHostHooks{
+		ListNodes: func() []ManagedNodeInfo {
+			return []ManagedNodeInfo{
+				{
+					NodeID:       "node-self",
+					Alias:        "hostdzire",
+					Group:        "Core",
+					Status:       "online",
+					SSHPort:      27814,
+					SSHUser:      "root",
+					PublicIPv4:   "23.80.82.238",
+					PublicIPv6:   "2607:f5b4::1",
+					MeshIP:       "10.66.0.3",
+					ActiveRoute:  "mesh:10.66.0.3",
+					WSSRTTMs:     0.4,
+					MeshRTTMs:    0.2,
+					MeshConnType: "local",
+					IsSelf:       true,
+					AgentOnline:  true,
+				},
+				{
+					NodeID:       "node-hk",
+					Alias:        "tamago香港",
+					Group:        "HK",
+					Status:       "online",
+					SSHPort:      22,
+					SSHUser:      "root",
+					PublicIPv4:   "112.119.58.117",
+					MeshIP:       "10.66.0.4",
+					ActiveRoute:  "mesh:10.66.0.4",
+					WSSRTTMs:     154.6,
+					MeshRTTMs:    149.8,
+					MeshConnType: "p2p",
+					AgentOnline:  true,
+				},
+			}
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tc := &ToolContext{
+		Engine: eng,
+		Scope:  []string{"node-self", "node-hk"},
+		Mode:   "full",
+		Source: "ai",
+	}
+	res, err := tc.Call(t.Context(), "vps_list", map[string]any{})
+	if err != nil {
+		t.Fatalf("vps_list failed: %v", err)
+	}
+	hosts, ok := res["hosts"].([]map[string]any)
+	if !ok || len(hosts) != 2 {
+		t.Fatalf("expected 2 hosts, got %#v", res["hosts"])
+	}
+	byName := map[string]map[string]any{}
+	for _, h := range hosts {
+		byName[stringVal(h["name"])] = h
+	}
+	self := byName["hostdzire"]
+	if self["isSelf"] != true || self["meshIp"] != "10.66.0.3" || self["meshConnType"] != "local" || self["publicIpv6"] != "2607:f5b4::1" {
+		t.Fatalf("unexpected hostdzire telemetry: %#v", self)
+	}
+	hk := byName["tamago香港"]
+	if hk["meshIp"] != "10.66.0.4" || hk["activeRoute"] != "mesh:10.66.0.4" || hk["meshRttMs"] != 149.8 || hk["wssRttMs"] != 154.6 || hk["meshConnType"] != "p2p" {
+		t.Fatalf("unexpected tamago香港 telemetry: %#v", hk)
+	}
+
+	// Blocked secret files must fail immediately for AI vps_read_file.
+	for _, blocked := range []string{"/etc/shadow", "/root/.ssh/id_ed25519", "/opt/omnipulse/data/ssh/.secret.key", "/etc/omnipulse/master.key"} {
+		if !IsBlockedSecretFilePath(blocked) {
+			t.Fatalf("expected %q to be blocked", blocked)
+		}
+		if _, err := tc.Call(t.Context(), "vps_read_file", map[string]any{"host": "node-self", "path": blocked}); err == nil {
+			t.Fatalf("expected vps_read_file to reject %q for AI", blocked)
+		}
+	}
+	for _, allowed := range []string{"/etc/hosts", "/root/.ssh/id_ed25519.pub", "/root/.ssh/config", "/etc/nginx/nginx.conf"} {
+		if IsBlockedSecretFilePath(allowed) {
+			t.Fatalf("expected %q to be allowed", allowed)
+		}
+	}
+
+	// RedactSecretsForAI must scrub YAML/JSON/CLI/PEM secrets while leaving benign token counters & booleans intact.
+	sample := `# OmniPulse Bootstrap Config
+node_id: "node-a5fc2576"
+master:
+  url: "wss://vps.hanling.me/ws/agent"
+  secret: "47352e4e6d74312b480fce082cae731e4181d1984b06897ae012b32e8158a1c6"
+  password_auth: false
+  max_tokens: 4096
+  prompt_tokens: 12345
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload.sig
+cmd: --token=superSecretToken123 --api-key myApiKey9999
+-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+-----END OPENSSH PRIVATE KEY-----`
+
+	redacted := RedactSecretsForAI(sample)
+	for _, leaked := range []string{"47352e4e6d74312b", "eyJhbGciOiJIUzI1NiJ9", "superSecretToken123", "myApiKey9999", "b3BlbnNzaC1rZXktdjE"} {
+		if strings.Contains(redacted, leaked) {
+			t.Fatalf("secret %q leaked after redaction:\n%s", leaked, redacted)
+		}
+	}
+	for _, keep := range []string{`node_id: "node-a5fc2576"`, `wss://vps.hanling.me/ws/agent`, `secret: "[REDACTED]"`, `password_auth: false`, `max_tokens: 4096`, `prompt_tokens: 12345`, `[REDACTED PRIVATE KEY]`} {
+		if !strings.Contains(redacted, keep) {
+			t.Fatalf("expected %q preserved after redaction:\n%s", keep, redacted)
+		}
+	}
+
+	// RedactPayloadForAI must scrub nested batch stdout without breaking structured metadata.
+	batchPayload := RedactPayloadForAI(map[string]any{
+		"results": []map[string]any{
+			{"hostId": "h1", "exitCode": 0, "stdout": `secret: "abcd1234efgh5678"`},
+		},
+	}).(map[string]any)
+	rows := batchPayload["results"].([]map[string]any)
+	if rows[0]["stdout"] != `secret: "[REDACTED]"` || rows[0]["hostId"] != "h1" {
+		t.Fatalf("unexpected batch redaction result: %#v", rows)
 	}
 }

@@ -19,6 +19,11 @@ type ManagedNodeInfo struct {
 	SSHUser       string
 	PublicIPv4    string
 	PublicIPv6    string
+	MeshIP        string
+	ActiveRoute   string
+	WSSRTTMs      float64
+	MeshRTTMs     float64
+	MeshConnType  string
 	SysMetrics    *protocol.SysMetrics
 	IsSelf        bool
 	AgentOnline   bool
@@ -43,6 +48,13 @@ type HostConfig struct {
 	Managed       bool     `json:"managed,omitempty"`
 	ManagedNodeID string   `json:"managedNodeId,omitempty"`
 	Online        *bool    `json:"online,omitempty"`
+	PublicIPv6    string   `json:"publicIpv6,omitempty"`
+	MeshIP        string   `json:"meshIp,omitempty"`
+	ActiveRoute   string   `json:"activeRoute,omitempty"`
+	WSSRTTMs      float64  `json:"wssRttMs,omitempty"`
+	MeshRTTMs     float64  `json:"meshRttMs,omitempty"`
+	MeshConnType  string   `json:"meshConnType,omitempty"`
+	IsSelf        bool     `json:"isSelf,omitempty"`
 	CreatedAt     int64    `json:"createdAt,omitempty"`
 }
 
@@ -72,6 +84,27 @@ func (h HostConfig) PublicHost() map[string]any {
 	}
 	if h.Online != nil {
 		out["online"] = *h.Online
+	}
+	if h.IsSelf {
+		out["isSelf"] = true
+	}
+	if h.PublicIPv6 != "" && h.PublicIPv6 != h.Host {
+		out["publicIpv6"] = h.PublicIPv6
+	}
+	if h.MeshIP != "" {
+		out["meshIp"] = h.MeshIP
+	}
+	if h.ActiveRoute != "" {
+		out["activeRoute"] = h.ActiveRoute
+	}
+	if h.WSSRTTMs > 0 {
+		out["wssRttMs"] = h.WSSRTTMs
+	}
+	if h.MeshRTTMs > 0 {
+		out["meshRttMs"] = h.MeshRTTMs
+	}
+	if h.MeshConnType != "" {
+		out["meshConnType"] = h.MeshConnType
 	}
 	return out
 }

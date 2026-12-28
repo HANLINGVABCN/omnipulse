@@ -39,6 +39,13 @@ func (s *Server) newNativeSSHEngine() *sshengine.Engine {
 			if err != nil {
 				return nil
 			}
+			meshNodes, _ := s.store.ListMeshNodes()
+			meshIPByID := make(map[string]string, len(meshNodes))
+			for _, mn := range meshNodes {
+				if mn.Enabled && mn.Status == "running" && strings.TrimSpace(mn.MeshIP) != "" {
+					meshIPByID[mn.NodeID] = strings.TrimSpace(mn.MeshIP)
+				}
+			}
 			out := make([]sshengine.ManagedNodeInfo, 0, len(nodes))
 			for _, n := range nodes {
 				if n.NodeType == "proxy" || !n.Capabilities.SSH {
@@ -48,7 +55,17 @@ func (s *Server) newNativeSSHEngine() *sshengine.Engine {
 				if len(n.Tags) > 0 && strings.TrimSpace(n.Tags[0]) != "" {
 					grp = strings.TrimSpace(n.Tags[0])
 				}
-				out = append(out, sshengine.ManagedNodeInfo{
+				online := s.hub.IsNodeOnline(n.ID)
+				meshIP := meshIPByID[n.ID]
+				activeRoute := s.hub.LastSSHRoute(n.ID)
+				if activeRoute == "" && online {
+					if s.hub.ShouldPreferMeshForSSH(n.ID) && meshIP != "" {
+						activeRoute = "mesh:" + meshIP
+					} else {
+						activeRoute = "agent-tunnel"
+					}
+				}
+				info := sshengine.ManagedNodeInfo{
 					NodeID:        n.ID,
 					Alias:         n.Alias,
 					Group:         grp,
@@ -58,10 +75,21 @@ func (s *Server) newNativeSSHEngine() *sshengine.Engine {
 					SSHUser:       n.SSHUser,
 					PublicIPv4:    n.PublicIPv4,
 					PublicIPv6:    n.PublicIPv6,
+					MeshIP:        meshIP,
+					ActiveRoute:   activeRoute,
 					SysMetrics:    n.SysMetrics,
-					AgentOnline:   s.hub.IsNodeOnline(n.ID),
+					AgentOnline:   online,
 					LastHeartbeat: n.LastHeartbeatAt,
-				})
+				}
+				if tm := s.hub.NodeTransportMetricsSnapshot(n.ID); tm != nil {
+					info.WSSRTTMs = tm.WSSRTTMs
+					info.MeshRTTMs = tm.MeshRTTMs
+					info.MeshConnType = tm.MeshConnType
+					if tm.MeshConnType == "local" {
+						info.IsSelf = true
+					}
+				}
+				out = append(out, info)
 			}
 			return out
 		},

@@ -1682,7 +1682,7 @@ func (e *Engine) CompactChat(ctx context.Context, key, chatID string) (map[strin
 	}, nil
 }
 
-func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, wsSnap map[string]any, hostJSON string) string {
+func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, wsSnap map[string]any, hostJSON string, nowStr string, step int, maxSteps int) string {
 	sysPrompt := strings.TrimSpace(stringVal(settings["systemPrompt"]))
 	if sysPrompt == "" {
 		sysPrompt = defaultSystemPrompt
@@ -1691,7 +1691,9 @@ func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, ws
 	if masterHost == "" {
 		masterHost = "master"
 	}
-	nowStr := time.Now().Format("2006-01-02 15:04:05 -0700")
+	if strings.TrimSpace(nowStr) == "" {
+		nowStr = time.Now().Format("2006-01-02 15:04 -0700")
+	}
 
 	var sb strings.Builder
 	sb.WriteString(sysPrompt)
@@ -1701,8 +1703,13 @@ func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, ws
 	sb.WriteString("；当前中枢时间：")
 	sb.WriteString(nowStr)
 	sb.WriteString("）。\n")
-	sb.WriteString("- 节点接入机制：主机列表中 access=\"omnipulse-agent\" 表示受 OmniPulse Agent 托管，经中枢加密反向隧道 / EasyTier Mesh 免密直连（支持家宽、NAT、WSL2、Android Termux 等无公网入站端口环境）；access=\"direct-ssh\" 表示直接通过 SSH 管理的外部/NAT 主机。\n")
-	sb.WriteString("- 工具与执行规范：多机巡检优先用 vps_metrics_batch / vps_exec_batch 并行执行（最多 64 台），单机排障用 vps_diagnose / vps_logs，改配置文件用 vps_read_file + vps_write_file（支持自动备份与 diff 校验）；编写多目标探测/测速脚本时务必并发执行（如 Python ThreadPoolExecutor/asyncio + 合理短超时），严禁串行循环逐台干等；探测工具存在性优先直接执行或用 command -v 避免无意义的退出码 1。\n")
+	sb.WriteString("- 节点接入与实时拓扑：主机列表中 access=\"omnipulse-agent\" 表示受 OmniPulse Agent 托管，经中枢加密反向隧道 / EasyTier Mesh 免密直连（支持家宽、NAT、WSL2、Android Termux 等无公网入站端口环境）；access=\"direct-ssh\" 表示直接通过 SSH 管理的外部/NAT 主机。字段 isSelf=true 表示中枢控制节点本机；meshIp 为 EasyTier 虚拟内网 IP；activeRoute、wssRttMs、meshRttMs、meshConnType（local/p2p/relay）为中枢持续采集的实时链路状态与延迟（ms）。\n")
+	sb.WriteString("- 工具与执行规范：多机巡检优先用 vps_metrics_batch / vps_exec_batch 并行执行（最多 64 台），单机排障用 vps_diagnose / vps_logs，改配置文件用 vps_read_file + vps_write_file（支持自动备份与 diff 校验）。\n")
+	sb.WriteString("- 高效收敛与止损纪律（重要）：\n")
+	sb.WriteString("  1. 查延迟/连通性时，优先直接使用主机列表中已有的 wssRttMs / meshRttMs / meshIp / meshConnType / activeRoute；仅在需要补充公网 ICMP/TCP 或 direct-ssh 节点实测时，写 1 条并发脚本（ThreadPoolExecutor/asyncio + 合理短超时，严禁串行循环）一次性测完，切勿重复写同类脚本、不要写完脚本却不用、不要重复跑两遍测速。\n")
+	sb.WriteString("  2. 常规查询、巡检、测延迟尽量在 1–4 步内完成并直接给出清晰结论；遇到家宽 NAT 无入站、防火墙屏蔽公网端口、容器/Termux 无 et0 网卡等正常拓扑差异，结合主机列表字段直接说明即可，除非用户明确要求排障，严禁为单个节点层层深挖无关配置。\n")
+	sb.WriteString("  3. 环境常识与防刷屏：EasyTier CLI 位于 /var/lib/omnipulse/bin/easytier-cli（不在默认 $PATH）；查 nftables 防火墙只查具体 chain（如 nft list chain inet meshguard input），严禁执行 nft list ruleset 或 nft list table 倾倒全量黑名单；探测命令存在性优先直接执行或用 command -v 避免无意义的退出码 1。\n")
+	sb.WriteString("  4. 安全红线：严禁读取或打印 agent.yaml、master.yaml、.secret.key、SSH 私钥、/etc/shadow 等凭据或密钥文件内容。\n")
 
 	sb.WriteString("\n【当前会话审批与执行策略（最高优先级）】\n")
 	switch mode {
@@ -1728,7 +1735,7 @@ func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, ws
 		sb.WriteString(netDesc)
 		sb.WriteString("）。沙箱内 /workspace 映射宿主机目录 ")
 		sb.WriteString(stringVal(wsSnap["directory"]))
-		sb.WriteString("。无需在工作区与中枢主机重复探测工具；临时脚本、数据处理与无特权网络探测（如 TCP/HTTP）优先在工作区执行，不要往宿主机 /tmp 写临时脚本（仅在需要宿主机特权/ICMP raw socket 或操作宿主机本地服务时才在中枢节点执行）。\n")
+		sb.WriteString("。无需在工作区与中枢主机重复探测工具；临时脚本、数据处理与网络探测（TCP/HTTP，以及宿主机开启无特权 ping_group_range 后的 ICMP ping）优先在工作区执行，不要往宿主机 /tmp 写临时脚本；若沙箱内 ping 报 Operation not permitted，直接改由中枢节点执行，切勿重复试错。\n")
 	} else {
 		sb.WriteString("- 当前未启用（如需使用可提醒用户在「工作区」配置页启用）。\n")
 	}
@@ -1752,6 +1759,11 @@ func (e *Engine) buildAgentSystemPrompt(settings map[string]any, mode string, ws
 	}
 	if boolArg(settings, "autoMemory", true) {
 		sb.WriteString("\n（如需通过 remember_memory 保存新记忆，仅记录长期稳定的架构约定、角色分工与用户偏好，不要记录瞬时负载指标。）")
+	}
+	if maxSteps > 0 && step >= maxSteps {
+		sb.WriteString(fmt.Sprintf("\n\n【轮次收敛提醒】当前已是最后一轮（第 %d/%d 轮），请不要再发起工具调用，立即基于已收集的事实汇总清晰结论回复用户。", step, maxSteps))
+	} else if step >= 12 && (step == 12 || step%6 == 0) {
+		sb.WriteString(fmt.Sprintf("\n\n【轮次收敛提醒】本轮对话已连续执行 %d 轮工具调用。若现有信息已足以回答用户核心问题，请立即停止进一步试探并汇总输出；仅当核心目标尚未达成且确有必要时才继续精准调用。", step))
 	}
 	return sb.String()
 }
@@ -1823,6 +1835,11 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 		e.BroadcastAll(ev)
 	}
 
+	turnNowStr := time.Now().Format("2006-01-02 15:04 -0700")
+	hostListRes, _ := tc.Call(ctx, "vps_list", map[string]any{})
+	hostJSON := mustJSON(hostListRes["hosts"])
+	hostsDirty := false
+
 	for step := 1; maxSteps == 0 || step <= maxSteps; step++ {
 		if ctx.Err() != nil {
 			return errors.New("任务已停止；已开始的远程操作请用诊断工具确认实际状态")
@@ -1834,9 +1851,12 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 			"maxSteps": maxSteps,
 			"phase":    "thinking",
 		})
-		hostListRes, _ := tc.Call(ctx, "vps_list", map[string]any{})
-		hostJSON := mustJSON(hostListRes["hosts"])
-		sysText := e.buildAgentSystemPrompt(settings, tc.Mode, wsSnap, hostJSON)
+		if hostsDirty {
+			hostListRes, _ = tc.Call(ctx, "vps_list", map[string]any{})
+			hostJSON = mustJSON(hostListRes["hosts"])
+			hostsDirty = false
+		}
+		sysText := e.buildAgentSystemPrompt(settings, tc.Mode, wsSnap, hostJSON, turnNowStr, step, maxSteps)
 		// Only attach raw image base64 parts on step 1 to avoid re-sending large images on subsequent tool rounds.
 		var stepImages []map[string]any
 		if step == 1 && len(attImageParts) > 0 {
@@ -1990,6 +2010,9 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 				}
 			} else {
 				toolRes, toolErr = tc.Call(ctx, tName, parsedArgs)
+				if toolErr == nil && tName == "vps_add_host" {
+					hostsDirty = true
+				}
 			}
 
 			isErr := toolErr != nil
@@ -2003,9 +2026,11 @@ func (e *Engine) runAgentLoop(ctx context.Context, chatID string, job ChatJob, p
 			}
 			var payload any = toolRes
 			if toolErr != nil {
-				payload = map[string]any{"error": toolErr.Error()}
+				payload = map[string]any{"error": RedactSecretsForAI(toolErr.Error())}
 			} else if arr, ok := toolRes["_rawArray"]; ok {
 				payload = arr
+			} else {
+				payload = RedactPayloadForAI(toolRes)
 			}
 			textOut := mustJSON(payload)
 			e.BroadcastAll(map[string]any{
