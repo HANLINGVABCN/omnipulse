@@ -892,9 +892,9 @@ function initPullToRefresh() {
   if (!pill) return { handleExternal: () => {} };
   const ic = pill.querySelector('.op-ptr-ic');
   const label = pill.querySelector('.op-ptr-label');
-  const THRESHOLD = 56;
-  const REST_Y = 12;
-  const HIDE_Y = -56;
+  const THRESHOLD = 42;
+  const REST_Y = 56;
+  const HIDE_Y = -48;
 
   let active = false;
   let pulling = false;
@@ -906,6 +906,8 @@ function initPullToRefresh() {
 
   const isEnabledViewport = () =>
     window.matchMedia && window.matchMedia('(max-width: 820px), (hover: none) and (pointer: coarse), (display-mode: standalone)').matches;
+
+  const toElement = (node) => (node && node.nodeType === 1 ? node : node?.parentElement || null);
 
   const isOverlayOpen = () => {
     const ids = ['loginModal', 'modalRoot', 'cmdPaletteRoot', 'sideBackdrop', 'sideFocusDropdown'];
@@ -922,19 +924,19 @@ function initPullToRefresh() {
   };
 
   const isScrolledToTop = (target) => {
-    if ((window.scrollY || window.pageYOffset || 0) > 1) return false;
-    if (document.documentElement && document.documentElement.scrollTop > 1) return false;
-    if (document.body && document.body.scrollTop > 1) return false;
+    if ((window.scrollY || window.pageYOffset || 0) > 2) return false;
+    if (document.documentElement && document.documentElement.scrollTop > 2) return false;
+    if (document.body && document.body.scrollTop > 2) return false;
     const se = document.scrollingElement;
-    if (se && se.scrollTop > 1) return false;
-    if (viewHost && viewHost.scrollTop > 1) return false;
+    if (se && se.scrollTop > 2) return false;
+    if (viewHost && viewHost.scrollTop > 2) return false;
     if (activeView === 'ipcare') {
       const iv = paneIPCare?.querySelector('.ipcare-view');
-      if (iv && iv.scrollTop > 1) return false;
+      if (iv && iv.scrollTop > 2) return false;
     }
-    let el = target && target.nodeType === 1 ? target : target?.parentElement;
+    let el = toElement(target);
     while (el) {
-      if (el.scrollTop > 1) return false;
+      if (el.scrollTop > 2) return false;
       el = el.parentElement;
     }
     return true;
@@ -942,15 +944,16 @@ function initPullToRefresh() {
 
   const canStartPull = (target) => {
     if (!booted || refreshing || !isEnabledViewport() || isOverlayOpen()) return false;
-    if (!target || typeof target.closest !== 'function') return false;
+    const el = toElement(target);
+    if (!el || typeof el.closest !== 'function') return false;
     // Top mobile header bar always acts as a reliable pull handle even over SSH terminal / Drive iframe
-    if (target.closest('.mobile-bar')) {
-      return !target.closest('button, a, input, select');
+    if (el.closest('.mobile-bar')) {
+      return !el.closest('button, a, input, select');
     }
-    if (target.closest('.xterm, .terminal-el, .terminal-keyboard, .workspace-terminal, .fm-editor, .cm-editor, .uplot, input, textarea, select, [contenteditable="true"], [data-no-ptr], iframe')) {
+    if (el.closest('.xterm, .terminal-el, .terminal-keyboard, .workspace-terminal, .fm-editor, .cm-editor, .uplot, input, textarea, select, [contenteditable="true"], [data-no-ptr], iframe')) {
       return false;
     }
-    return isScrolledToTop(target);
+    return isScrolledToTop(el);
   };
 
   const setPillVisual = (pull, state) => {
@@ -983,12 +986,13 @@ function initPullToRefresh() {
       hideTimer = setTimeout(() => setPillVisual(0, 'hidden'), 420);
       return;
     }
-    const clamped = Math.max(0, Math.min(92, pull));
-    const y = Math.min(54, HIDE_Y + clamped * 1.18);
-    const opacity = Math.min(1, clamped / 26);
+    const clamped = Math.max(0, Math.min(88, pull));
+    const progress = Math.min(1, clamped / THRESHOLD);
+    const y = HIDE_Y + progress * (REST_Y - HIDE_Y) + Math.max(0, clamped - THRESHOLD) * 0.45;
+    const opacity = Math.min(1, clamped / 16);
     pill.style.opacity = String(opacity);
     pill.style.transform = `translate3d(-50%, ${y.toFixed(1)}px, 0)`;
-    if (ic) ic.style.transform = `rotate(${Math.round(clamped * 3.8)}deg)`;
+    if (ic) ic.style.transform = `rotate(${Math.round(clamped * 5)}deg)`;
     if (label) label.textContent = state === 'armed' ? '松手立即刷新' : '下拉刷新';
   };
 
@@ -1019,7 +1023,8 @@ function initPullToRefresh() {
     currentPull = 0;
     if (!e.touches || e.touches.length !== 1) return;
     if (!canStartPull(e.target)) return;
-    fromMobileBar = !!e.target?.closest?.('.mobile-bar');
+    const el = toElement(e.target);
+    fromMobileBar = !!(el && el.closest && el.closest('.mobile-bar'));
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
     active = true;
@@ -1037,21 +1042,29 @@ function initPullToRefresh() {
       return;
     }
     if (!pulling) {
-      if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 0.85) {
+      // Wait past micro-jitter deadzone before judging gesture direction on high-Hz touchscreens
+      if (dy < -10) {
         active = false;
         return;
       }
-      if (dy < 14) return;
+      if (Math.abs(dx) > 16 && Math.abs(dx) > Math.max(0, dy) * 1.15) {
+        active = false;
+        return;
+      }
+      if (dy < 12) return;
+      if (Math.abs(dx) > dy * 1.15) {
+        active = false;
+        return;
+      }
       pulling = true;
     }
-    if (dy <= 0) {
+    if (dy <= 4) {
       currentPull = 0;
       pulling = false;
-      active = false;
       setPillVisual(0, 'hidden');
       return;
     }
-    currentPull = Math.min(92, Math.pow(dy - 12, 0.82) * 2.15);
+    currentPull = Math.min(88, (dy - 8) * 0.65);
     setPillVisual(currentPull, currentPull >= THRESHOLD ? 'armed' : 'drag');
   }, { passive: true });
 

@@ -671,12 +671,15 @@
    avoid locking non-embed pages to 100dvh, and keep pull-to-refresh handled uniformly by the app shell */
 @media (max-width: 820px), (hover: none) and (pointer: coarse), (display-mode: standalone) {
   html,
-  body {
-    overscroll-behavior-y: none;
-  }
+  body,
   .view-host,
-  .view-pane.embed-pane {
-    overscroll-behavior-y: contain;
+  .view-pane.embed-pane,
+  .ipcare-view,
+  .op-ssh-wb .home-wrap,
+  .op-ssh-wb .monitor-wrap,
+  .op-ssh-wb .fm-wrap,
+  .op-ssh-wb .settings {
+    overscroll-behavior-y: none;
   }
 }
 @media (max-width: 820px), (hover: none) and (pointer: coarse) {

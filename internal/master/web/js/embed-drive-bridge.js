@@ -980,14 +980,14 @@
       let lastPull = 0;
 
       const atTop = (target) => {
-        if ((window.scrollY || window.pageYOffset || 0) > 1) return false;
-        if (document.documentElement && document.documentElement.scrollTop > 1) return false;
-        if (document.body && document.body.scrollTop > 1) return false;
+        if ((window.scrollY || window.pageYOffset || 0) > 2) return false;
+        if (document.documentElement && document.documentElement.scrollTop > 2) return false;
+        if (document.body && document.body.scrollTop > 2) return false;
         const se = document.scrollingElement;
-        if (se && se.scrollTop > 1) return false;
+        if (se && se.scrollTop > 2) return false;
         let el = target && target.nodeType === 1 ? target : target?.parentElement;
         while (el) {
-          if (el.scrollTop > 1) return false;
+          if (el.scrollTop > 2) return false;
           el = el.parentElement;
         }
         return true;
@@ -1000,7 +1000,7 @@
         pulling = false;
         lastPull = 0;
         if (!isTouchLike() || !e.touches || e.touches.length !== 1 || hasOpenModal()) return;
-        const t = e.target;
+        const t = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
         if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) return;
         if (!atTop(t)) return;
         startX = e.touches[0].clientX;
@@ -1022,21 +1022,28 @@
         const dx = e.touches[0].clientX - startX;
         const dy = e.touches[0].clientY - startY;
         if (!pulling) {
-          if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 0.85) {
+          if (dy < -10) {
             active = false;
             return;
           }
-          if (dy < 14) return;
+          if (Math.abs(dx) > 16 && Math.abs(dx) > Math.max(0, dy) * 1.15) {
+            active = false;
+            return;
+          }
+          if (dy < 12) return;
+          if (Math.abs(dx) > dy * 1.15) {
+            active = false;
+            return;
+          }
           pulling = true;
         }
-        if (dy <= 0) {
+        if (dy <= 4) {
           lastPull = 0;
           pulling = false;
-          active = false;
           try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'cancel' }, window.location.origin); } catch {}
           return;
         }
-        lastPull = Math.min(92, Math.pow(dy - 12, 0.82) * 2.15);
+        lastPull = Math.min(88, (dy - 8) * 0.65);
         try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'move', pull: lastPull }, window.location.origin); } catch {}
       }, { passive: true });
 
