@@ -172,13 +172,18 @@ function FileManager({
         list(cwd);
       }
     };
+    const onGlobalRefresh = () => {
+      if (active && cwd) list(cwd);
+    };
     window.addEventListener('omnipulse-ssh-reconnected', restored);
     window.addEventListener('omnipulse-ssh-fs-reload', onShelfReload);
+    window.addEventListener('omnipulse-ssh-refresh', onGlobalRefresh);
     return () => {
       window.removeEventListener('omnipulse-ssh-reconnected', restored);
       window.removeEventListener('omnipulse-ssh-fs-reload', onShelfReload);
+      window.removeEventListener('omnipulse-ssh-refresh', onGlobalRefresh);
     };
-  }, [hostId, cwd]);
+  }, [hostId, cwd, active]);
 
   // Navigate immediately if Drive Shelf requested jumping to a specific SSH directory
   useEffect(() => {

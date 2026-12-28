@@ -338,12 +338,47 @@ function Workbench({ controller, initialView, onViewChange }) {
   });
   const { sideW, chatW, beginResize } = usePanelLayout({ android, sidebarOpen, chatOpen: chatOpen && !storageError, rootRef });
 
-  const loadHosts = () => api('/hosts').then((list) => { setHosts(Array.isArray(list) ? list : []); setHostsLoaded(true); }).catch(() => {});
+  const loadProbes = () => api('/probe').then((list) => {
+    if (!Array.isArray(list)) return;
+    const next = {};
+    for (const m of list) {
+      if (!m || !m.hostId) continue;
+      next[m.hostId] = { hostId: m.hostId, name: m.name || '', state: m.state || 'idle', error: m.error || null };
+    }
+    setProbeMap(next);
+  }).catch(() => {});
+
+  const loadHosts = () => api('/hosts').then((list) => {
+    const arr = Array.isArray(list) ? list : [];
+    setHosts(arr);
+    setHostsLoaded(true);
+    const validIds = new Set(arr.map((h) => h.id));
+    setProbeMap((prev) => {
+      let dirty = false;
+      for (const k of Object.keys(prev)) {
+        if (!validIds.has(k)) { dirty = true; break; }
+      }
+      if (!dirty) return prev;
+      const next = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (validIds.has(k)) next[k] = v;
+      }
+      return next;
+    });
+    return arr;
+  }).catch(() => {});
+
+  const refreshWorkbenchData = () => {
+    window.dispatchEvent(new Event('omnipulse-ssh-refresh'));
+    return Promise.all([loadHosts(), loadProbes()]);
+  };
+
   useEffect(() => { loadHosts(); }, []);
-  useEffect(() => ws.on('hosts-changed', loadHosts), []);
+  useEffect(() => ws.on('hosts-changed', () => { loadHosts(); loadProbes(); }), []);
+  useEffect(() => ws.on('_open', () => { loadHosts(); loadProbes(); }), []);
 
   useEffect(() => {
-    const reload = () => loadHosts();
+    const reload = () => { loadHosts(); loadProbes(); };
     window.addEventListener('omnipulse-ssh-hosts-changed', reload);
     return () => window.removeEventListener('omnipulse-ssh-hosts-changed', reload);
   }, []);
@@ -366,9 +401,7 @@ function Workbench({ controller, initialView, onViewChange }) {
         return next || prev;
       });
     };
-    api('/probe').then((list) => {
-      if (Array.isArray(list)) applyProbes(list);
-    }).catch(() => {});
+    loadProbes();
     const offSingle = ws.on('probe', (m) => applyProbes([m]));
     const offBatch = ws.on('probe-batch', (m) => applyProbes(m?.items));
     return () => {
@@ -560,6 +593,7 @@ function Workbench({ controller, initialView, onViewChange }) {
         const target = resolveHost(hid, '');
         openFiles(target ? target.id : hid, false, dirPath || '/');
       },
+      refresh: () => refreshWorkbenchData(),
     };
     controller?._register(bridge);
 
@@ -764,7 +798,13 @@ function Workbench({ controller, initialView, onViewChange }) {
             }}
           />
         ) : view === 'home' ? (
-          <HomeView onOpenHost={openMonitor} onOpenIdentity={openFromSidebar(openTerminal)} connectionMap={connectionMap} />
+          <HomeView
+            hosts={hosts}
+            hostsLoaded={hostsLoaded}
+            onOpenHost={openMonitor}
+            onOpenIdentity={openFromSidebar(openTerminal)}
+            connectionMap={connectionMap}
+          />
         ) : view === 'work' ? (
           <>
             <div className={'tabbar wb-toolbar' + (android ? ' mobile-toolbar' : ' desktop-toolbar')}>

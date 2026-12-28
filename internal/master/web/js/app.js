@@ -12,8 +12,8 @@ import { renderSitesView, setSitesSelectedNode } from './views/sites.js';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js';
 import { setDriveShelfVisible } from './drive-shelf.js';
 import { renderSettingsView, setSettingsSection } from './views/settings.js';
-import { mountIPCareView, syncIPCareFocus, unmountIPCareView } from './views/ipcare.js';
-import { dispatchOpenSSHToFrame, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js';
+import { mountIPCareView, refreshIPCareView, syncIPCareFocus, unmountIPCareView } from './views/ipcare.js';
+import { dispatchOpenSSHToFrame, refreshTerminalPane, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js';
 
 const VIEW_TITLES = {
   nodes: '节点',
@@ -40,6 +40,7 @@ let booted = false;
 let lastAuthCheckAt = 0;
 let navSeq = 0;
 let topBarEl = null;
+let refreshInFlight = null;
 
 function renderViewLoadingSkeleton(container, title) {
   if (!container) return;
@@ -831,6 +832,254 @@ export async function renderCurrentView(expectedSeq = navSeq) {
   }
 }
 
+export async function refreshCurrentPage({ source = 'manual' } = {}) {
+  if (!booted) return;
+  const loginOpen = !document.getElementById('loginModal').classList.contains('hidden');
+  if (loginOpen) return;
+  if (refreshInFlight) return refreshInFlight;
+
+  const btnMobRefresh = document.getElementById('btnMobileRefresh');
+  const myView = activeView;
+  const mySeq = navSeq;
+  if (btnMobRefresh) btnMobRefresh.classList.add('is-spinning');
+  setTopLoading(true, myView);
+
+  refreshInFlight = (async () => {
+    try {
+      const sideJobs = [
+        api('/api/overview', { skipNavAbort: true, timeoutMs: 6000 }).then(renderMasterStatusLabel).catch(() => {}),
+      ];
+      if (getWorkModeState().workMode === 'single') {
+        sideJobs.push(refreshFocusNodesCache(true).then(renderFocusSwitcherChrome).catch(() => {}));
+      }
+
+      if (myView === 'drive') {
+        if (!driveInited) {
+          driveInited = true;
+          await initDriveView(paneDrive);
+        } else {
+          await refreshDriveView(true);
+        }
+      } else if (myView === 'ipcare') {
+        await mountIPCareView(paneIPCare);
+        await refreshIPCareView();
+      } else if (myView === 'terminal') {
+        await renderTerminalPane(paneTerminal);
+        await refreshTerminalPane();
+      } else {
+        await renderCurrentView(mySeq);
+      }
+
+      await Promise.allSettled(sideJobs);
+    } catch (err) {
+      if (mySeq === navSeq && !isNavAbortedError(err) && (!err || err.status !== 401)) {
+        toast(err?.message || '刷新失败，请重试', 'err');
+      }
+    } finally {
+      refreshInFlight = null;
+      if (btnMobRefresh) btnMobRefresh.classList.remove('is-spinning');
+      if (mySeq === navSeq && !navBusy) {
+        setTopLoading(false);
+      }
+    }
+  })();
+
+  return refreshInFlight;
+}
+
+function initPullToRefresh() {
+  const pill = document.getElementById('opPtrIndicator');
+  if (!pill) return { handleExternal: () => {} };
+  const ic = pill.querySelector('.op-ptr-ic');
+  const label = pill.querySelector('.op-ptr-label');
+  const THRESHOLD = 56;
+  const REST_Y = 12;
+  const HIDE_Y = -56;
+
+  let active = false;
+  let pulling = false;
+  let refreshing = false;
+  let startX = 0;
+  let startY = 0;
+  let currentPull = 0;
+  let hideTimer = null;
+
+  const isEnabledViewport = () =>
+    window.matchMedia && window.matchMedia('(max-width: 820px), (hover: none) and (pointer: coarse), (display-mode: standalone)').matches;
+
+  const isOverlayOpen = () => {
+    const ids = ['loginModal', 'modalRoot', 'cmdPaletteRoot', 'sideBackdrop', 'sideFocusDropdown'];
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el && !el.classList.contains('hidden')) return true;
+    }
+    const sb = document.getElementById('sidebar');
+    if (sb && sb.classList.contains('open')) return true;
+    if (document.querySelector('.modal-backdrop:not(.hidden), .op-ssh-wb .overlay, .drive-ctx-menu, .ipcare-view .modal-backdrop:not(.hidden)')) {
+      return true;
+    }
+    return false;
+  };
+
+  const isScrolledToTop = (target) => {
+    if ((window.scrollY || 0) > 1) return false;
+    const se = document.scrollingElement;
+    if (se && se.scrollTop > 1) return false;
+    let el = target && target.nodeType === 1 ? target : target?.parentElement;
+    while (el && el !== document.body && el !== document.documentElement) {
+      if (el.scrollTop > 1) return false;
+      el = el.parentElement;
+    }
+    return true;
+  };
+
+  const canStartPull = (target) => {
+    if (!booted || refreshing || !isEnabledViewport() || isOverlayOpen()) return false;
+    if (!target || typeof target.closest !== 'function') return false;
+    // Top mobile header bar always acts as a reliable pull handle even over SSH terminal / Drive iframe
+    if (target.closest('.mobile-bar')) {
+      return !target.closest('button, a, input, select');
+    }
+    if (target.closest('.xterm, .terminal-el, .terminal-keyboard, .workspace-terminal, .fm-editor, .cm-editor, .uplot, input, textarea, select, [contenteditable="true"], [data-no-ptr], iframe')) {
+      return false;
+    }
+    return isScrolledToTop(target);
+  };
+
+  const setPillVisual = (pull, state) => {
+    clearTimeout(hideTimer);
+    pill.classList.toggle('is-dragging', state === 'drag');
+    pill.classList.toggle('is-armed', state === 'armed');
+    pill.classList.toggle('is-refreshing', state === 'refreshing');
+    pill.classList.toggle('is-done', state === 'done');
+
+    if (state === 'hidden') {
+      pill.style.opacity = '0';
+      pill.style.transform = `translate3d(-50%, ${HIDE_Y}px, 0)`;
+      if (ic) ic.style.transform = '';
+      pill.setAttribute('aria-hidden', 'true');
+      return;
+    }
+    pill.setAttribute('aria-hidden', 'false');
+    if (state === 'refreshing') {
+      pill.style.opacity = '1';
+      pill.style.transform = `translate3d(-50%, ${REST_Y}px, 0)`;
+      if (ic) ic.style.transform = '';
+      if (label) label.textContent = '正在刷新…';
+      return;
+    }
+    if (state === 'done') {
+      pill.style.opacity = '1';
+      pill.style.transform = `translate3d(-50%, ${REST_Y}px, 0)`;
+      if (ic) ic.style.transform = '';
+      if (label) label.textContent = '已刷新';
+      hideTimer = setTimeout(() => setPillVisual(0, 'hidden'), 420);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(92, pull));
+    const y = Math.min(54, HIDE_Y + clamped * 1.18);
+    const opacity = Math.min(1, clamped / 26);
+    pill.style.opacity = String(opacity);
+    pill.style.transform = `translate3d(-50%, ${y.toFixed(1)}px, 0)`;
+    if (ic) ic.style.transform = `rotate(${Math.round(clamped * 3.8)}deg)`;
+    if (label) label.textContent = state === 'armed' ? '松手立即刷新' : '下拉刷新';
+  };
+
+  const triggerRefresh = async () => {
+    if (refreshing) return;
+    refreshing = true;
+    try { if (navigator.vibrate) navigator.vibrate(10); } catch {}
+    setPillVisual(THRESHOLD, 'refreshing');
+    const started = Date.now();
+    try {
+      await refreshCurrentPage({ source: 'ptr' });
+    } finally {
+      const elapsed = Date.now() - started;
+      if (elapsed < 280) {
+        await new Promise((r) => setTimeout(r, 280 - elapsed));
+      }
+      refreshing = false;
+      setPillVisual(0, 'done');
+    }
+  };
+
+  document.addEventListener('touchstart', (e) => {
+    active = false;
+    pulling = false;
+    currentPull = 0;
+    if (!e.touches || e.touches.length !== 1) return;
+    if (!canStartPull(e.target)) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    active = true;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!active || refreshing || !e.touches || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - startX;
+    const dy = e.touches[0].clientY - startY;
+    if (!pulling) {
+      if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 0.85) {
+        active = false;
+        return;
+      }
+      if (dy < 12) return;
+      if (!e.target?.closest?.('.mobile-bar') && !isScrolledToTop(e.target)) {
+        active = false;
+        return;
+      }
+      pulling = true;
+    }
+    if (dy <= 0) {
+      currentPull = 0;
+      setPillVisual(0, 'hidden');
+      return;
+    }
+    e.preventDefault();
+    currentPull = Math.min(92, Math.pow(dy - 10, 0.82) * 2.15);
+    setPillVisual(currentPull, currentPull >= THRESHOLD ? 'armed' : 'drag');
+  }, { passive: false });
+
+  const endPull = () => {
+    if (!active) return;
+    const wasPulling = pulling;
+    const pull = currentPull;
+    active = false;
+    pulling = false;
+    currentPull = 0;
+    if (!wasPulling) return;
+    if (pull >= THRESHOLD) {
+      triggerRefresh();
+    } else {
+      setPillVisual(0, 'hidden');
+    }
+  };
+
+  document.addEventListener('touchend', endPull, { passive: true });
+  document.addEventListener('touchcancel', () => {
+    if (pulling) setPillVisual(0, 'hidden');
+    active = false;
+    pulling = false;
+    currentPull = 0;
+  }, { passive: true });
+
+  return {
+    handleExternal(data) {
+      if (!data || refreshing || !booted || isOverlayOpen()) return;
+      if (data.phase === 'move') {
+        const p = Number(data.pull) || 0;
+        setPillVisual(p, p >= THRESHOLD ? 'armed' : 'drag');
+      } else if (data.phase === 'release') {
+        const p = Number(data.pull) || 0;
+        if (p >= THRESHOLD) triggerRefresh();
+        else setPillVisual(0, 'hidden');
+      } else if (data.phase === 'cancel') {
+        setPillVisual(0, 'hidden');
+      }
+    },
+  };
+}
+
 function renderMasterStatusLabel(ov) {
   const el = document.getElementById('masterVerLabel');
   if (!el || !ov || !ov.master_version) return;
@@ -904,6 +1153,23 @@ function buildCommandItems(nodes) {
   }
 
   const curWM = getWorkModeState();
+  items.push({
+    group: '快捷操作',
+    title: '🔄 刷新当前页面数据',
+    sub: `刷新「${VIEW_TITLES[activeView] || '当前页面'}」`,
+    kw: 'refresh reload sync 刷新 更新 同步',
+    run: () => refreshCurrentPage({ source: 'cmd' }),
+  });
+  items.push({
+    group: '快捷操作',
+    title: '♻️ 强制重载整个应用 (PWA)',
+    sub: '等同浏览器 F5 硬刷新',
+    kw: 'reload hard f5 pwa 重载 强刷 刷新',
+    run: () => {
+      toast('正在重新加载应用…');
+      setTimeout(() => window.location.reload(), 120);
+    },
+  });
   items.push({
     group: '快捷操作',
     title: curWM.workMode === 'single' ? '🌐 切换为集群视图（多机模式）' : '🎯 切换为单机聚焦（单机模式）',
@@ -1221,6 +1487,8 @@ async function main() {
     }
   });
 
+  const ptrController = initPullToRefresh();
+
   window.addEventListener('message', (e) => {
     if (e.origin !== window.location.origin || !e.data) return;
     if (e.data.type === 'omnipulse-navigate' && e.data.view) {
@@ -1229,6 +1497,8 @@ async function main() {
       navigatePath('/drive', true);
     } else if (e.data.type === 'omnipulse-drive-settings') {
       openDriveSettingsFromEmbed(e.data.mountId || '');
+    } else if (e.data.type === 'omnipulse-drive-ptr') {
+      ptrController.handleExternal(e.data);
     } else if (e.data.type === 'omnipulse-auth-expired') {
       markUnauthenticated();
     }
@@ -1251,6 +1521,46 @@ async function main() {
 
   const btnCmd = document.getElementById('btnCmdPalette');
   if (btnCmd) btnCmd.onclick = openCommandPalette;
+  const btnMobRefresh = document.getElementById('btnMobileRefresh');
+  if (btnMobRefresh) {
+    let lpTimer = null;
+    let lpTriggered = false;
+    let lpStartX = 0;
+    let lpStartY = 0;
+    const cancelLongPress = () => {
+      if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+    };
+    btnMobRefresh.addEventListener('pointerdown', (e) => {
+      if (e.button && e.button !== 0) return;
+      lpTriggered = false;
+      lpStartX = e.clientX;
+      lpStartY = e.clientY;
+      cancelLongPress();
+      lpTimer = setTimeout(() => {
+        lpTimer = null;
+        lpTriggered = true;
+        try { if (navigator.vibrate) navigator.vibrate(18); } catch {}
+        toast('正在重新加载整个应用…');
+        setTimeout(() => window.location.reload(), 120);
+      }, 650);
+    });
+    btnMobRefresh.addEventListener('pointermove', (e) => {
+      if (lpTimer && (Math.abs(e.clientX - lpStartX) > 10 || Math.abs(e.clientY - lpStartY) > 10)) {
+        cancelLongPress();
+      }
+    });
+    btnMobRefresh.addEventListener('pointerup', cancelLongPress);
+    btnMobRefresh.addEventListener('pointercancel', cancelLongPress);
+    btnMobRefresh.addEventListener('pointerleave', cancelLongPress);
+    btnMobRefresh.addEventListener('contextmenu', (e) => { e.preventDefault(); });
+    btnMobRefresh.onclick = () => {
+      if (lpTriggered) {
+        lpTriggered = false;
+        return;
+      }
+      refreshCurrentPage({ source: 'button' });
+    };
+  }
   const btnMobSearch = document.getElementById('btnMobileSearch');
   if (btnMobSearch) btnMobSearch.onclick = openCommandPalette;
   document.addEventListener('keydown', (e) => {

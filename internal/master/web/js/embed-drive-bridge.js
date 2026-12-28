@@ -968,5 +968,90 @@
     try {
       window.parent.postMessage({ type: 'omnipulse-embed-ready', module: 'drive' }, window.location.origin);
     } catch {}
+
+    // Forward top-of-list pull-to-refresh gesture to OmniPulse parent shell on touch/PWA devices
+    (function wireEmbedPullToRefresh() {
+      if (window.parent === window) return;
+      const isTouchLike = () => window.matchMedia && window.matchMedia('(max-width: 820px), (hover: none) and (pointer: coarse)').matches;
+      let active = false;
+      let pulling = false;
+      let startX = 0;
+      let startY = 0;
+      let lastPull = 0;
+
+      const atTop = (target) => {
+        if ((window.scrollY || 0) > 1) return false;
+        const se = document.scrollingElement;
+        if (se && se.scrollTop > 1) return false;
+        let el = target && target.nodeType === 1 ? target : target?.parentElement;
+        while (el && el !== document.body && el !== document.documentElement) {
+          if (el.scrollTop > 1) return false;
+          el = el.parentElement;
+        }
+        return true;
+      };
+
+      const hasOpenModal = () => !!document.querySelector('.modal.show, .modal-backdrop:not(.hidden), [role="dialog"]:not(.hidden)');
+
+      document.addEventListener('touchstart', (e) => {
+        active = false;
+        pulling = false;
+        lastPull = 0;
+        if (!isTouchLike() || !e.touches || e.touches.length !== 1 || hasOpenModal()) return;
+        const t = e.target;
+        if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) return;
+        if (!atTop(t)) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        active = true;
+      }, { passive: true });
+
+      document.addEventListener('touchmove', (e) => {
+        if (!active || !e.touches || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - startX;
+        const dy = e.touches[0].clientY - startY;
+        if (!pulling) {
+          if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 0.85) {
+            active = false;
+            return;
+          }
+          if (dy < 12) return;
+          if (!atTop(e.target)) {
+            active = false;
+            return;
+          }
+          pulling = true;
+        }
+        if (dy <= 0) {
+          lastPull = 0;
+          try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'cancel' }, window.location.origin); } catch {}
+          return;
+        }
+        e.preventDefault();
+        lastPull = Math.min(92, Math.pow(dy - 10, 0.82) * 2.15);
+        try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'move', pull: lastPull }, window.location.origin); } catch {}
+      }, { passive: false });
+
+      const finish = () => {
+        if (!active) return;
+        const wasPulling = pulling;
+        const pull = lastPull;
+        active = false;
+        pulling = false;
+        lastPull = 0;
+        if (wasPulling) {
+          try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'release', pull }, window.location.origin); } catch {}
+        }
+      };
+      document.addEventListener('touchend', finish, { passive: true });
+      document.addEventListener('touchcancel', () => {
+        if (pulling) {
+          try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'cancel' }, window.location.origin); } catch {}
+        }
+        active = false;
+        pulling = false;
+        lastPull = 0;
+      }, { passive: true });
+    })();
   });
 })();

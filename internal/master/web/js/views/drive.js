@@ -128,6 +128,14 @@ export async function refreshDriveView(forceFetch = false) {
   driveMounts = Array.isArray(res?.mounts) ? res.mounts : [];
   updateDriveDockMounts(driveMounts);
   renderDriveView();
+  if (forceFetch && selectedMountKey) {
+    const fr = driveContainer.querySelector('iframe[data-embed-frame="drive"]');
+    if (fr && fr.contentWindow) {
+      try {
+        fr.contentWindow.postMessage({ type: 'omnipulse-drive-reload' }, window.location.origin);
+      } catch {}
+    }
+  }
 }
 
 export function openDriveSettingsFromEmbed(mountId) {

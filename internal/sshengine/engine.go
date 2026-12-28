@@ -413,6 +413,9 @@ func (e *Engine) DeleteManualHost(id string) error {
 	e.destroySessionsOfHost(id, "主机已删除")
 	e.pool.CloseHost(id)
 	e.ReconcileHostScopes()
+	if e.probes != nil {
+		e.probes.syncManagedNodesFromMaster()
+	}
 	e.BroadcastAll(map[string]any{"type": "hosts-changed"})
 	return nil
 }
@@ -441,6 +444,9 @@ func (e *Engine) NotifyManagedNodesChanged(addedNodeID string) {
 		e.settingsMu.Unlock()
 	}
 	e.ReconcileHostScopes()
+	if e.probes != nil {
+		e.probes.syncManagedNodesFromMaster()
+	}
 	e.BroadcastAll(map[string]any{"type": "hosts-changed"})
 }
 

@@ -209,10 +209,17 @@ export default function SettingsView() {
     const timer = setInterval(refreshKeys, 6000);
     const offSettings = ws.on('settings-changed', loadSettings);
     const offHosts = ws.on('hosts-changed', loadSettings);
+    const onGlobalRefresh = () => {
+      loadSettings();
+      refreshKeys();
+      api('/status').then((r) => setEngineStatus(r || null)).catch(() => {});
+    };
+    window.addEventListener('omnipulse-ssh-refresh', onGlobalRefresh);
     return () => {
       clearInterval(timer);
       offSettings();
       offHosts();
+      window.removeEventListener('omnipulse-ssh-refresh', onGlobalRefresh);
     };
   }, []);
 

@@ -50,17 +50,24 @@ function ProbeCard({ p, onClick, onIdentity }) {
   );
 }
 
-export default function HomeView({ onOpenHost, onOpenIdentity, connectionMap = {} }) {
+export default function HomeView({ hosts = [], hostsLoaded = false, onOpenHost, onOpenIdentity, connectionMap = {} }) {
   const [probes, setProbes] = useState({});
 
   useEffect(() => {
-    api('/probe').then((list) => {
-      const map = {};
-      if (Array.isArray(list)) {
-        for (const p of list) map[p.hostId] = p;
-      }
-      setProbes(map);
-    }).catch(() => {});
+    const loadProbes = () => {
+      api('/probe').then((list) => {
+        const map = {};
+        if (Array.isArray(list)) {
+          for (const p of list) {
+            if (p && p.hostId) map[p.hostId] = p;
+          }
+        }
+        setProbes(map);
+      }).catch(() => {});
+    };
+    loadProbes();
+    const offHosts = ws.on('hosts-changed', loadProbes);
+    const offOpen = ws.on('_open', loadProbes);
     const offSingle = ws.on('probe', (m) => {
       if (!m?.hostId) return;
       setProbes((prev) => ({ ...prev, [m.hostId]: m }));
@@ -75,15 +82,25 @@ export default function HomeView({ onOpenHost, onOpenIdentity, connectionMap = {
         return next;
       });
     });
+    window.addEventListener('omnipulse-ssh-hosts-changed', loadProbes);
+    window.addEventListener('omnipulse-ssh-refresh', loadProbes);
     return () => {
+      offHosts();
+      offOpen();
       offSingle();
       offBatch();
+      window.removeEventListener('omnipulse-ssh-hosts-changed', loadProbes);
+      window.removeEventListener('omnipulse-ssh-refresh', loadProbes);
     };
   }, []);
 
+  const validHostIds = hostsLoaded ? new Set(hosts.map((h) => h.id)) : null;
   const mergedMap = {};
-  for (const [id, p] of Object.entries(probes)) mergedMap[id] = p;
+  for (const [id, p] of Object.entries(probes)) {
+    if (!validHostIds || validHostIds.has(id)) mergedMap[id] = p;
+  }
   for (const [id, c] of Object.entries(connectionMap || {})) {
+    if (validHostIds && !validHostIds.has(id)) continue;
     const prev = mergedMap[id];
     mergedMap[id] = prev ? { ...prev, ...c, sample: prev.sample ?? c.sample ?? null } : c;
   }

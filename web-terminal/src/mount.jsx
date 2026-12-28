@@ -42,6 +42,10 @@ export function mountSSHWorkbench(container, opts = {}) {
       if (apiBridge) apiBridge.openFiles(hostId, dirPath);
       else pendingCalls.push((b) => b.openFiles(hostId, dirPath));
     },
+    refresh() {
+      if (apiBridge && typeof apiBridge.refresh === 'function') return apiBridge.refresh();
+      return Promise.resolve();
+    },
     unmount() {
       unmountSSHWorkbench(container);
     },

@@ -2325,8 +2325,8 @@ export async function mountIPCareView(container) {
   }
 }
 
-export function refreshIPCareView() {
-  if (activeInstance) activeInstance.refresh();
+export async function refreshIPCareView() {
+  if (activeInstance) return await activeInstance.refresh();
 }
 
 export function syncIPCareFocus() {

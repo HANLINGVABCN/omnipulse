@@ -172,6 +172,11 @@ func (p *probeHub) syncManagedNodesFromMaster() {
 	nowSec := now.Unix()
 	nowMs := now.UnixMilli()
 	nodes := p.engine.hooks.ListNodes()
+	manuals := p.engine.listManualHosts()
+	validIDs := make(map[string]bool, len(nodes)+len(manuals))
+	for _, h := range manuals {
+		validIDs[h.ID] = true
+	}
 	hasClients := p.engine.HasWSClients()
 	var batch []map[string]any
 	if hasClients && len(nodes) > 0 {
@@ -181,6 +186,7 @@ func (p *probeHub) syncManagedNodesFromMaster() {
 	p.mu.Lock()
 	for _, n := range nodes {
 		hostID := p.engine.managedHostID(n.NodeID)
+		validIDs[hostID] = true
 		var ev map[string]any
 		if !n.AgentOnline && n.Status != "online" {
 			ev = p.recordLocked(hostID, n.Alias, "offline", "节点离线", nil)
@@ -225,6 +231,11 @@ func (p *probeHub) syncManagedNodesFromMaster() {
 		}
 		if hasClients {
 			batch = append(batch, ev)
+		}
+	}
+	for id := range p.states {
+		if !validIDs[id] {
+			delete(p.states, id)
 		}
 	}
 	p.mu.Unlock()

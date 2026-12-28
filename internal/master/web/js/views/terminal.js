@@ -80,10 +80,23 @@ async function ensureWorkbenchMounted(container) {
   }
 }
 
+export async function refreshTerminalPane() {
+  if (workbenchCtrl && typeof workbenchCtrl.refresh === 'function') {
+    await workbenchCtrl.refresh();
+  } else {
+    window.dispatchEvent(new Event('omnipulse-ssh-hosts-changed'));
+    window.dispatchEvent(new Event('omnipulse-ssh-refresh'));
+  }
+}
+
 export async function renderTerminalPane(container) {
   termPane = container;
   try {
+    const alreadyMounted = !!(workbenchCtrl && container.querySelector('.op-ssh-wb'));
     const ctrl = await ensureWorkbenchMounted(container);
+    if (alreadyMounted && typeof ctrl.refresh === 'function') {
+      ctrl.refresh();
+    }
     if (termSubTab === 'settings') {
       ctrl.setView('settings');
     } else if (pendingSSH || pendingSSHFiles) {

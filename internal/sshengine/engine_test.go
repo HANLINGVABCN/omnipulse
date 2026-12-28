@@ -359,6 +359,18 @@ func TestManagedIDMapAndLiveDataPreservation(t *testing.T) {
 	if !found {
 		t.Fatalf("expected mapped hostId h_9lgnxd0p in probe snapshot, got %+v", snaps)
 	}
+
+	// Verify deleting a managed node prunes its stale state from probeHub immediately
+	eng.hooks.ListNodes = func() []ManagedNodeInfo { return nil }
+	eng.NotifyManagedNodesChanged("")
+	if _, stillExists := eng.probes.states["h_9lgnxd0p"]; stillExists {
+		t.Fatalf("expected deleted managed host h_9lgnxd0p to be pruned from probeHub states")
+	}
+	for _, sn := range eng.probes.Snapshot() {
+		if sn["hostId"] == "h_9lgnxd0p" {
+			t.Fatalf("expected deleted managed host h_9lgnxd0p absent from Snapshot, got %+v", sn)
+		}
+	}
 }
 
 func TestTerminalWSProtocolAndHostKeyNormalization(t *testing.T) {

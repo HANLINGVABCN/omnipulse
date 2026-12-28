@@ -28,6 +28,7 @@ async function confirmAndDeleteNode(nodeID, onDeleted) {
   if (refs.length === 0) {
     if (!confirm(`确定删除节点 ${nodeID}？（在线子机将自动触发远程卸载，并自动清理内置 SSH 托管主机）`)) return;
     const res = await api(`/api/nodes/${encodeURIComponent(nodeID)}?uninstall=1`, { method: 'DELETE' });
+    window.dispatchEvent(new Event('omnipulse-ssh-hosts-changed'));
     toast('节点已删除', 'ok');
     if (onDeleted) await onDeleted(res);
     return;
@@ -69,6 +70,7 @@ async function confirmAndDeleteNode(nodeID, onDeleted) {
     try {
       const res = await api(`/api/nodes/${encodeURIComponent(nodeID)}?uninstall=1&cleanup_refs=${cleanup ? '1' : '0'}`, { method: 'DELETE' });
       closeModal();
+      window.dispatchEvent(new Event('omnipulse-ssh-hosts-changed'));
       const cleaned = Number(res?.cleaned_site_refs) || 0;
       toast(cleaned > 0 ? `节点已删除，并清理了 ${cleaned} 条跨机反向代理` : '节点已删除', 'ok');
       if (onDeleted) await onDeleted(res);
