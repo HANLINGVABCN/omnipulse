@@ -915,18 +915,25 @@ function initPullToRefresh() {
     }
     const sb = document.getElementById('sidebar');
     if (sb && sb.classList.contains('open')) return true;
-    if (document.querySelector('.modal-backdrop:not(.hidden), .op-ssh-wb .overlay, .drive-ctx-menu, .ipcare-view .modal-backdrop:not(.hidden)')) {
+    if (document.querySelector('.modal-backdrop:not(.hidden), .op-ssh-wb .overlay, .op-ssh-wb .android-app.mobile-sidebar-open, .drive-ctx-menu, .ipcare-view .modal:not(.hidden)')) {
       return true;
     }
     return false;
   };
 
   const isScrolledToTop = (target) => {
-    if ((window.scrollY || 0) > 1) return false;
+    if ((window.scrollY || window.pageYOffset || 0) > 1) return false;
+    if (document.documentElement && document.documentElement.scrollTop > 1) return false;
+    if (document.body && document.body.scrollTop > 1) return false;
     const se = document.scrollingElement;
     if (se && se.scrollTop > 1) return false;
+    if (viewHost && viewHost.scrollTop > 1) return false;
+    if (activeView === 'ipcare') {
+      const iv = paneIPCare?.querySelector('.ipcare-view');
+      if (iv && iv.scrollTop > 1) return false;
+    }
     let el = target && target.nodeType === 1 ? target : target?.parentElement;
-    while (el && el !== document.body && el !== document.documentElement) {
+    while (el) {
       if (el.scrollTop > 1) return false;
       el = el.parentElement;
     }
@@ -1003,12 +1010,16 @@ function initPullToRefresh() {
     }
   };
 
+  let fromMobileBar = false;
+
   document.addEventListener('touchstart', (e) => {
     active = false;
     pulling = false;
+    fromMobileBar = false;
     currentPull = 0;
     if (!e.touches || e.touches.length !== 1) return;
     if (!canStartPull(e.target)) return;
+    fromMobileBar = !!e.target?.closest?.('.mobile-bar');
     startX = e.touches[0].clientX;
     startY = e.touches[0].clientY;
     active = true;
@@ -1018,27 +1029,31 @@ function initPullToRefresh() {
     if (!active || refreshing || !e.touches || e.touches.length !== 1) return;
     const dx = e.touches[0].clientX - startX;
     const dy = e.touches[0].clientY - startY;
+    if (!fromMobileBar && !isScrolledToTop(e.target)) {
+      if (pulling) setPillVisual(0, 'hidden');
+      active = false;
+      pulling = false;
+      currentPull = 0;
+      return;
+    }
     if (!pulling) {
       if (dy <= 0 || Math.abs(dx) > Math.abs(dy) * 0.85) {
         active = false;
         return;
       }
-      if (dy < 12) return;
-      if (!e.target?.closest?.('.mobile-bar') && !isScrolledToTop(e.target)) {
-        active = false;
-        return;
-      }
+      if (dy < 14) return;
       pulling = true;
     }
     if (dy <= 0) {
       currentPull = 0;
+      pulling = false;
+      active = false;
       setPillVisual(0, 'hidden');
       return;
     }
-    e.preventDefault();
-    currentPull = Math.min(92, Math.pow(dy - 10, 0.82) * 2.15);
+    currentPull = Math.min(92, Math.pow(dy - 12, 0.82) * 2.15);
     setPillVisual(currentPull, currentPull >= THRESHOLD ? 'armed' : 'drag');
-  }, { passive: false });
+  }, { passive: true });
 
   const endPull = () => {
     if (!active) return;

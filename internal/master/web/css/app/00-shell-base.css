@@ -406,7 +406,6 @@ body.embed-active .main-area {
   border-bottom: 1px solid var(--ui-border);
   background: var(--ui-sidebar);
   flex-shrink: 0;
-  touch-action: pan-x;
 }
 .mobile-bar > .btn-row {
   flex-wrap: nowrap;

@@ -980,11 +980,13 @@
       let lastPull = 0;
 
       const atTop = (target) => {
-        if ((window.scrollY || 0) > 1) return false;
+        if ((window.scrollY || window.pageYOffset || 0) > 1) return false;
+        if (document.documentElement && document.documentElement.scrollTop > 1) return false;
+        if (document.body && document.body.scrollTop > 1) return false;
         const se = document.scrollingElement;
         if (se && se.scrollTop > 1) return false;
         let el = target && target.nodeType === 1 ? target : target?.parentElement;
-        while (el && el !== document.body && el !== document.documentElement) {
+        while (el) {
           if (el.scrollTop > 1) return false;
           el = el.parentElement;
         }
@@ -1008,6 +1010,15 @@
 
       document.addEventListener('touchmove', (e) => {
         if (!active || !e.touches || e.touches.length !== 1) return;
+        if (!atTop(e.target)) {
+          if (pulling) {
+            try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'cancel' }, window.location.origin); } catch {}
+          }
+          active = false;
+          pulling = false;
+          lastPull = 0;
+          return;
+        }
         const dx = e.touches[0].clientX - startX;
         const dy = e.touches[0].clientY - startY;
         if (!pulling) {
@@ -1015,22 +1026,19 @@
             active = false;
             return;
           }
-          if (dy < 12) return;
-          if (!atTop(e.target)) {
-            active = false;
-            return;
-          }
+          if (dy < 14) return;
           pulling = true;
         }
         if (dy <= 0) {
           lastPull = 0;
+          pulling = false;
+          active = false;
           try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'cancel' }, window.location.origin); } catch {}
           return;
         }
-        e.preventDefault();
-        lastPull = Math.min(92, Math.pow(dy - 10, 0.82) * 2.15);
+        lastPull = Math.min(92, Math.pow(dy - 12, 0.82) * 2.15);
         try { window.parent.postMessage({ type: 'omnipulse-drive-ptr', phase: 'move', pull: lastPull }, window.location.origin); } catch {}
-      }, { passive: false });
+      }, { passive: true });
 
       const finish = () => {
         if (!active) return;
