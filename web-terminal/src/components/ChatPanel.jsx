@@ -527,7 +527,18 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
   };
 
   useEffect(() => {
-    const onAttach = (event) => addAttachments(event.detail);
+    const drainPending = () => {
+      if (Array.isArray(window.__omnipulsePendingChatAttachments) && window.__omnipulsePendingChatAttachments.length) {
+        const pending = window.__omnipulsePendingChatAttachments;
+        window.__omnipulsePendingChatAttachments = [];
+        addAttachments(pending);
+      }
+    };
+    drainPending();
+    const onAttach = (event) => {
+      window.__omnipulsePendingChatAttachments = [];
+      addAttachments(event.detail);
+    };
     window.addEventListener('omnipulse-ssh-chat-attach', onAttach);
     return () => window.removeEventListener('omnipulse-ssh-chat-attach', onAttach);
   }, []);
@@ -1053,7 +1064,15 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     }).catch(() => {});
   };
 
-  const isWorkspaceDrag = (event) => Array.from(event.dataTransfer?.types || []).includes(WS_DRAG_MIME);
+  const isWorkspaceDrag = (event) =>
+    (Array.isArray(window.__omnipulseWsDragItems) && window.__omnipulseWsDragItems.length > 0) ||
+    Array.from(event.dataTransfer?.types || []).includes(WS_DRAG_MIME);
+
+  const onPanelDragEnter = (event) => {
+    if (!isWorkspaceDrag(event)) return;
+    event.preventDefault();
+    if (!wsDragOver) setWsDragOver(true);
+  };
 
   const onPanelDragOver = (event) => {
     if (!isWorkspaceDrag(event)) return;
@@ -1074,10 +1093,18 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
     event.preventDefault();
     event.stopPropagation();
     setWsDragOver(false);
+    let items = [];
     try {
-      const items = JSON.parse(event.dataTransfer.getData(WS_DRAG_MIME) || '[]');
-      addAttachments(items);
+      const raw = event.dataTransfer?.getData(WS_DRAG_MIME);
+      if (raw) items = JSON.parse(raw);
     } catch {}
+    if ((!Array.isArray(items) || !items.length) && Array.isArray(window.__omnipulseWsDragItems)) {
+      items = window.__omnipulseWsDragItems;
+    }
+    window.__omnipulseWsDragItems = null;
+    if (Array.isArray(items) && items.length) {
+      addAttachments(items);
+    }
   };
 
   return (
@@ -1086,6 +1113,7 @@ function ChatPanel({ hosts, hostsLoaded, probeMap, width, onOpenSettings, inert,
       className={'chat-panel' + (wsDragOver ? ' ws-drop-active' : '')}
       style={{ width, minWidth: width, '--sp-chat-width': `${width}px` }}
       inert={inert}
+      onDragEnter={onPanelDragEnter}
       onDragOver={onPanelDragOver}
       onDragLeave={onPanelDragLeave}
       onDrop={onPanelDrop}

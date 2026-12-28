@@ -453,6 +453,9 @@ func (e *Engine) WorkspaceAction(action string, body map[string]any) (map[string
 		if err != nil {
 			return nil, err
 		}
+		if st, sErr := os.Stat(destDir); sErr != nil || !st.IsDir() {
+			return nil, errors.New("目标路径不是有效目录")
+		}
 		move := boolArg(body, "move", false)
 		rawPaths, _ := body["paths"].([]any)
 		for _, rp := range rawPaths {
@@ -460,6 +463,9 @@ func (e *Engine) WorkspaceAction(action string, body map[string]any) (map[string
 			src, err := e.resolveWorkspacePath(rel)
 			if err != nil {
 				return nil, err
+			}
+			if destDir == src || strings.HasPrefix(destDir, src+string(os.PathSeparator)) {
+				return nil, errors.New("不能将目录移动或复制到自身内部")
 			}
 			dst := filepath.Join(destDir, filepath.Base(src))
 			if src == dst {

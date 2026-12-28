@@ -453,6 +453,17 @@ function Workbench({ controller, initialView, onViewChange }) {
   }), []);
 
   useEffect(() => ws.on('tool-request', () => { setChatOpen(true); if (android) setMobileChatOpen(true); }), [android]);
+  useEffect(() => {
+    const onAttach = (ev) => {
+      const items = Array.isArray(ev?.detail) ? ev.detail : [];
+      if (!items.length) return;
+      setChatOpen(true);
+      if (android) setMobileChatOpen(true);
+      showToast(`已将 ${items.length} 个工作区项目加入 AI 对话`);
+    };
+    window.addEventListener('omnipulse-ssh-chat-attach', onAttach);
+    return () => window.removeEventListener('omnipulse-ssh-chat-attach', onAttach);
+  }, [android]);
 
   const makeTab = (list, hid) => {
     const h = hostsRef.current.find((x) => x.id === hid) || {};

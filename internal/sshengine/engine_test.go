@@ -1050,3 +1050,40 @@ b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
 		t.Fatalf("unexpected batch redaction result: %#v", rows)
 	}
 }
+
+func TestWorkspaceActionMoveAndSelfNestGuard(t *testing.T) {
+	eng := newTestEngine(t)
+	wsDir := filepath.Join(t.TempDir(), "ws")
+	en := true
+	if _, err := eng.ConfigureWorkspace(&en, wsDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.WorkspaceAction("mkdir", map[string]any{"path": "dirA/sub"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.WorkspaceAction("write", map[string]any{"path": "hello.txt", "content": "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	// Move hello.txt into dirA
+	if _, err := eng.WorkspaceAction("copy", map[string]any{
+		"paths": []any{"hello.txt"},
+		"path":  "dirA",
+		"move":  true,
+	}); err != nil {
+		t.Fatalf("expected move into subfolder to succeed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "dirA", "hello.txt")); err != nil {
+		t.Fatalf("expected hello.txt inside dirA: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "hello.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected original hello.txt removed after move")
+	}
+	// Guard: moving dirA into dirA/sub must fail cleanly.
+	if _, err := eng.WorkspaceAction("copy", map[string]any{
+		"paths": []any{"dirA"},
+		"path":  "dirA/sub",
+		"move":  true,
+	}); err == nil {
+		t.Fatalf("expected moving directory into its own descendant to fail")
+	}
+}

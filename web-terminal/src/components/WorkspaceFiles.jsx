@@ -9,12 +9,42 @@ const size = entry => entry.directory ? '—' : entry.size<1024 ? entry.size+' B
 const time = value => value ? new Date(value).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).replaceAll('/','-') : '—';
 let clipboard = null;
 
+function hasFileTransfer(dt) {
+  if (!dt) return false;
+  const types = Array.from(dt.types || []);
+  if (types.some((t) => t === 'Files' || t === 'files')) return true;
+  if (dt.items && Array.from(dt.items).some((it) => it.kind === 'file')) return true;
+  return false;
+}
+
+function hasWorkspaceDrag(dt) {
+  if (Array.isArray(window.__omnipulseWsDragItems) && window.__omnipulseWsDragItems.length > 0) return true;
+  if (!dt) return false;
+  const types = Array.from(dt.types || []);
+  return types.includes(WS_DRAG_MIME);
+}
+
+function readWorkspaceDragItems(dt) {
+  if (dt) {
+    try {
+      const raw = dt.getData(WS_DRAG_MIME);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length) return parsed;
+      }
+    } catch {}
+  }
+  return Array.isArray(window.__omnipulseWsDragItems) ? window.__omnipulseWsDragItems : [];
+}
+
 export default function WorkspaceFiles({config,configLoaded=true,active,session,onPath,onConfigure,onOpenTerminal}) {
   const enabled = !!(configLoaded && config?.enabled);
   const path = session.path||'';
+  const parentPath = path ? path.split('/').slice(0,-1).join('/') : '';
   const [entries,setEntries] = useState([]), [input,setInput] = useState('/workspace/'+path), [selected,setSelected] = useState(new Set());
   const [busy,setBusy] = useState(false), [error,setError] = useState(''), [menu,setMenu] = useState(null), [prompt,setPrompt] = useState(null), [editing,setEditing] = useState(null);
-  const [sort,setSort] = useState({key:'name',descending:false}), [drag,setDrag] = useState(false), [progress,setProgress] = useState(null), [clipVersion,setClipVersion] = useState(0);
+  const [sort,setSort] = useState({key:'name',descending:false}), [drag,setDrag] = useState(false), [dropFolder,setDropFolder] = useState(null), [dropParent,setDropParent] = useState(false), [draggingNames,setDraggingNames] = useState(() => new Set());
+  const [progress,setProgress] = useState(null), [clipVersion,setClipVersion] = useState(0);
   const uploadInput = useRef(null), folderInput = useRef(null), request = useRef(null), locked = useRef(false);
   const load = async (target=path) => {
     if(!enabled) return;
@@ -29,9 +59,15 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
   useEffect(() => {
     const click = event => {if(!event.target.closest('.fm-menu')) setMenu(null);};
     const changed = () => setClipVersion(value=>value+1);
-    document.addEventListener('mousedown',click);window.addEventListener('omnipulse-ssh-workspace-clipboard',changed);
+    const clearDrag = () => {
+      window.__omnipulseWsDragItems = null;
+      setDrag(false);setDropFolder(null);setDropParent(false);setDraggingNames(new Set());
+    };
+    document.addEventListener('mousedown',click);
+    window.addEventListener('omnipulse-ssh-workspace-clipboard',changed);
+    window.addEventListener('dragend',clearDrag,true);
     const off = ws.on('workspace-files-changed',() => {if(active&&enabled) load().catch(e=>setError(e.message));});
-    return () => {off();document.removeEventListener('mousedown',click);window.removeEventListener('omnipulse-ssh-workspace-clipboard',changed);};
+    return () => {off();document.removeEventListener('mousedown',click);window.removeEventListener('omnipulse-ssh-workspace-clipboard',changed);window.removeEventListener('dragend',clearDrag,true);};
   },[active,path,enabled]);
   useEffect(() => () => request.current?.abort(),[]);
   const act = async (fn,refresh=true) => {
@@ -71,10 +107,37 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
       setProgress({percent:0,count:value.files.length});xhr.send(workspaceUploadBody(value));
     });
   });
-  const drop = (event,target=path) => {
-    if(!Array.from(event.dataTransfer.types).includes('Files')) return;
-    event.preventDefault();event.stopPropagation();setDrag(false);
-    const selection=collectWorkspaceDrop(event.dataTransfer);upload(selection,target);
+  const moveOrCopyInternal = (items, targetDir, copyOnly = false) => {
+    const srcPaths = items.map((x) => x.path).filter(Boolean);
+    if (!srcPaths.length) return;
+    const valid = srcPaths.filter((p) => {
+      if (p === targetDir) return false;
+      if (targetDir && targetDir.startsWith(p + '/')) return false;
+      const srcParent = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+      if (!copyOnly && srcParent === targetDir) return false;
+      return true;
+    });
+    if (!valid.length) return;
+    act(() => action('workspace_copy', { paths: valid, path: targetDir, move: !copyOnly }));
+  };
+  const drop = (event, target = path) => {
+    const isWs = hasWorkspaceDrag(event.dataTransfer);
+    const isFiles = !isWs && hasFileTransfer(event.dataTransfer);
+    if (!isWs && !isFiles) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setDrag(false);
+    setDropFolder(null);
+    setDropParent(false);
+    setDraggingNames(new Set());
+    if (isWs) {
+      const items = readWorkspaceDragItems(event.dataTransfer);
+      window.__omnipulseWsDragItems = null;
+      moveOrCopyInternal(items, target, event.altKey);
+      return;
+    }
+    const selection = collectWorkspaceDrop(event.dataTransfer);
+    upload(selection, target);
   };
   const uploadFolder = () => {
     if(!/Android/i.test(navigator.userAgent)){folderInput.current.click();return;}
@@ -102,17 +165,55 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
   });
   const context = (event,entry) => {event.preventDefault();event.stopPropagation();if(entry&&!selected.has(entry.name)) setSelected(new Set([entry.name]));setMenu({x:Math.min(event.clientX,window.innerWidth-195),y:Math.min(event.clientY,window.innerHeight-245),entry});};
   const buildAttachItems = (entry) => {
-    const list = entry && selected.has(entry.name) && chosen.length > 0 ? chosen : entry ? [entry] : [];
+    const list = entry ? (selected.has(entry.name) && chosen.length > 0 ? chosen : [entry]) : chosen;
     return list.map((item) => ({ path: full(path, item.name), name: item.name, directory: !!item.directory, size: item.size || 0 }));
   };
   const sendToChat = (entry) => {
     const items = buildAttachItems(entry);
     if (!items.length) return;
+    const prev = Array.isArray(window.__omnipulsePendingChatAttachments) ? window.__omnipulsePendingChatAttachments : [];
+    window.__omnipulsePendingChatAttachments = [...prev, ...items];
     window.dispatchEvent(new CustomEvent('omnipulse-ssh-chat-attach', { detail: items }));
   };
-  return <div className="fm-wrap workspace-file-manager">
+  const startDrag = (event, entry) => {
+    const items = buildAttachItems(entry);
+    if (!items.length) return;
+    window.__omnipulseWsDragItems = items;
+    setDraggingNames(new Set(items.map((x) => x.name)));
+    try {
+      event.dataTransfer.setData(WS_DRAG_MIME, JSON.stringify(items));
+      event.dataTransfer.setData('text/plain', items.map((x) => '/workspace/' + x.path).join('\n'));
+      event.dataTransfer.effectAllowed = 'copyMove';
+    } catch {}
+  };
+  const onListDragOver = (event) => {
+    if (busy) return;
+    const isWs = hasWorkspaceDrag(event.dataTransfer);
+    const isFiles = !isWs && hasFileTransfer(event.dataTransfer);
+    if (!isFiles) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    if (!drag) setDrag(true);
+  };
+  return <div className="fm-wrap workspace-file-manager" onDragEnter={onListDragOver} onDragOver={onListDragOver} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget)){setDrag(false);setDropFolder(null);setDropParent(false);}}} onDrop={event=>drop(event,path)}>
     <div className="fm-toolbar">
-      <button className="btn btn-sm" title="上一级" disabled={busy||!enabled||!path} onClick={()=>navigate(path.split('/').slice(0,-1).join('/'))}>↑</button>
+      <button
+        className={'btn btn-sm' + (dropParent ? ' drop-target' : '')}
+        title={path ? '上一级（也可将文件拖到此处移到上级目录）' : '已是工作区根目录'}
+        disabled={busy||!enabled||!path}
+        onClick={()=>navigate(parentPath)}
+        onDragOver={(event) => {
+          if (!path || busy) return;
+          if (hasWorkspaceDrag(event.dataTransfer) || hasFileTransfer(event.dataTransfer)) {
+            event.preventDefault();
+            event.stopPropagation();
+            event.dataTransfer.dropEffect = hasWorkspaceDrag(event.dataTransfer) ? (event.altKey ? 'copy' : 'move') : 'copy';
+            if (!dropParent) setDropParent(true);
+          }
+        }}
+        onDragLeave={() => setDropParent(false)}
+        onDrop={(event) => { if (path) drop(event, parentPath); }}
+      >↑</button>
       <button className="btn btn-sm" disabled={busy||!enabled} onClick={()=>act(()=>load())}>刷新</button>
       <input className="fm-path" aria-label="工作区路径" value={input} title={config?.directory||''} disabled={busy||!enabled} onChange={event=>setInput(event.target.value)} onKeyDown={event=>{if(event.key==='Enter'){const target=input==='/workspace'?'':input.startsWith('/workspace/')?input.slice(11):input;if(target.startsWith('/')) setError('请输入 /workspace 内的路径');else navigate(target);}}}/>
       <button className="btn btn-sm" disabled={busy||!enabled} onClick={()=>onOpenTerminal(path)}>&gt;_ 终端</button>
@@ -126,6 +227,7 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
         <button className="btn btn-sm" disabled={busy} onClick={uploadFolder}>上传文件夹</button>
         <input ref={uploadInput} type="file" multiple hidden aria-label="上传工作区文件" onChange={event=>{const selection=workspaceSelection(event.target.files);event.target.value='';upload(selection);}}/>
         <input ref={folderInput} type="file" multiple webkitdirectory="" directory="" hidden aria-label="上传工作区文件夹" onChange={event=>{const selection=workspaceSelection(event.target.files);event.target.value='';upload(selection);}}/>
+        <button className="btn btn-sm" disabled={busy||!chosen.length} title="将选中文件附带到 AI 对话上下文" onClick={()=>sendToChat(null)}>💬 发给 AI</button>
         <button className="btn btn-sm" disabled={busy||!chosen.length} onClick={()=>copy(false)}>复制</button>
         <button className="btn btn-sm" disabled={busy||!chosen.length} onClick={()=>copy(true)}>剪切</button>
         <button className="btn btn-sm" disabled={busy||!clipboard||clipboard.directory!==config.directory} onClick={paste}>粘贴</button>
@@ -134,26 +236,53 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
         <button className="btn btn-sm danger" disabled={busy||!chosen.length} onClick={()=>setPrompt({kind:'delete'})}>删除</button>
       </div>
       {progress && <div className="fm-transfer-bar" role="status"><div className="fm-transfer-info"><span>{progress.native?'已上传':'上传'} {progress.count} 个文件</span>{progress.native?<span className="spinner-dot"/>:<><span className="fm-transfer-speed">{progress.percent}%</span><button className="btn btn-sm" onClick={()=>request.current?.abort()}>取消</button></>}</div>{!progress.native&&<div className="fm-transfer-track"><div className="fm-transfer-fill" style={{width:progress.percent+'%'}}/></div>}</div>}
-      {prompt && <div className="workspace-file-prompt">{prompt.kind==='delete' ? <span>删除选中的 {chosen.length} 项及其中内容？</span> : <input aria-label="文件或文件夹名称" autoFocus value={prompt.name} onChange={event=>setPrompt({...prompt,name:event.target.value})} onKeyDown={event=>{if(event.key==='Enter') submit();if(event.key==='Escape') setPrompt(null);}}/>}<button className="btn btn-sm" disabled={busy} onClick={submit}>{prompt.kind==='delete'?'删除':'保存'}</button><button className="btn btn-sm" disabled={busy} onClick={()=>setPrompt(null)}>取消</button></div>}
+      {prompt && <div className="workspace-file-prompt">{prompt.kind==='delete' ? <span>删除选中的 {chosen.length} 项及其中内容？</span> : <input aria-label="文件或文件夹名称" autoFocus value={prompt.name} onChange={event=>setPrompt({...prompt,name:event.target.value})} onKeyDown={event=>{if(event.key==='Enter') submit();if(event.key==='Escape') setPrompt(null);}}/>}<button className="btn btn-sm" disabled={busy} onClick={submit}>{prompt.kind==='delete'?'删除':'保存'}</button><button className="btn btn-sm" onClick={()=>setPrompt(null)}>取消</button></div>}
       {editing && <div className="workspace-editor"><div className="fm-editor-hdr"><strong>{editing.path}</strong><button className="btn btn-sm" disabled={busy} onClick={()=>act(async()=>{await action('workspace_write',{path:editing.path,content:editing.content,expectedHash:editing.sha256});setEditing(null);})}>保存文件</button><button className="btn btn-sm" onClick={()=>setEditing(null)}>取消</button></div><textarea aria-label="工作区文件内容" value={editing.content} onChange={event=>setEditing({...editing,content:event.target.value})}/></div>}
-      <div className={'fm-list'+(drag?' drag':'')} onContextMenu={event=>context(event,null)} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files')&&!busy){event.preventDefault();event.dataTransfer.dropEffect='copy';setDrag(true);}}} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget)) setDrag(false);}} onDrop={drop}>
+      <div className={'fm-list'+(drag?' drag':'')} onContextMenu={event=>context(event,null)} onDragEnter={onListDragOver} onDragOver={onListDragOver} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget)){setDrag(false);setDropFolder(null);}}} onDrop={event=>drop(event,path)}>
         <div className="fm-row fm-head">{[['name','名称','fm-name'],['size','大小','fm-size'],['mtime','修改时间','fm-time']].map(([key,label,style])=><span key={key} className={style+' fm-sortable'} onClick={()=>setSort({key,descending:sort.key===key?!sort.descending:false})}>{label} {sort.key===key&&(sort.descending?'▼':'▲')}</span>)}</div>
         {busy&&!progress && <div className="fm-loading">处理中…</div>}
-        {!busy&&!entries.length && <div className="fm-loading">空目录，可上传或拖入文件和文件夹</div>}
-        {sorted.map(entry=><div key={entry.name} data-name={entry.name} className={'fm-row'+(selected.has(entry.name)?' on':'')} tabIndex={0} draggable
-          onDragStart={event=>{
-            const items = buildAttachItems(entry);
-            event.dataTransfer.setData(WS_DRAG_MIME, JSON.stringify(items));
-            event.dataTransfer.setData('text/plain', items.map((x) => '/workspace/' + x.path).join('\n'));
-            event.dataTransfer.effectAllowed = 'copy';
-          }}
-          onClick={event=>setSelected(previous=>{const next=event.ctrlKey||event.metaKey?new Set(previous):new Set();next.has(entry.name)?next.delete(entry.name):next.add(entry.name);return next;})}
-          onDoubleClick={()=>entry.directory?navigate(full(path,entry.name)):read(entry)} onKeyDown={event=>{if(event.key==='Enter') entry.directory?navigate(full(path,entry.name)):read(entry);}}
-          onContextMenu={event=>context(event,entry)} onDrop={event=>drop(event,entry.directory?full(path,entry.name):path)}>
-          <span className="fm-name" title={entry.name + '（可拖拽到 AI 对话窗口作为上下文）'}>{entry.directory?'📁':'📄'} {entry.name}</span><span className="fm-size">{size(entry)}</span><span className="fm-time">{time(entry.mtime)}</span>
-        </div>)}
+        {!busy&&!entries.length && <div className="fm-loading">空目录，可直接从电脑拖入文件/文件夹上传</div>}
+        {sorted.map(entry=>{
+          const isDropTarget = entry.directory && dropFolder === entry.name;
+          const isDragging = draggingNames.has(entry.name);
+          return <div key={entry.name} data-name={entry.name} className={'fm-row'+(selected.has(entry.name)?' on':'')+(isDropTarget?' drop-target':'')+(isDragging?' dragging':'')} tabIndex={0} draggable={true}
+            onDragStart={event=>startDrag(event,entry)}
+            onDragEnd={()=>{window.__omnipulseWsDragItems=null;setDrag(false);setDropFolder(null);setDropParent(false);setDraggingNames(new Set());}}
+            onDragOver={event=>{
+              if (busy) return;
+              const isWs = hasWorkspaceDrag(event.dataTransfer);
+              const isFiles = !isWs && hasFileTransfer(event.dataTransfer);
+              if (!isWs && !isFiles) return;
+              if (entry.directory) {
+                if (isWs && draggingNames.has(entry.name)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                event.dataTransfer.dropEffect = isWs ? (event.altKey ? 'copy' : 'move') : 'copy';
+                if (dropFolder !== entry.name) setDropFolder(entry.name);
+                if (isFiles && !drag) setDrag(true);
+              } else if (isFiles) {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'copy';
+                if (dropFolder) setDropFolder(null);
+                if (!drag) setDrag(true);
+              }
+            }}
+            onDragLeave={event=>{if(entry.directory&&!event.currentTarget.contains(event.relatedTarget)&&dropFolder===entry.name) setDropFolder(null);}}
+            onClick={event=>setSelected(previous=>{const next=event.ctrlKey||event.metaKey?new Set(previous):new Set();next.has(entry.name)&& (event.ctrlKey||event.metaKey) ? next.delete(entry.name) : next.add(entry.name);return next;})}
+            onDoubleClick={()=>entry.directory?navigate(full(path,entry.name)):read(entry)} onKeyDown={event=>{if(event.key==='Enter') entry.directory?navigate(full(path,entry.name)):read(entry);}}
+            onContextMenu={event=>context(event,entry)}
+            onDrop={event=>drop(event,entry.directory?full(path,entry.name):path)}>
+            <span className="fm-name" title={entry.name + '（可拖进子目录移动、拖到 AI 对话作为上下文）'}>
+              <span className="ws-row-label">{entry.directory?'📁':'📄'} {entry.name}</span>
+              <button type="button" className="ws-row-ai-btn" title="附带到 AI 对话上下文" aria-label={'发送到 AI 对话：'+entry.name} onMouseDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();sendToChat(entry);}}>💬</button>
+            </span>
+            <span className="fm-size">{size(entry)}</span>
+            <span className="fm-time">{time(entry.mtime)}</span>
+          </div>;
+        })}
+        {drag && <div className="ws-drop-banner">松开上传到 {dropFolder ? '/workspace/' + full(path, dropFolder) : input}</div>}
       </div>
-      <div className="workspace-file-status"><span>{entries.length} 项{selected.size?'，已选 '+selected.size+' 项':''} · 可拖拽到 AI 对话作为上下文</span><span title={config.directory}>{config.directory}</span></div>
+      <div className="workspace-file-status"><span>{entries.length} 项{selected.size?'，已选 '+selected.size+' 项':''} · 支持拖入上传、拖入文件夹移动、拖到 AI 对话</span><span title={config.directory}>{config.directory}</span></div>
     </> : <div className="workspace-file-empty"><span>📁</span><p>工作区未启用，请先配置目录并启用工作区</p><button className="btn primary" onClick={onConfigure}>⚙ 前往配置</button></div>}
     {error && <div className="fm-err" role="alert">{error}<button className="btn btn-sm" onClick={()=>act(()=>load())}>重试</button></div>}
     {menu && <div className="fm-menu" style={{left:menu.x,top:menu.y}} onMouseDown={event=>event.stopPropagation()}>
