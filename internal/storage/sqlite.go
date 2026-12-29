@@ -44,6 +44,10 @@ type NodeRecord struct {
 	ActiveTasks     []string                  `json:"active_tasks,omitempty"`
 	DesiredProfiles []config.ProfileConfig    `json:"desired_profiles,omitempty"`
 	Profiles        []ProfileRecord           `json:"profiles,omitempty"`
+	WSSRTTMs        float64                   `json:"wss_rtt_ms,omitempty"`
+	MeshRTTMs       float64                   `json:"mesh_rtt_ms,omitempty"`
+	MeshLossRate    float64                   `json:"mesh_loss_rate,omitempty"`
+	MeshConnType    string                    `json:"mesh_conn_type,omitempty"`
 }
 
 // IsIPCareEnabled reports whether this node participates in the IP Care module.
@@ -1004,6 +1008,10 @@ func (s *Store) DeleteNode(tenantID, nodeID string) error {
 	_, _ = tx.Exec(`DELETE FROM external_sync_bindings WHERE node_id=?`, nodeID)
 	_, _ = tx.Exec(`DELETE FROM sites WHERE node_id=?`, nodeID)
 	_, _ = tx.Exec(`DELETE FROM site_node_settings WHERE node_id=?`, nodeID)
+	_, _ = tx.Exec(`DELETE FROM node_metrics_raw WHERE node_id=?`, nodeID)
+	_, _ = tx.Exec(`DELETE FROM node_metrics_hourly WHERE node_id=?`, nodeID)
+	_, _ = tx.Exec(`DELETE FROM node_traffic_quotas WHERE node_id=?`, nodeID)
+	_, _ = tx.Exec(`DELETE FROM uptime_results WHERE node_id=?`, nodeID)
 	_, err = tx.Exec(`DELETE FROM nodes WHERE tenant_id=? AND node_id=?`, tenantID, nodeID)
 	if err != nil {
 		return err

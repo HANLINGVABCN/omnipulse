@@ -12,12 +12,15 @@ import { renderSitesView, setSitesSelectedNode } from './views/sites.js';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js';
 import { setDriveShelfVisible } from './drive-shelf.js';
 import { renderSettingsView, setSettingsSection } from './views/settings.js';
+import { renderUptimeView } from './views/uptime.js';
+import { renderAlertsView } from './views/alerts.js';
+import { renderBackupsView } from './views/backups.js';
 import { mountIPCareView, refreshIPCareView, syncIPCareFocus, unmountIPCareView } from './views/ipcare.js';
 import { dispatchOpenSSHToFrame, refreshTerminalPane, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js';
 
 const VIEW_TITLES = {
   nodes: '节点',
-  processes: '进程管理',
+  processes: '进程与服务',
   docker: '容器管理',
   sites: '网站托管',
   mesh: '私有组网',
@@ -25,6 +28,9 @@ const VIEW_TITLES = {
   proxy: '代理协议',
   drive: '多机网盘',
   ipcare: 'IP 养护',
+  uptime: '服务拨测',
+  alerts: '告警与配额',
+  backups: '备份中心',
   terminal: 'SSH 终端',
   settings: '系统设置',
 };
@@ -810,6 +816,15 @@ export async function renderCurrentView(expectedSeq = navSeq) {
       case 'ipcare':
         await mountIPCareView(paneIPCare);
         break;
+      case 'uptime':
+        await renderUptimeView(paneDynamic);
+        break;
+      case 'alerts':
+        await renderAlertsView(paneDynamic);
+        break;
+      case 'backups':
+        await renderBackupsView(paneDynamic);
+        break;
       case 'terminal':
         await renderTerminalPane(paneTerminal);
         break;
@@ -921,7 +936,10 @@ function buildCommandItems(nodes) {
     { group: '导航页面', title: '防火墙 · 联防策略', sub: '/firewall/policy', kw: 'policy 策略 扫描 诱饵', run: () => navigatePath('/firewall/policy', true) },
     { group: '导航页面', title: '代理协议 (sing-box)', sub: '/proxy', kw: 'proxy singbox 代理 订阅 节点', run: () => navigatePath('/proxy', true) },
     { group: '导航页面', title: 'IP 养护', sub: '/ipcare', kw: 'ipcare ip 养护 送中 风险', run: () => navigatePath('/ipcare', true) },
+    { group: '导航页面', title: '服务拨测 & 被墙矩阵', sub: '/uptime', kw: 'uptime probe ssl tcp http 拨测 被墙 证书 监控', run: () => navigatePath('/uptime', true) },
+    { group: '导航页面', title: '告警规则 & 月流量配额', sub: '/alerts', kw: 'alerts quota traffic 告警 规则 流量 配额 预警', run: () => navigatePath('/alerts', true) },
     { group: '导航页面', title: '多机网盘 (WebDAV)', sub: '/drive', kw: 'drive webdav 网盘 文件', run: () => navigatePath('/drive', true) },
+    { group: '导航页面', title: '自动定时备份中心', sub: '/backups', kw: 'backup snapshot tar 备份 灾备 快照 定时', run: () => navigatePath('/backups', true) },
     { group: '导航页面', title: 'SSH 终端', sub: '/terminal', kw: 'ssh terminal 终端 控制台 文件管理', run: () => navigatePath('/terminal', true) },
     { group: '导航页面', title: 'SSH 引擎与密钥设置', sub: '/terminal/settings', kw: 'ssh key 密钥 设置', run: () => navigatePath('/terminal/settings', true) },
     { group: '导航页面', title: '系统设置 · 外观与 OTA', sub: '/settings', kw: 'settings theme ota 主题 更新', run: () => navigatePath('/settings', true) },

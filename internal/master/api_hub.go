@@ -60,9 +60,28 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/docker/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleDockerOverview)))
 	s.mux.HandleFunc("/api/docker/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleDockerNodeAction)))
 
-	// Process Management
+	// Process Management & Systemd Services
 	s.mux.HandleFunc("/api/processes/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleProcessesOverview)))
 	s.mux.HandleFunc("/api/processes/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleProcessesNodeAction)))
+	s.mux.HandleFunc("/api/systemd/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleSystemdNodeAction)))
+
+	// Monthly Traffic Quotas & Custom Alert Rules
+	s.mux.HandleFunc("/api/quotas", s.requireWebEnabled(s.requireAPIAuth(s.handleQuotasOverview)))
+	s.mux.HandleFunc("/api/alerts/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleAlertsOverview)))
+	s.mux.HandleFunc("/api/alerts/rules", s.requireWebEnabled(s.requireAPIAuth(s.handleAlertRules)))
+	s.mux.HandleFunc("/api/alerts/rules/", s.requireWebEnabled(s.requireAPIAuth(s.handleAlertRuleByID)))
+
+	// Distributed Uptime & Block/Reachability Probing
+	s.mux.HandleFunc("/api/uptime/matrix", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMatrix)))
+	s.mux.HandleFunc("/api/uptime/monitors", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMonitors)))
+	s.mux.HandleFunc("/api/uptime/monitors/", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMonitorByID)))
+
+	// Scheduled Backup Center (reusing Drive/Cloud mounts)
+	s.mux.HandleFunc("/api/backups/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleBackupsOverview)))
+	s.mux.HandleFunc("/api/backups/jobs", s.requireWebEnabled(s.requireAPIAuth(s.handleBackupJobs)))
+	s.mux.HandleFunc("/api/backups/jobs/", s.requireWebEnabled(s.requireAPIAuth(s.handleBackupJobByID)))
+	s.mux.HandleFunc("/api/backups/runs", s.requireWebEnabled(s.requireAPIAuth(s.handleBackupRuns)))
+	s.mux.HandleFunc("/api/backups/runs/", s.requireWebEnabled(s.requireAPIAuth(s.handleBackupRunByID)))
 
 	// Lightweight Website Hosting (Caddy + Auto-HTTPS + Firewall/Fail2ban Integration)
 	s.mux.HandleFunc("/api/sites/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesOverview)))

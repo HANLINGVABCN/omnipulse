@@ -1,0 +1,363 @@
+/* ===== OmniPulse Visual Polish v2 (5 Themes × Dark/Light, Zero External Assets, Scroll-Safe) ===== */
+
+/* 1. Subtle Atmospheric Canvas & Surface Depth */
+.main-area {
+  background:
+    radial-gradient(960px 420px at 14% -8%, color-mix(in srgb, var(--ui-accent) 7%, transparent), transparent 68%),
+    radial-gradient(720px 360px at 92% 0%, color-mix(in srgb, var(--ui-ok) 4%, transparent), transparent 65%),
+    var(--ui-bg);
+}
+
+#sidebar {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ui-surface) 38%, var(--ui-sidebar)) 0%, var(--ui-sidebar) 100%);
+  box-shadow: 1px 0 0 var(--ui-border);
+}
+
+.brand-logo {
+  background: linear-gradient(135deg, var(--ui-accent) 0%, color-mix(in srgb, var(--ui-accent) 72%, #000) 100%);
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--ui-accent) 28%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  letter-spacing: -0.02em;
+}
+
+.nav-btn {
+  position: relative;
+  border-radius: 8px;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+.nav-btn.active {
+  background: color-mix(in srgb, var(--ui-accent) 14%, transparent);
+  color: var(--ui-accent);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 24%, transparent);
+}
+.nav-btn.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--ui-accent);
+}
+#sidebar.collapsed .nav-btn.active::before,
+html.op-side-collapsed #sidebar .nav-btn.active::before {
+  left: -4px;
+}
+
+/* 2. Refined Page Header, Cards, KPI Strip & Controls */
+.page-head {
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+}
+.page-title {
+  letter-spacing: -0.02em;
+  font-weight: 750;
+}
+.page-desc {
+  color: var(--ui-text-2);
+  opacity: 0.85;
+}
+
+.card,
+.compact-panel,
+.stat-card {
+  border-radius: 12px;
+  border: 1px solid var(--ui-border);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ui-surface-2) 32%, var(--ui-surface)) 0%, var(--ui-surface) 100%);
+  box-shadow: var(--ui-shadow-sm), inset 0 1px 0 color-mix(in srgb, #ffffff 4%, transparent);
+  transition: border-color 0.18s ease, box-shadow 0.2s ease, transform 0.16s ease;
+}
+.clickable-card:hover {
+  border-color: var(--ui-border-hi);
+  box-shadow: 0 10px 26px color-mix(in srgb, #000000 22%, transparent), 0 0 0 1px color-mix(in srgb, var(--ui-accent) 18%, transparent);
+  transform: translateY(-1.5px);
+}
+
+.kpi-strip {
+  border-radius: 12px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ui-surface-2) 45%, var(--ui-surface)) 0%, var(--ui-surface) 100%);
+  box-shadow: var(--ui-shadow-sm);
+}
+.kpi-strip .kpi-cell {
+  padding: 11px 16px;
+  transition: background 0.16s ease;
+}
+.kpi-strip .kpi-cell:hover {
+  background: color-mix(in srgb, var(--ui-hover) 55%, transparent);
+}
+.kpi-strip .kpi-v {
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+
+.btn {
+  border-radius: 8px;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
+}
+.btn:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.99);
+}
+.btn.primary {
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ui-accent) 26%, transparent);
+}
+.btn.primary:hover:not(:disabled) {
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ui-accent) 36%, transparent);
+}
+.btn:focus-visible,
+.input:focus-visible,
+.nav-btn:focus-visible,
+.tab-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ui-accent) 65%, transparent);
+  outline-offset: 1px;
+}
+
+.badge {
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+.copyable-badge {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+}
+.copyable-badge:hover {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+}
+
+.bar-track {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-text) 9%, transparent);
+  overflow: hidden;
+}
+.bar-fill {
+  border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--ui-accent) 82%, var(--ui-ok)) 0%, var(--ui-accent) 100%);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.bar-fill.is-warn {
+  background: linear-gradient(90deg, var(--ui-warn) 0%, color-mix(in srgb, var(--ui-warn) 80%, #ff6b00) 100%);
+}
+.bar-fill.is-danger {
+  background: linear-gradient(90deg, var(--ui-danger) 0%, color-mix(in srgb, var(--ui-danger) 75%, #b91c1c) 100%);
+}
+
+.status-dot.online {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-ok) 22%, transparent);
+}
+
+.modal-card {
+  border-radius: 14px;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--ui-border);
+}
+.modal-backdrop {
+  backdrop-filter: blur(4px);
+}
+
+/* 3. Upgraded Node Homepage Probe Cards */
+.node-probe-card {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.node-probe-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: linear-gradient(90deg, var(--ui-ok), color-mix(in srgb, var(--ui-accent) 70%, transparent));
+  opacity: 0.72;
+}
+.node-probe-card.is-offline::before {
+  background: linear-gradient(90deg, var(--ui-danger), transparent);
+  opacity: 0.65;
+}
+.probe-spec-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+  margin-top: 3px;
+  line-height: 1.35;
+}
+.probe-badge-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 10px;
+  font-size: 11px;
+}
+.probe-rtt-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  font-weight: 600;
+}
+.probe-meter-grid {
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+  margin-bottom: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.probe-net-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.2px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ui-surface-2) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+}
+.probe-quota-mini {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-surface-2));
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border));
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.probe-quota-mini:hover {
+  border-color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface-2));
+}
+.node-probe-card .node-card-actions {
+  margin-top: auto;
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* 4. Node Detail History Range & Quota Bar */
+.probe-history-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.probe-quota-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  box-shadow: var(--ui-shadow-sm);
+}
+.pqb-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.probe-range-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 5. Distributed Uptime & Block Matrix */
+.uptime-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+@media (max-width: 640px) {
+  .uptime-grid { grid-template-columns: 1fr; }
+}
+.uptime-card.is-partial {
+  border-color: color-mix(in srgb, var(--ui-warn) 55%, var(--ui-border));
+}
+.uptime-card.is-down {
+  border-color: color-mix(in srgb, var(--ui-danger) 55%, var(--ui-border));
+}
+.uptime-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--ui-text-2);
+  padding: 7px 10px;
+  margin: 8px 0;
+  border-radius: 8px;
+  background: var(--ui-surface-2);
+  border: 1px solid var(--ui-border);
+}
+.uptime-summary-bar .tone-ok { color: var(--ui-ok); }
+.uptime-summary-bar .tone-warn { color: var(--ui-warn); }
+.uptime-summary-bar .tone-danger { color: var(--ui-danger); }
+
+.uptime-matrix-cells {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.uptime-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-2);
+}
+.uptime-cell.is-ok {
+  border-color: color-mix(in srgb, var(--ui-ok) 32%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-ok) 9%, var(--ui-surface-2));
+}
+.uptime-cell.is-fail {
+  border-color: color-mix(in srgb, var(--ui-danger) 42%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-danger) 11%, var(--ui-surface-2));
+}
+.uptime-cell .uc-name {
+  font-weight: 550;
+  color: var(--ui-text);
+}
+.uptime-cell .uc-val {
+  color: var(--ui-text-2);
+  font-size: 11px;
+}
+
+/* 6. Multi-Select Check Chips (Alerts & Uptime Modals) */
+.op-check-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 9px;
+  background: var(--ui-surface-2);
+  border: 1px solid var(--ui-border);
+  max-height: 150px;
+  overflow: auto;
+}
+.op-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.14s ease;
+}
+.op-check-chip:hover {
+  border-color: var(--ui-accent);
+}

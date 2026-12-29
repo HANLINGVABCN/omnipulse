@@ -53,6 +53,20 @@ func (s *Server) handleNodeSubRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(parts) == 2 && parts[1] == "metrics-history" {
+		s.handleNodeMetricsHistory(w, r, nodeID)
+		return
+	}
+
+	if len(parts) >= 2 && parts[1] == "quota" {
+		sub := ""
+		if len(parts) >= 3 {
+			sub = parts[2]
+		}
+		s.handleNodeTrafficQuota(w, r, nodeID, sub)
+		return
+	}
+
 	if len(parts) == 2 && parts[1] == "lock" && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
 		var req struct {
 			Locked bool `json:"locked"`

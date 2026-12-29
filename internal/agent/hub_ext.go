@@ -13,13 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HANLINGVABCN/omnipulse/internal/docker"
+	"github.com/HANLINGVABCN/omnipulse/internal/drive"
 	"github.com/HANLINGVABCN/omnipulse/internal/firewall"
 	"github.com/HANLINGVABCN/omnipulse/internal/mesh"
+	"github.com/HANLINGVABCN/omnipulse/internal/probe"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
-	"github.com/HANLINGVABCN/omnipulse/internal/docker"
 	"github.com/HANLINGVABCN/omnipulse/internal/proxydeploy"
 	"github.com/HANLINGVABCN/omnipulse/internal/sites"
-	"github.com/HANLINGVABCN/omnipulse/internal/drive"
 	"github.com/HANLINGVABCN/omnipulse/internal/sshmgmt"
 )
 
@@ -360,6 +361,25 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 				} else {
 					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown mesh rpc method"}
 				}
+			case "uptime":
+				if req.Method == "check" {
+					var uReq probe.UptimeCheckRequest
+					if err := json.Unmarshal([]byte(req.Params["req_json"]), &uReq); err != nil {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "invalid uptime check payload"}
+					} else {
+						uRes := probe.RunUptimeCheck(ctx, uReq)
+						rawOut, _ := json.Marshal(uRes)
+						resp = protocol.RPCResponsePayload{
+							RequestID:  req.RequestID,
+							OK:         true,
+							BodyBase64: base64.StdEncoding.EncodeToString(rawOut),
+						}
+					}
+				} else {
+					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown uptime rpc method"}
+				}
+			case "backup":
+				resp = a.handleBackupRPC(req)
 			default:
 				resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown rpc service"}
 			}
@@ -654,6 +674,32 @@ func (a *Agent) handleSysRPC(req protocol.RPCRequestPayload) protocol.RPCRespons
 			return resp
 		}
 		return okJSON(map[string]any{"ok": true, "pid": pid, "signal": strings.ToUpper(sig)})
+	case "systemd_list":
+		items, err := ListSystemdServices(context.Background())
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		return okJSON(map[string]any{"items": items})
+	case "systemd_action":
+		if a.isProtectedLocked() {
+			resp.Error = "节点已开启高敏保护锁，拒绝远程控制 Systemd 服务"
+			return resp
+		}
+		msg, err := ControlSystemdService(context.Background(), req.Params["unit"], req.Params["action"])
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		return okJSON(map[string]any{"ok": true, "message": msg})
+	case "systemd_logs":
+		lines, _ := strconv.Atoi(strings.TrimSpace(req.Params["lines"]))
+		logs, err := ReadSystemdLogs(context.Background(), req.Params["unit"], lines)
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		return okJSON(map[string]any{"unit": req.Params["unit"], "logs": logs})
 	default:
 		resp.Error = "unknown sys rpc method: " + req.Method
 		return resp

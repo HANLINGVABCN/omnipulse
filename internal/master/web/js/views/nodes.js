@@ -1,7 +1,36 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js';
 import { renderPlatformRoleBadges } from '../capabilities.js';
 import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js';
+import { openQuotaConfigModal } from './alerts.js';
 import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js';
+
+function fmtUptimeShort(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  if (!s) return '-';
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+function fmtShortOS(osStr) {
+  const s = String(osStr || '').trim();
+  if (!s) return '';
+  return s.replace(/GNU\/Linux/gi, '').replace(/\s+/g, ' ').trim();
+}
+
+function rttPillHTML(n, ssh) {
+  const meshRtt = Number(n.mesh_rtt_ms || ssh?.mesh_rtt_ms || 0);
+  const wssRtt = Number(n.wss_rtt_ms || ssh?.wss_rtt_ms || 0);
+  const best = meshRtt > 0 ? meshRtt : wssRtt;
+  if (best <= 0 || n.status !== 'online') return '';
+  const cls = best < 80 ? 'ok' : best < 200 ? 'warn' : 'danger';
+  const kind = meshRtt > 0 ? 'Mesh' : 'WSS';
+  const tip = `WSS: ${wssRtt > 0 ? Math.round(wssRtt) + 'ms' : '-'} · Mesh: ${meshRtt > 0 ? Math.round(meshRtt) + 'ms' : '-'}`;
+  return `<span class="badge ${cls} mono probe-rtt-pill" title="${esc(tip)}">⚡ ${Math.round(best)}ms</span>`;
+}
 
 let selectedNodeDetailID = '';
 let nodeDetailTab = 'status'; // 'status' | 'overview' | 'config'
@@ -158,14 +187,16 @@ function envBadgesHTML(sm, n = null) {
 }
 
 async function renderNodeListPage(container, ctx) {
-  const [nodesRaw, meshData, fwData, sshMap, otaData] = await Promise.all([
+  const [nodesRaw, meshData, fwData, sshMap, otaData, quotaData] = await Promise.all([
     api('/api/nodes'),
     api('/api/mesh/overview').catch(() => ({ nodes: [] })),
     api('/api/firewall/overview').catch(() => ({ nodes: [] })),
     api('/api/ssh/summary').catch(() => ({})),
     api('/api/ota/status').catch(() => ({ nodes: {}, outdated_count: 0 })),
+    api('/api/quotas').catch(() => ({ by_node: {} })),
   ]);
   const otaByID = (otaData && otaData.nodes) || {};
+  const quotaByID = (quotaData && quotaData.by_node) || {};
   const nodes = Array.isArray(nodesRaw) ? nodesRaw : [];
 
   const meshByID = Object.fromEntries((meshData.nodes || []).map(m => [m.node_id, m]));
@@ -183,9 +214,10 @@ async function renderNodeListPage(container, ctx) {
     const fw = fwByID[n.id] || {};
     const ssh = (sshMap && sshMap[n.id]) || {};
     const ota = otaByID[n.id] || null;
+    const quota = quotaByID[n.id] || null;
     const ipHealth = summarizeProfilesHealth(n.profiles);
-    const hasAlert = isNodeAlert(n, ipHealth, ssh, fw, ota, m);
-    return { n, idx, m, mn, fw, ssh, ota, ipHealth, hasAlert };
+    const hasAlert = isNodeAlert(n, ipHealth, ssh, fw, ota, m) || !!(quota && quota.enabled && quota.usage_pct >= (quota.warn_pct || 80));
+    return { n, idx, m, mn, fw, ssh, ota, quota, ipHealth, hasAlert };
   });
   const alertCount = enriched.filter(x => x.hasAlert).length;
 
@@ -314,6 +346,9 @@ async function renderNodeListPage(container, ctx) {
           await api(`/api/nodes/${encodeURIComponent(id)}/capability-toggle`, { method: 'POST', json: { module: 'ssh', enabled: true } });
           toast('已重新下发免密公钥并刷新 SSH 连接状态', 'ok');
           scheduleFollowUpRefresh('nodes-ssh', () => renderNodesView(container, ctx), [1500, 4500]);
+        } else if (act === 'quota') {
+          const found = enriched.find(x => x.n.id === id);
+          openQuotaConfigModal(id, found?.n?.alias || id, found?.quota || null, () => renderNodesView(container, ctx));
         } else if (act === 'del') {
           await confirmAndDeleteNode(id, async () => {
             await renderNodesView(container, ctx);
@@ -367,19 +402,21 @@ async function renderNodeListPage(container, ctx) {
                 <tr>
                   <th>节点</th>
                   <th>公网 / 私网 IP</th>
-                  <th>CPU</th>
+                  <th>CPU / 负载</th>
                   <th>内存</th>
                   <th>磁盘</th>
-                  <th>实时流量</th>
+                  <th>实时流量 / 配额</th>
+                  <th>延迟 / 在线时长</th>
                   <th>状态与标签</th>
                   <th style="text-align:right">快捷操作</th>
                 </tr>
               </thead>
               <tbody>
-                ${list.map(({ n, m, mn, fw, ssh, ota, ipHealth }) => {
+                ${list.map(({ n, m, mn, fw, ssh, ota, quota, ipHealth }) => {
                   const stDot = n.status === 'online' ? 'online' : (n.status === 'pending' ? 'warn' : 'danger');
                   const stBadge = n.status === 'online' ? 'ok' : (n.status === 'pending' ? 'warn' : 'danger');
                   const stText = n.status === 'online' ? '在线' : (n.status === 'pending' ? '待安装' : '离线');
+                  const bootUp = m.sm.boot_uptime_sec || n.uptime_sec || 0;
                   return `
                     <tr class="node-open-card" data-node-card="${esc(n.id)}" style="cursor:pointer">
                       <td>
@@ -387,7 +424,7 @@ async function renderNodeListPage(container, ctx) {
                           <span class="status-dot ${stDot}"></span>
                           <div>
                             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>${renderPlatformRoleBadges(n)}</div>
-                            <div class="muted mono" style="font-size:11px">${esc(n.id)} · ${esc(m.sm.os || n.privilege_tier || '')}</div>
+                            <div class="muted mono" style="font-size:11px">${esc(fmtShortOS(m.sm.os) || n.id)} · ${esc(m.sm.arch || '')}${m.sm.cpu_cores ? ` · ${m.sm.cpu_cores}C` : ''}</div>
                           </div>
                         </div>
                       </td>
@@ -398,11 +435,12 @@ async function renderNodeListPage(container, ctx) {
                         </div>
                       </td>
                       <td>
-                        ${m.sm.cpu_restricted ? `<span class="muted mono" style="font-size:11.5px" title="Android 非 root 沙箱禁止读取 /proc/stat">受限 (Android)</span>` : `
+                        ${m.sm.cpu_restricted ? `<span class="muted mono" style="font-size:11.5px" title="Android 非 root 沙箱禁止读取 /proc/stat">受限</span>` : `
                         <div class="node-table-bar">
                           <div class="bar-track"><div class="bar-fill${barTone(m.cpuPct)}" style="width:${Math.min(100, m.cpuPct)}%"></div></div>
                           <span>${m.cpuPct}%</span>
-                        </div>`}
+                        </div>
+                        <div class="muted mono" style="font-size:10.5px">Load ${(m.sm.load1 || 0).toFixed(2)}</div>`}
                       </td>
                       <td>
                         <div class="node-table-bar">
@@ -416,7 +454,16 @@ async function renderNodeListPage(container, ctx) {
                           <span>${m.diskPct}%</span>
                         </div>
                       </td>
-                      <td class="mono muted" style="font-size:11.5px;white-space:nowrap">↓${fmtBytes(m.sm.net_rx_rate)}/s<br>↑${fmtBytes(m.sm.net_tx_rate)}/s</td>
+                      <td class="mono muted" style="font-size:11.5px;white-space:nowrap">
+                        <div>↓${fmtBytes(m.sm.net_rx_rate)}/s · ↑${fmtBytes(m.sm.net_tx_rate)}/s</div>
+                        ${quota && quota.enabled ? `<div style="margin-top:2px;color:${quota.usage_pct >= 95 ? 'var(--ui-danger)' : quota.usage_pct >= 80 ? 'var(--ui-warn)' : 'var(--ui-text-2)'}">月 ${fmtBytes(quota.used_bytes)}/${fmtBytes(quota.limit_bytes)} (${Number(quota.usage_pct || 0).toFixed(0)}%)</div>` : ''}
+                      </td>
+                      <td class="mono" style="font-size:11.5px;white-space:nowrap">
+                        <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+                          ${rttPillHTML(n, ssh) || '<span class="muted">-</span>'}
+                        </div>
+                        <div class="muted" style="font-size:10.5px;margin-top:2px">⏱ ${esc(fmtUptimeShort(bootUp))}</div>
+                      </td>
                       <td>
                         <div style="display:flex;flex-wrap:wrap;gap:4px">
                           <span class="badge ${stBadge}">${stText}</span>
@@ -446,11 +493,18 @@ async function renderNodeListPage(container, ctx) {
 
     listBody.innerHTML = `
       <div class="grid-cards">
-        ${list.map(({ n, m, mn, fw, ssh, ota, ipHealth }) => {
+        ${list.map(({ n, m, mn, fw, ssh, ota, quota, ipHealth }) => {
           const { sm, cpuPct, memPct, diskPct } = m;
           const stDot = n.status === 'online' ? 'online' : (n.status === 'pending' ? 'warn' : 'danger');
           const stBadge = n.status === 'online' ? 'ok' : (n.status === 'pending' ? 'warn' : 'danger');
           const stText = n.status === 'online' ? '在线' : (n.status === 'pending' ? '待安装' : '离线');
+          const bootUp = sm.boot_uptime_sec || n.uptime_sec || 0;
+          const shortOS = fmtShortOS(sm.os);
+          const specParts = [
+            shortOS,
+            sm.arch || '',
+            sm.virtualization || '',
+          ].filter(Boolean);
 
           const sshViaTunnel = !!ssh.via_tunnel || ssh.synced_addr === 'agent-tunnel';
           const sshMeshActive = sshViaTunnel && !!ssh.via_mesh;
@@ -486,62 +540,78 @@ async function renderNodeListPage(container, ctx) {
           }
 
           return `
-            <div class="card clickable-card node-open-card" data-node-card="${esc(n.id)}" style="${ipHealth?.cn_locked ? 'border-color:var(--ui-danger)' : ''}">
+            <div class="card clickable-card node-open-card node-probe-card ${n.status === 'online' ? 'is-online' : 'is-offline'}" data-node-card="${esc(n.id)}" style="${ipHealth?.cn_locked ? 'border-color:var(--ui-danger)' : ''}">
               <div class="card-head">
                 <div style="min-width:0">
                   <div class="card-title" style="display:flex;align-items:center;gap:7px">
                     <span class="status-dot ${stDot}"></span>
                     <a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>
                   </div>
-                  <div class="muted mono" style="font-size:11px;margin-top:2px">${esc(n.id)} · ${esc(n.privilege_tier || 'nonroot')}</div>
+                  <div class="probe-spec-line muted mono">
+                    <span>${esc(specParts.join(' · ') || n.id)}</span>
+                    ${bootUp > 0 ? `<span title="系统连续运行时长">· ⏱ ${esc(fmtUptimeShort(bootUp))}</span>` : ''}
+                    ${sm.temperature_c > 0 ? `<span style="color:${sm.temperature_c >= 75 ? 'var(--ui-warn)' : 'inherit'}">· 🌡${sm.temperature_c.toFixed(0)}°C</span>` : ''}
+                  </div>
                 </div>
-                <div class="btn-row">
+                <div class="btn-row" style="gap:5px;flex-shrink:0">
+                  ${rttPillHTML(n, ssh)}
                   ${ota && ota.updating
                     ? `<span class="badge accent">⏳ 更新中</span>`
                     : (ota && ota.update_available && n.status === 'online'
                       ? `<button class="btn sm primary" data-act="ota-node" data-id="${esc(n.id)}" title="发现新版本，点击立即热更新" style="padding:2px 8px;font-size:11.5px">⬆️ 更新</button>`
                       : '')}
                   <span class="badge ${stBadge}">${stText}</span>
-                  <a data-nav href="/nodes/${encodeURIComponent(n.id)}/status" style="color:var(--ui-accent);font-size:12px;font-weight:600;text-decoration:none">详情 ›</a>
                 </div>
               </div>
 
-              <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:11.5px">
-                ${n.public_ipv4 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv4)}" title="点击复制公网 IP">公网 ${esc(n.public_ipv4)}</span>` : ''}
-                ${mn.enabled && mn.mesh_ip ? `<span class="badge accent mono copyable-badge" data-copy-ip="${esc(mn.mesh_ip)}" title="点击复制私网 IP">私网 ${esc(mn.mesh_ip)}</span>` : ''}
+              <div class="probe-badge-strip">
+                ${n.public_ipv4 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv4)}" title="点击复制公网 IPv4">${esc(n.public_ipv4)}</span>` : ''}
+                ${n.public_ipv6 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv6)}" title="点击复制公网 IPv6">IPv6</span>` : ''}
+                ${mn.enabled && mn.mesh_ip ? `<span class="badge accent mono copyable-badge" data-copy-ip="${esc(mn.mesh_ip)}" title="点击复制私网 Mesh IP">Mesh ${esc(mn.mesh_ip)}</span>` : ''}
                 ${renderIPHealthBadges(ipHealth)}
                 ${envBadgesHTML(n.sys_metrics, n)}
                 ${fw.takeover_enabled ? `<span class="badge ${fw.state === 'pending_confirm' ? 'warn' : fw.strict_whitelist ? 'warn' : 'ok'}">${fw.state === 'pending_confirm' ? '⏳ 防火墙待确认' : fw.strict_whitelist ? '🛡️ 严格白名单' : '🛡️ 防火墙'}</span>` : ''}
                 ${fw.state === 'rolled_back' ? `<span class="badge danger">↩️ 防火墙已回滚</span>` : ''}
               </div>
 
-              <div style="display:grid;gap:7px;font-size:12px;margin-bottom:12px">
+              <div class="probe-meter-grid">
                 <div>
-                  <div class="node-metric-row"><span>CPU (${sm.cpu_cores || '-'}核)</span>${sm.cpu_restricted ? `<span class="mono muted" title="Android SELinux 禁止非 root 应用读取 /proc/stat 与 /proc/loadavg">受限 (Android)</span>` : `<span class="mono">${cpuPct}% · Load ${(sm.load1 || 0).toFixed(2)}</span>`}</div>
+                  <div class="node-metric-row"><span>CPU · ${sm.cpu_cores || '-'}C</span>${sm.cpu_restricted ? `<span class="mono muted" title="Android SELinux 禁止非 root 应用读取 /proc/stat 与 /proc/loadavg">受限</span>` : `<span class="mono"><strong>${cpuPct}%</strong> · Load ${(sm.load1 || 0).toFixed(2)}</span>`}</div>
                   <div class="bar-track"><div class="bar-fill${sm.cpu_restricted ? '' : barTone(cpuPct)}" style="width:${sm.cpu_restricted ? 0 : Math.min(100, cpuPct)}%"></div></div>
                 </div>
                 <div>
-                  <div class="node-metric-row"><span>内存</span><span class="mono">${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} (${memPct}%)</span></div>
+                  <div class="node-metric-row"><span>内存${sm.swap_total ? ` <span class="muted" style="font-size:10.5px">+Swap</span>` : ''}</span><span class="mono">${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} (<strong>${memPct}%</strong>)</span></div>
                   <div class="bar-track"><div class="bar-fill${barTone(memPct)}" style="width:${Math.min(100, memPct)}%"></div></div>
                 </div>
                 <div>
-                  <div class="node-metric-row"><span>磁盘</span><span class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)} (${diskPct}%)</span></div>
+                  <div class="node-metric-row"><span>磁盘</span><span class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)} (<strong>${diskPct}%</strong>)</span></div>
                   <div class="bar-track"><div class="bar-fill${barTone(diskPct)}" style="width:${Math.min(100, diskPct)}%"></div></div>
                 </div>
-                <div class="muted mono node-metric-row" style="font-size:11px;margin-bottom:0">
-                  <span>↓ ${fmtBytes(sm.net_rx_rate)}/s · ↑ ${fmtBytes(sm.net_tx_rate)}/s</span>
-                  <span>${esc(sm.os || '')}</span>
+                <div class="probe-net-meta mono">
+                  <span><span style="color:var(--ui-ok)">↓ ${fmtBytes(sm.net_rx_rate)}/s</span> · <span style="color:var(--ui-accent)">↑ ${fmtBytes(sm.net_tx_rate)}/s</span></span>
+                  <span class="muted">${(sm.tcp_conns || sm.udp_conns) ? `TCP ${sm.tcp_conns || 0} · UDP ${sm.udp_conns || 0}` : `累计 ↓${fmtBytes(sm.net_rx_bytes)} ↑${fmtBytes(sm.net_tx_bytes)}`}</span>
                 </div>
+                ${quota && quota.enabled ? `
+                  <div class="probe-quota-mini" data-act="quota" data-id="${esc(n.id)}" title="点击调整月流量配额（每月 ${quota.reset_day} 日重置）">
+                    <div class="node-metric-row" style="font-size:11px;margin-bottom:3px">
+                      <span>📶 月配额${quota.auto_paused ? ' <span class="badge danger" style="font-size:9.5px;padding:0 4px">已停代理</span>' : ''}</span>
+                      <span class="mono">${fmtBytes(quota.used_bytes)} / ${fmtBytes(quota.limit_bytes)} (<strong>${Number(quota.usage_pct || 0).toFixed(1)}%</strong>)</span>
+                    </div>
+                    <div class="bar-track" style="height:4px"><div class="bar-fill${barTone(quota.usage_pct)}" style="width:${Math.min(100, quota.usage_pct || 0)}%"></div></div>
+                  </div>
+                ` : ''}
                 <div class="node-ssh-strip">
                   ${sshStrip}
                 </div>
               </div>
 
               <div class="btn-row node-card-actions">
-                <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">节点详情</a>
-                <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">打开 SSH</a>
-                <button class="btn sm" data-act="reissue" data-id="${esc(n.id)}">重签命令</button>
-                <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}">删除</button>
+                <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">SSH</a>
+                <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">详情</a>
+                <a class="btn sm" data-nav href="/processes/${encodeURIComponent(n.id)}">进程/服务</a>
+                <button class="btn sm" data-act="quota" data-id="${esc(n.id)}" title="配置月流量配额">配额</button>
+                <button class="btn sm" data-act="reissue" data-id="${esc(n.id)}">重签</button>
+                <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}" style="margin-left:auto">删除</button>
               </div>
             </div>
           `;

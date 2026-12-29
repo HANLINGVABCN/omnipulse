@@ -507,7 +507,7 @@ func (s *Server) handleDownloadBinary(w http.ResponseWriter, r *http.Request) {
 func resolveInitialWebView(urlPath string) (view string, title string) {
 	titles := map[string]string{
 		"nodes":     "节点",
-		"processes": "进程管理",
+		"processes": "进程与服务",
 		"docker":    "容器管理",
 		"sites":     "网站托管",
 		"mesh":      "私有组网",
@@ -515,6 +515,9 @@ func resolveInitialWebView(urlPath string) (view string, title string) {
 		"proxy":     "代理协议",
 		"drive":     "多机网盘",
 		"ipcare":    "IP 养护",
+		"uptime":    "服务拨测",
+		"alerts":    "告警与配额",
+		"backups":   "备份中心",
 		"terminal":  "SSH 终端",
 		"settings":  "系统设置",
 	}

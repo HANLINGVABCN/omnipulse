@@ -166,6 +166,15 @@ CREATE TABLE IF NOT EXISTS kv_settings (
 	if err := s.initSecuritySchema(); err != nil {
 		return err
 	}
+	if err := s.initMetricsAndAlertSchema(); err != nil {
+		return err
+	}
+	if err := s.initUptimeSchema(); err != nil {
+		return err
+	}
+	if err := s.initBackupSchema(); err != nil {
+		return err
+	}
 	return s.initFirewallBlacklistArchive()
 }
 

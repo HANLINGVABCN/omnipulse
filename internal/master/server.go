@@ -67,8 +67,11 @@ type Server struct {
 	certPin        string
 	buildVersion   string
 
-	sshEngine *sshengine.Engine
-	guard     *security.AccessGuard
+	sshEngine          *sshengine.Engine
+	guard              *security.AccessGuard
+	metricsAlertEngine *MetricsAlertEngine
+	uptimeEngine       *UptimeMonitorEngine
+	backupCenter       *BackupCenter
 
 	usedTOTPMu sync.Mutex
 	usedTOTP   map[string]time.Time
@@ -170,6 +173,10 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 		installDLIPs:  make(map[string]time.Time),
 	}
 	s.sshEngine = s.newNativeSSHEngine()
+	s.metricsAlertEngine = NewMetricsAlertEngine(s)
+	s.uptimeEngine = NewUptimeMonitorEngine(s)
+	s.backupCenter = NewBackupCenter(s)
+	hub.SetOnMetricsSample(s.metricsAlertEngine.OnMetricsSample)
 	hub.SetPublicBaseURLProvider(s.DefaultInstallBaseURL)
 	guard.SetOnAutoBanIP(func(ip, reason string, ttlMin int, permanent bool) {
 		checkIP := ip
@@ -549,6 +556,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	go s.RunDailyReportScheduler(ctx)
 	go s.RunSiteCertAutoRenewLoop(ctx)
 	go s.RunDynamicWhitelistLoop(ctx)
+	go s.metricsAlertEngine.RunLoop(ctx)
+	go s.uptimeEngine.RunLoop(ctx)
+	go s.backupCenter.RunLoop(ctx)
 
 	s.rtMu.Lock()
 	s.restartTelegramLocked()

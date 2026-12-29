@@ -1,9 +1,12 @@
 import { api, copyText, esc, fmtBytes, navigateTo, toast } from '../api.js';
+import { openQuotaConfigModal } from './alerts.js';
 
 let statusPollTimer = null;
 let statusPollInFlight = false;
 let statusAutoOn = true;
 let statusRankBy = 'cpu'; // 'cpu' | 'mem'
+let statusChartRange = 'realtime'; // 'realtime' | '1h' | '6h' | '24h' | '7d' | '30d'
+let statusRangeCache = {}; // { [nodeID + '|' + range]: { points, summary } }
 let statusActiveNodeID = '';
 
 export function stopNodeStatusAutoRefresh() {
@@ -140,6 +143,9 @@ function renderDualChartSVG(idSuffix, history, seriesDefs, opts = {}) {
     if (!ts) return '';
     const d = new Date(ts * 1000);
     const pad = (n) => String(n).padStart(2, '0');
+    if (opts.longRange) {
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
     return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   };
 
@@ -189,7 +195,11 @@ function buildStatusBodyHTML(nodeID, data) {
   const n = data.node || {};
   const live = data.live || {};
   const sm = live.metrics || n.sys_metrics || {};
-  const history = Array.isArray(data.history) ? data.history : [];
+  const rangeEntry = statusChartRange !== 'realtime' ? statusRangeCache[nodeID + '|' + statusChartRange] : null;
+  const history = rangeEntry && Array.isArray(rangeEntry.points) ? rangeEntry.points : (Array.isArray(data.history) ? data.history : []);
+  const isLongRange = statusChartRange === '7d' || statusChartRange === '30d';
+  const quota = data.quota || null;
+  const transport = data.transport || {};
   const disks = Array.isArray(live.disks) ? live.disks : [];
   const ifaces = Array.isArray(live.interfaces) ? live.interfaces : [];
   const tcpStates = (live.tcp_states && typeof live.tcp_states === 'object') ? live.tcp_states : {};
@@ -255,6 +265,8 @@ function buildStatusBodyHTML(nodeID, data) {
       <div class="probe-hero-right">
         <div class="probe-hero-meta-pills">
           <span class="badge mono" title="系统开机已持续运行时长">⏱ 已运行 ${esc(fmtUptime(bootUp))}</span>
+          ${transport.wss_rtt_ms > 0 ? `<span class="badge ${transport.wss_rtt_ms < 80 ? 'ok' : transport.wss_rtt_ms < 200 ? 'warn' : 'danger'} mono" title="中枢 WSS 实测延迟">⚡ WSS ${Math.round(transport.wss_rtt_ms)}ms</span>` : ''}
+          ${transport.mesh_rtt_ms > 0 ? `<span class="badge accent mono" title="EasyTier 私有组网实测延迟">🕸 Mesh ${Math.round(transport.mesh_rtt_ms)}ms</span>` : ''}
           ${n.public_ipv4 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv4)}" title="点击复制 IPv4">${esc(n.public_ipv4)}</span>` : ''}
           ${n.public_ipv6 ? `<span class="badge mono copyable-badge" data-copy-ip="${esc(n.public_ipv6)}" title="点击复制 IPv6">IPv6</span>` : ''}
         </div>
@@ -356,7 +368,40 @@ function buildStatusBodyHTML(nodeID, data) {
       </div>
     </div>
 
-    <!-- 实时趋势双图 -->
+    <!-- 月流量配额条 + 历史时间范围选择 -->
+    <div class="probe-history-toolbar">
+      <div class="probe-quota-banner">
+        ${quota && quota.enabled ? `
+          <div class="pqb-left">
+            <span class="badge ${quota.usage_pct >= 95 ? 'danger' : quota.usage_pct >= 80 ? 'warn' : 'ok'}">📶 本月配额</span>
+            <span class="mono" style="font-size:12.5px"><strong>${fmtBytes(quota.used_bytes)}</strong> / ${fmtBytes(quota.limit_bytes)} (${Number(quota.usage_pct || 0).toFixed(1)}%)</span>
+            <div class="bar-track" style="width:120px;height:6px"><div class="bar-fill${barTone(quota.usage_pct)}" style="width:${Math.min(100, quota.usage_pct || 0)}%"></div></div>
+            <span class="muted" style="font-size:11.5px">每月 ${quota.reset_day} 日重置</span>
+            ${quota.auto_paused ? `<button type="button" class="btn sm primary" id="btnProbeQuotaResume">▶ 恢复代理</button>` : ''}
+          </div>
+        ` : `<div class="pqb-left muted" style="font-size:12px">📶 尚未设置该节点的月流量计费限额</div>`}
+        <div class="btn-row" style="gap:6px">
+          <button type="button" class="btn sm" id="btnProbeQuotaConfig">⚙️ ${quota && quota.enabled ? '调整配额' : '设置月配额'}</button>
+          <a class="btn sm" data-nav href="/processes/${encodeURIComponent(nodeID)}">🧩 进程 / Systemd</a>
+        </div>
+      </div>
+
+      <div class="probe-range-bar">
+        <span class="muted" style="font-size:12px">趋势时间跨度：</span>
+        <div class="view-seg" role="group" aria-label="历史趋势范围">
+          ${[
+            ['realtime', '实时'],
+            ['1h', '1小时'],
+            ['6h', '6小时'],
+            ['24h', '24小时'],
+            ['7d', '7天'],
+            ['30d', '30天'],
+          ].map(([k, lbl]) => `<button type="button" class="view-seg-btn ${statusChartRange === k ? 'active' : ''}" data-chart-range="${k}">${lbl}</button>`).join('')}
+        </div>
+      </div>
+    </div>
+
+    <!-- 历史与实时趋势图组 -->
     <div class="probe-charts-grid">
       <div class="card probe-chart-card">
         <div class="probe-chart-head">
@@ -372,13 +417,13 @@ function buildStatusBodyHTML(nodeID, data) {
         ${renderDualChartSVG('cpumem', history, [
           { color: 'var(--ui-accent)', get: p => p.cpu || 0 },
           { color: 'var(--ui-ok)', get: p => p.mem_pct || 0 },
-        ], { fixedMax: 100, fmtTick: v => `${Math.round(v)}%` })}
+        ], { fixedMax: 100, longRange: isLongRange, fmtTick: v => `${Math.round(v)}%` })}
       </div>
 
       <div class="card probe-chart-card">
         <div class="probe-chart-head">
           <div>
-            <div class="card-title">网络实时流量速率趋势</div>
+            <div class="card-title">网络流量速率趋势</div>
             <div class="muted" style="font-size:11.5px">窗口峰值 ${fmtRate(peakNet)} · 自动动态量程</div>
           </div>
           <div class="probe-chart-legend mono">
@@ -389,8 +434,27 @@ function buildStatusBodyHTML(nodeID, data) {
         ${renderDualChartSVG('net', history, [
           { color: 'var(--ui-ok)', get: p => p.net_rx_rate || 0 },
           { color: 'var(--ui-accent)', get: p => p.net_tx_rate || 0 },
-        ], { minScale: 4096, fmtTick: v => fmtRate(v) })}
+        ], { minScale: 4096, longRange: isLongRange, fmtTick: v => fmtRate(v) })}
       </div>
+
+      ${statusChartRange !== 'realtime' ? `
+      <div class="card probe-chart-card" style="grid-column:1 / -1">
+        <div class="probe-chart-head">
+          <div>
+            <div class="card-title">网络延迟 (Mesh / WSS RTT) 历史趋势</div>
+            <div class="muted" style="font-size:11.5px">${rangeEntry?.summary?.rtt_avg_ms > 0 ? `窗口平均延迟 ${rangeEntry.summary.rtt_avg_ms.toFixed(1)}ms` : '自动记录探针心跳期间的中枢与组网往返延迟'}</div>
+          </div>
+          <div class="probe-chart-legend mono">
+            <span><i style="background:var(--ui-accent)"></i>Mesh RTT</span>
+            <span><i style="background:var(--ui-warn)"></i>WSS RTT</span>
+          </div>
+        </div>
+        ${renderDualChartSVG('rtt', history, [
+          { color: 'var(--ui-accent)', get: p => p.mesh_rtt_ms || 0 },
+          { color: 'var(--ui-warn)', get: p => p.wss_rtt_ms || 0 },
+        ], { minScale: 50, longRange: isLongRange, fmtTick: v => `${Math.round(v)}ms` })}
+      </div>
+      ` : ''}
     </div>
 
     <!-- 分区与网卡明细 -->
@@ -595,8 +659,36 @@ export async function mountNodeStatusTab(hostEl, nodeID, initialData = null) {
     }
     const btnRef = hostEl.querySelector('#btnProbeRefreshNow');
     if (btnRef) {
-      btnRef.onclick = () => fetchAndPaint(false);
+      btnRef.onclick = async () => {
+        if (statusChartRange !== 'realtime') await loadHistoryRange(statusChartRange);
+        await fetchAndPaint(false);
+      };
     }
+    const btnQuotaCfg = hostEl.querySelector('#btnProbeQuotaConfig');
+    if (btnQuotaCfg) {
+      btnQuotaCfg.onclick = () => {
+        const alias = currentData?.node?.alias || nodeID;
+        openQuotaConfigModal(nodeID, alias, currentData?.quota || null, () => fetchAndPaint(false));
+      };
+    }
+    const btnQuotaRes = hostEl.querySelector('#btnProbeQuotaResume');
+    if (btnQuotaRes) {
+      btnQuotaRes.onclick = async () => {
+        await api(`/api/nodes/${encodeURIComponent(nodeID)}/quota/resume-proxy`, { method: 'POST' });
+        toast('已恢复该节点被暂停的代理协议', 'ok');
+        fetchAndPaint(false);
+      };
+    }
+    hostEl.querySelectorAll('[data-chart-range]').forEach(btn => {
+      btn.onclick = async () => {
+        const nextRange = btn.dataset.chartRange;
+        statusChartRange = nextRange;
+        if (nextRange !== 'realtime') {
+          await loadHistoryRange(nextRange);
+        }
+        if (currentData) paint(currentData);
+      };
+    });
     hostEl.querySelectorAll('[data-probe-rank]').forEach(btn => {
       btn.onclick = () => {
         statusRankBy = btn.dataset.probeRank === 'mem' ? 'mem' : 'cpu';
@@ -611,9 +703,24 @@ export async function mountNodeStatusTab(hostEl, nodeID, initialData = null) {
     });
   };
 
+  const loadHistoryRange = async (rangeKey) => {
+    try {
+      const res = await api(`/api/nodes/${encodeURIComponent(nodeID)}/metrics-history?range=${encodeURIComponent(rangeKey)}`, { timeoutMs: 8000 });
+      statusRangeCache[nodeID + '|' + rangeKey] = res;
+    } catch (err) {
+      toast(err?.message || '拉取历史趋势失败', 'err');
+    }
+  };
+
   if (currentData) {
+    if (statusChartRange !== 'realtime') {
+      await loadHistoryRange(statusChartRange);
+    }
     paint(currentData);
   } else {
+    if (statusChartRange !== 'realtime') {
+      await loadHistoryRange(statusChartRange);
+    }
     await fetchAndPaint(false);
   }
 

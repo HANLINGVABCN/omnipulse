@@ -87,9 +87,10 @@ type Hub struct {
 	sshKeyPair       *sshmgmt.KeyPair
 	reportLocFn      func() *time.Location
 	protectedCIDRsFn func() []string
-	onClusterBanFn     func(entry protocol.BlacklistEntry)
-	onNodesChangedFn   func()
+	onClusterBanFn      func(entry protocol.BlacklistEntry)
+	onNodesChangedFn    func()
 	onSSHNodesChangedFn func(addedNodeID string)
+	onMetricsSampleFn   func(nodeID string, m *protocol.SysMetrics)
 	extractClientIPFn  func(r *http.Request) string
 	secretDecryptFn    func(stored string) string
 	publicBaseURLFn    func() string
@@ -554,6 +555,14 @@ func (h *Hub) EnrichNodesWithLiveTasks(nodes []storage.NodeRecord) {
 			}
 		}
 	}
+	for i := range nodes {
+		if rtm := h.NodeTransportMetricsSnapshot(nodes[i].ID); rtm != nil {
+			nodes[i].WSSRTTMs = rtm.WSSRTTMs
+			nodes[i].MeshRTTMs = rtm.MeshRTTMs
+			nodes[i].MeshLossRate = rtm.MeshLossRate
+			nodes[i].MeshConnType = rtm.MeshConnType
+		}
+	}
 }
 
 func (h *Hub) SetLocalRunner(lr *LocalRunner) {
@@ -572,6 +581,12 @@ func (h *Hub) SetProtectedCIDRsFunc(fn func() []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.protectedCIDRsFn = fn
+}
+
+func (h *Hub) SetOnMetricsSample(fn func(nodeID string, m *protocol.SysMetrics)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onMetricsSampleFn = fn
 }
 
 func (h *Hub) protectedCIDRs() []string {
@@ -624,7 +639,6 @@ func (h *Hub) RecordMetricsSample(nodeID string, m *protocol.SysMetrics) {
 		TCPConns:      m.TCPConns,
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.metricsHistory == nil {
 		h.metricsHistory = make(map[string][]MetricsSample)
 	}
@@ -633,6 +647,11 @@ func (h *Hub) RecordMetricsSample(nodeID string, m *protocol.SysMetrics) {
 	if n := len(buf); n > 0 && sample.TS-buf[n-1].TS < 2 {
 		buf[n-1] = sample
 		h.metricsHistory[nodeID] = buf
+		cb := h.onMetricsSampleFn
+		h.mu.Unlock()
+		if cb != nil {
+			cb(nodeID, m)
+		}
 		return
 	}
 	buf = append(buf, sample)
@@ -640,6 +659,11 @@ func (h *Hub) RecordMetricsSample(nodeID string, m *protocol.SysMetrics) {
 		buf = append([]MetricsSample(nil), buf[len(buf)-maxMetricsHistoryPoints:]...)
 	}
 	h.metricsHistory[nodeID] = buf
+	cb := h.onMetricsSampleFn
+	h.mu.Unlock()
+	if cb != nil {
+		cb(nodeID, m)
+	}
 }
 
 func (h *Hub) MetricsHistory(nodeID string) []MetricsSample {

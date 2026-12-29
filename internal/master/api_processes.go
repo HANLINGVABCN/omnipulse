@@ -86,6 +86,12 @@ func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request, nodeID
 		}}
 	}
 
+	var quotaDTO any
+	if q, qErr := s.store.GetNodeTrafficQuota(nodeID); qErr == nil && q != nil {
+		quotaDTO = s.buildQuotaDTO(*q, node.Alias)
+	}
+	transportSnap := s.hub.NodeTransportMetricsSnapshot(nodeID)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"node":         node,
 		"online":       online,
@@ -93,6 +99,8 @@ func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request, nodeID
 		"rpc_error":    rpcErr,
 		"mesh":         mn,
 		"firewall":     fp,
+		"quota":        quotaDTO,
+		"transport":    transportSnap,
 		"ip_health":    buildIPHealthSummary(node.Profiles, s.cfg.AlertRules.RiskScoreHigh),
 		"runtime": map[string]any{
 			"mesh":     rt.Mesh,

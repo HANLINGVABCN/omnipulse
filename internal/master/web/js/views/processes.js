@@ -2,6 +2,9 @@ import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncHa
 
 let procNodeID = '';
 let pendingOpenPID = 0;
+let procSubTab = 'procs'; // 'procs' | 'systemd'
+let sysdSearch = '';
+let sysdFilter = 'all'; // 'all' | 'active' | 'failed' | 'enabled'
 let procSearch = '';
 let procFilter = 'all'; // 'all' | 'running' | 'hot' | 'zombie'
 let procShowKernel = false;
@@ -13,12 +16,15 @@ let procPollTimer = null;
 let procPollInFlight = false;
 let procActiveNodeID = '';
 
-export function setProcessesSelectedNode(id, openPid = 0) {
+export function setProcessesSelectedNode(id, openPid = 0, subTab = '') {
   if (!id || id !== procNodeID) {
     stopProcessesAutoRefresh();
   }
   procNodeID = id || '';
   pendingOpenPID = Number(openPid) || 0;
+  if (subTab === 'systemd' || subTab === 'procs') {
+    procSubTab = subTab;
+  }
 }
 
 export function stopProcessesAutoRefresh() {
@@ -240,17 +246,23 @@ async function renderProcessNodeDetail(container, nodeID, ctx) {
         <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(nodeID)}/status">📊 节点状态</a>
         <a class="btn sm" data-nav href="/docker/${encodeURIComponent(nodeID)}">🐳 容器</a>
         <a class="btn sm" data-nav href="/terminal?hostName=${encodeURIComponent(nodeMeta.alias || nodeID)}">💻 SSH</a>
-        <button type="button" class="btn sm ${procAutoRefresh ? 'primary' : ''}" id="btnProcAutoToggle">${procAutoRefresh ? '● 实时 3s' : '⏸ 已暂停'}</button>
+        <button type="button" class="btn sm ${procAutoRefresh ? 'primary' : ''}" id="btnProcAutoToggle" style="${procSubTab === 'systemd' ? 'display:none' : ''}">${procAutoRefresh ? '● 实时 3s' : '⏸ 已暂停'}</button>
         <button type="button" class="btn sm" id="btnProcRefNow">↻ 刷新</button>
       </div>
     </div>
 
+    <div class="tab-bar" style="margin-bottom:10px">
+      <button type="button" class="tab-btn ${procSubTab === 'procs' ? 'active' : ''}" data-ptab="procs">⚙️ 实时进程与进程树</button>
+      <button type="button" class="tab-btn ${procSubTab === 'systemd' ? 'active' : ''}" data-ptab="systemd">🧩 Systemd 系统服务</button>
+    </div>
+
     ${nodeMeta.protected_lock ? `
       <div class="callout-warn" style="margin-bottom:10px">
-        🔒 <strong>高敏保护锁已开启</strong>：当前可完整查看进程与详情，但已禁止通过面板终止或操作该机器的进程。
+        🔒 <strong>高敏保护锁已开启</strong>：当前可完整查看进程、服务状态与日志，但已禁止通过面板终止进程或启停 Systemd 服务。
       </div>
     ` : ''}
 
+    <div id="procMainWrap" class="${procSubTab === 'systemd' ? 'hidden' : ''}">
     <div id="procKpiHost"></div>
 
     <div class="nodes-toolbar" style="margin-bottom:10px">
@@ -279,6 +291,8 @@ async function renderProcessNodeDetail(container, nodeID, ctx) {
     </div>
 
     <div id="procTableHost"></div>
+    </div>
+    <div id="systemdWrap" class="${procSubTab === 'systemd' ? '' : 'hidden'}"></div>
   `;
 
   let latestData = initialResp;
@@ -717,7 +731,191 @@ async function renderProcessNodeDetail(container, nodeID, ctx) {
     };
   }
   const btnRef = container.querySelector('#btnProcRefNow');
-  if (btnRef) btnRef.onclick = () => fetchAndPaint(false);
+  const procMainWrap = container.querySelector('#procMainWrap');
+  const systemdWrap = container.querySelector('#systemdWrap');
+  let sysdItems = [];
+  let sysdLoaded = false;
+
+  const openSystemdLogsModal = async (unit, lines = 150) => {
+    const card = showModal(`
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <h3 style="margin:0">📜 Systemd 日志 · <span class="mono">${esc(unit)}</span></h3>
+        <div class="btn-row">
+          <select id="sdLogLines" class="input sm" style="width:95px">
+            <option value="80" ${lines === 80 ? 'selected' : ''}>最近 80 行</option>
+            <option value="150" ${lines === 150 ? 'selected' : ''}>最近 150 行</option>
+            <option value="400" ${lines === 400 ? 'selected' : ''}>最近 400 行</option>
+            <option value="800" ${lines === 800 ? 'selected' : ''}>最近 800 行</option>
+          </select>
+          <button type="button" class="btn sm" id="sdLogCopy">📋 复制</button>
+          <button type="button" class="btn sm" id="sdLogClose">关闭</button>
+        </div>
+      </div>
+      <pre id="sdLogPre" class="code-box" style="margin-top:8px;max-height:66vh;overflow:auto;font-size:11.5px;white-space:pre-wrap;word-break:break-word">正在读取 journalctl 日志…</pre>
+    `);
+    card.style.maxWidth = '920px';
+    card.querySelector('#sdLogClose').onclick = closeModal;
+    const pre = card.querySelector('#sdLogPre');
+    const sel = card.querySelector('#sdLogLines');
+    let latestLogs = '';
+    const loadLogs = async (n) => {
+      pre.textContent = '正在读取 journalctl 日志…';
+      try {
+        const res = await api(`/api/systemd/nodes/${encodeURIComponent(nodeID)}/logs?unit=${encodeURIComponent(unit)}&lines=${n}`, { timeoutMs: 12000 });
+        latestLogs = res.logs || '（暂无日志输出）';
+        pre.textContent = latestLogs;
+        pre.scrollTop = pre.scrollHeight;
+      } catch (err) {
+        pre.textContent = '读取失败: ' + (err.message || '');
+      }
+    };
+    sel.onchange = () => loadLogs(Number(sel.value) || 150);
+    card.querySelector('#sdLogCopy').onclick = () => copyText(latestLogs);
+    await loadLogs(lines);
+  };
+
+  const paintSystemd = () => {
+    const activeCnt = sysdItems.filter(x => x.active_state === 'active').length;
+    const failedCnt = sysdItems.filter(x => x.active_state === 'failed').length;
+    const enabledCnt = sysdItems.filter(x => x.unit_file === 'enabled').length;
+    const q = sysdSearch.trim().toLowerCase();
+    const list = sysdItems.filter(x => {
+      if (sysdFilter === 'active' && x.active_state !== 'active') return false;
+      if (sysdFilter === 'failed' && x.active_state !== 'failed') return false;
+      if (sysdFilter === 'enabled' && x.unit_file !== 'enabled') return false;
+      if (q && !`${x.unit} ${x.description} ${x.active_state} ${x.unit_file}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const readonly = !!nodeMeta.protected_lock || nodeMeta.is_root === false;
+    const roTip = nodeMeta.protected_lock ? '节点已开启高敏保护锁' : (nodeMeta.is_root === false ? '非 root 节点无法控制 systemd' : '');
+
+    systemdWrap.innerHTML = `
+      <div class="kpi-strip" style="margin-bottom:10px">
+        <div class="kpi-cell"><span class="kpi-k">服务总数</span><span class="kpi-v">${sysdItems.length}</span></div>
+        <div class="kpi-cell"><span class="kpi-k">运行中 (active)</span><span class="kpi-v" style="color:var(--ui-ok)">${activeCnt}</span></div>
+        <div class="kpi-cell"><span class="kpi-k">异常 (failed)</span><span class="kpi-v" style="color:${failedCnt > 0 ? 'var(--ui-danger)' : 'var(--ui-muted)'}">${failedCnt}</span></div>
+        <div class="kpi-cell"><span class="kpi-k">开机自启</span><span class="kpi-v" style="color:var(--ui-accent)">${enabledCnt}</span></div>
+      </div>
+      <div class="nodes-toolbar" style="margin-bottom:10px">
+        <div class="nodes-toolbar-left">
+          <div class="nodes-search-box">
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="sysdSearchInput" class="input" placeholder="筛选服务名 / 描述..." value="${esc(sysdSearch)}" />
+          </div>
+          <div class="filter-pills">
+            <button type="button" class="filter-pill ${sysdFilter === 'all' ? 'active' : ''}" data-sf="all">全部 <span class="pill-cnt">${sysdItems.length}</span></button>
+            <button type="button" class="filter-pill ${sysdFilter === 'active' ? 'active' : ''}" data-sf="active">运行中 <span class="pill-cnt">${activeCnt}</span></button>
+            <button type="button" class="filter-pill ${sysdFilter === 'failed' ? 'active' : ''}" data-sf="failed">异常 <span class="pill-cnt">${failedCnt}</span></button>
+            <button type="button" class="filter-pill ${sysdFilter === 'enabled' ? 'active' : ''}" data-sf="enabled">开机自启 <span class="pill-cnt">${enabledCnt}</span></button>
+          </div>
+        </div>
+      </div>
+      <div class="compact-panel">
+        <div class="table-wrap">
+          <table class="nodes-table">
+            <thead><tr><th>服务名称 (Unit)</th><th>运行状态</th><th>自启状态</th><th>描述</th><th style="text-align:right">控制操作</th></tr></thead>
+            <tbody>
+              ${list.length === 0 ? `<tr><td colspan="5" class="muted" style="text-align:center;padding:22px">暂无匹配的系统服务</td></tr>` : list.map(u => {
+                const stCls = u.active_state === 'active' ? 'ok' : (u.active_state === 'failed' ? 'danger' : '');
+                const enCls = u.unit_file === 'enabled' ? 'accent' : '';
+                const isRun = u.active_state === 'active';
+                const isEn = u.unit_file === 'enabled';
+                return `
+                  <tr>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:6px">
+                        <strong class="mono">${esc(u.unit)}</strong>
+                        ${u.critical ? '<span class="badge warn" title="核心基础设施服务，请谨慎停止">核心</span>' : ''}
+                      </div>
+                    </td>
+                    <td><span class="badge ${stCls} mono">${esc(u.active_state)}${u.sub_state ? ` (${esc(u.sub_state)})` : ''}</span></td>
+                    <td><span class="badge ${enCls} mono">${esc(u.unit_file || '-')}</span></td>
+                    <td class="muted" style="font-size:12px;max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(u.description)}">${esc(u.description || '-')}</td>
+                    <td style="text-align:right;white-space:nowrap">
+                      <div class="btn-row" style="justify-content:flex-end;gap:4px">
+                        <button type="button" class="btn sm" data-sdlog="${esc(u.unit)}">📜 日志</button>
+                        ${isRun
+                          ? `<button type="button" class="btn sm" data-sdact="restart" data-unit="${esc(u.unit)}" ${readonly ? `disabled title="${esc(roTip)}"` : ''}>↻ 重启</button>
+                             <button type="button" class="btn sm danger" data-sdact="stop" data-unit="${esc(u.unit)}" data-crit="${u.critical ? '1' : '0'}" ${readonly ? `disabled title="${esc(roTip)}"` : ''}>⏹ 停止</button>`
+                          : `<button type="button" class="btn sm primary" data-sdact="start" data-unit="${esc(u.unit)}" ${readonly ? `disabled title="${esc(roTip)}"` : ''}>▶ 启动</button>`}
+                        <button type="button" class="btn sm" data-sdact="${isEn ? 'disable' : 'enable'}" data-unit="${esc(u.unit)}" ${readonly ? `disabled title="${esc(roTip)}"` : ''}>${isEn ? '禁自启' : '设自启'}</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const sInp = systemdWrap.querySelector('#sysdSearchInput');
+    if (sInp) sInp.oninput = () => { sysdSearch = sInp.value; paintSystemd(); };
+    systemdWrap.querySelectorAll('[data-sf]').forEach(b => {
+      b.onclick = () => { sysdFilter = b.dataset.sf; paintSystemd(); };
+    });
+    systemdWrap.querySelectorAll('[data-sdlog]').forEach(b => {
+      b.onclick = () => openSystemdLogsModal(b.dataset.sdlog);
+    });
+    systemdWrap.querySelectorAll('[data-sdact]').forEach(b => {
+      b.onclick = async () => {
+        const unit = b.dataset.unit;
+        const act = b.dataset.sdact;
+        const crit = b.dataset.crit === '1';
+        if (act === 'stop' && crit) {
+          if (!confirm(`⚠️ 警告：${unit} 是核心基础设施服务，停止它可能导致节点失联或无法 SSH！确定继续？`)) return;
+        } else if (act === 'stop' || act === 'disable') {
+          if (!confirm(`确定对 ${unit} 执行 ${act}？`)) return;
+        }
+        b.disabled = true;
+        try {
+          const res = await api(`/api/systemd/nodes/${encodeURIComponent(nodeID)}/action`, { method: 'POST', json: { unit, action: act } });
+          toast(res.message || `已执行 ${act} ${unit}`, 'ok');
+          await loadSystemd();
+        } catch (err) {
+          toast(err.message || '操作失败', 'err');
+          b.disabled = false;
+        }
+      };
+    });
+  };
+
+  const loadSystemd = async () => {
+    systemdWrap.innerHTML = `<div class="card muted" style="padding:20px;text-align:center">正在拉取节点 Systemd 服务列表…</div>`;
+    try {
+      const res = await api(`/api/systemd/nodes/${encodeURIComponent(nodeID)}/list`, { timeoutMs: 12000 });
+      sysdItems = Array.isArray(res.items) ? res.items : [];
+      sysdLoaded = true;
+      paintSystemd();
+    } catch (err) {
+      const msg = err?.message || '加载 Systemd 服务列表失败';
+      systemdWrap.innerHTML = `<div class="callout-warn">${esc(msg)}</div>`;
+    }
+  };
+
+  container.querySelectorAll('[data-ptab]').forEach(btn => {
+    btn.onclick = async () => {
+      procSubTab = btn.dataset.ptab === 'systemd' ? 'systemd' : 'procs';
+      container.querySelectorAll('[data-ptab]').forEach(b => b.classList.toggle('active', b.dataset.ptab === procSubTab));
+      procMainWrap.classList.toggle('hidden', procSubTab === 'systemd');
+      systemdWrap.classList.toggle('hidden', procSubTab !== 'systemd');
+      if (btnAuto) btnAuto.style.display = procSubTab === 'systemd' ? 'none' : '';
+      if (procSubTab === 'systemd' && !sysdLoaded) {
+        await loadSystemd();
+      }
+    };
+  });
+
+  if (btnRef) {
+    btnRef.onclick = () => {
+      if (procSubTab === 'systemd') loadSystemd();
+      else fetchAndPaint(false);
+    };
+  }
+  if (procSubTab === 'systemd') {
+    loadSystemd();
+  }
 
   if (pendingOpenPID > 0 && latestData) {
     const targetPID = pendingOpenPID;

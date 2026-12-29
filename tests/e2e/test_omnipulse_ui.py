@@ -339,6 +339,9 @@ def test_desktop_login_spa_routes_firewall_modules_and_theme(browser, master_ser
             ("mesh", "私有组网"),
             ("firewall", "防火墙联防"),
             ("proxy", "代理协议"),
+            ("uptime", "服务拨测"),
+            ("alerts", "告警规则"),
+            ("backups", "自动定时备份"),
             ("settings", "系统设置"),
         ]
         for view, expected_heading in dynamic_views:
