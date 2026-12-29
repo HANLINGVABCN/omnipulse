@@ -24,12 +24,19 @@ type alertRuleEvalState struct {
 	severity    string
 }
 
+type quotaTrackState struct {
+	lastUptimeSec int64
+	rxDropStreak  int
+	txDropStreak  int
+}
+
 type MetricsAlertEngine struct {
 	srv *Server
 
-	persistMu      sync.Mutex
-	lastPersistAt  map[string]time.Time
-	quotaLock      sync.Mutex
+	persistMu     sync.Mutex
+	lastPersistAt map[string]time.Time
+	quotaLock     sync.Mutex
+	quotaStates   map[string]*quotaTrackState
 
 	ruleMu     sync.Mutex
 	ruleStates map[string]*alertRuleEvalState // key: ruleID + "|" + nodeID
@@ -39,8 +46,27 @@ func NewMetricsAlertEngine(s *Server) *MetricsAlertEngine {
 	return &MetricsAlertEngine{
 		srv:           s,
 		lastPersistAt: make(map[string]time.Time),
+		quotaStates:   make(map[string]*quotaTrackState),
 		ruleStates:    make(map[string]*alertRuleEvalState),
 	}
+}
+
+// WithQuotaLock serializes API-initiated quota mutations with live heartbeat accounting
+// and optionally resets drop-streak tracking for the node.
+func (e *MetricsAlertEngine) WithQuotaLock(nodeID string, resetTrack bool, fn func()) {
+	if e == nil {
+		fn()
+		return
+	}
+	e.quotaLock.Lock()
+	defer e.quotaLock.Unlock()
+	if resetTrack && nodeID != "" && e.quotaStates != nil {
+		if st, ok := e.quotaStates[nodeID]; ok {
+			st.rxDropStreak = 0
+			st.txDropStreak = 0
+		}
+	}
+	fn()
 }
 
 // OnMetricsSample is invoked whenever a node reports fresh SysMetrics.
@@ -98,7 +124,7 @@ func (e *MetricsAlertEngine) OnMetricsSample(nodeID string, m *protocol.SysMetri
 	}
 
 	// 2. Update monthly traffic quota accounting if configured on this node.
-	e.updateNodeTrafficQuota(nodeID, m.NetRxBytes, m.NetTxBytes, now)
+	e.updateNodeTrafficQuota(nodeID, m.NetRxBytes, m.NetTxBytes, m.BootUptimeSec, now)
 }
 
 func computeBillingCycle(now time.Time, loc *time.Location, resetDay int) (cycleKey string, nextReset time.Time) {
@@ -124,15 +150,27 @@ func computeBillingCycle(now time.Time, loc *time.Location, resetDay int) (cycle
 	return cycleKey, nextReset
 }
 
-func (e *MetricsAlertEngine) updateNodeTrafficQuota(nodeID string, rawRx, rawTx uint64, now time.Time) {
+func (e *MetricsAlertEngine) updateNodeTrafficQuota(nodeID string, rawRx, rawTx uint64, bootUptimeSec int64, now time.Time) {
 	if rawRx == 0 && rawTx == 0 {
 		return
 	}
 	e.quotaLock.Lock()
 	defer e.quotaLock.Unlock()
 
+	if e.quotaStates == nil {
+		e.quotaStates = make(map[string]*quotaTrackState)
+	}
+	st := e.quotaStates[nodeID]
+	if st == nil {
+		st = &quotaTrackState{}
+		e.quotaStates[nodeID] = st
+	}
+
 	q, err := e.srv.store.GetNodeTrafficQuota(nodeID)
 	if err != nil || q == nil {
+		if bootUptimeSec > 0 {
+			st.lastUptimeSec = bootUptimeSec
+		}
 		return
 	}
 
@@ -147,6 +185,11 @@ func (e *MetricsAlertEngine) updateNodeTrafficQuota(nodeID string, rawRx, rawTx 
 		q.CycleKey = cycleKey
 		q.LastRawRx = rawRx
 		q.LastRawTx = rawTx
+		st.rxDropStreak = 0
+		st.txDropStreak = 0
+		if bootUptimeSec > 0 {
+			st.lastUptimeSec = bootUptimeSec
+		}
 		_ = e.srv.store.UpsertNodeTrafficQuota(*q)
 		return
 	}
@@ -166,20 +209,64 @@ func (e *MetricsAlertEngine) updateNodeTrafficQuota(nodeID string, rawRx, rawTx 
 		q.CritSentCycle = ""
 		q.PausedCycle = ""
 		q.PausedProtocols = []string{}
+		st.rxDropStreak = 0
+		st.txDropStreak = 0
 	} else {
-		// Accumulate deltas safely across host reboots (counter drops back to 0).
+		// Distinguish genuine host reboot from out-of-order samples or virtual NIC removal.
+		// Never blindly add the entire cumulative raw counter on small counter dips!
+		confirmedReboot := false
+		if bootUptimeSec > 0 {
+			if st.lastUptimeSec > 0 {
+				confirmedReboot = bootUptimeSec+30 < st.lastUptimeSec
+			} else {
+				// Fresh Master boot without previous uptime snapshot: only treat as reboot
+				// when host booted very recently (<10m) AND counters dropped dramatically.
+				confirmedReboot = bootUptimeSec < 600 &&
+					((q.LastRawRx > 0 && rawRx < q.LastRawRx/2) || (q.LastRawTx > 0 && rawTx < q.LastRawTx/2))
+			}
+		} else {
+			// Legacy agent or test sample without BootUptimeSec: require BOTH counters to drop
+			// sharply (>50%) to qualify as a host reboot rather than a minor out-of-order dip.
+			confirmedReboot = (q.LastRawRx > 0 && rawRx < q.LastRawRx/2) &&
+				(q.LastRawTx > 0 && rawTx < q.LastRawTx/2)
+		}
+
 		if rawRx >= q.LastRawRx {
 			q.AccRx += rawRx - q.LastRawRx
-		} else {
+			q.LastRawRx = rawRx
+			st.rxDropStreak = 0
+		} else if confirmedReboot {
 			q.AccRx += rawRx
+			q.LastRawRx = rawRx
+			st.rxDropStreak = 0
+		} else {
+			// Non-reboot counter dip (out-of-order packet, virtual NIC destroyed, or agent NIC filter upgrade):
+			// ignore single transient dip; on 2 consecutive dips, silently re-baseline without adding rawRx.
+			st.rxDropStreak++
+			if st.rxDropStreak >= 2 {
+				q.LastRawRx = rawRx
+				st.rxDropStreak = 0
+			}
 		}
+
 		if rawTx >= q.LastRawTx {
 			q.AccTx += rawTx - q.LastRawTx
-		} else {
+			q.LastRawTx = rawTx
+			st.txDropStreak = 0
+		} else if confirmedReboot {
 			q.AccTx += rawTx
+			q.LastRawTx = rawTx
+			st.txDropStreak = 0
+		} else {
+			st.txDropStreak++
+			if st.txDropStreak >= 2 {
+				q.LastRawTx = rawTx
+				st.txDropStreak = 0
+			}
 		}
-		q.LastRawRx = rawRx
-		q.LastRawTx = rawTx
+	}
+	if bootUptimeSec > 0 {
+		st.lastUptimeSec = bootUptimeSec
 	}
 
 	if err := e.srv.store.UpsertNodeTrafficQuota(*q); err != nil {

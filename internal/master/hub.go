@@ -622,6 +622,17 @@ func (h *Hub) refreshTodayDailyReport(nodeID, profileID string, ts time.Time) {
 }
 
 func (h *Hub) RecordMetricsSample(nodeID string, m *protocol.SysMetrics) {
+	h.recordMetricsSample(nodeID, m, true)
+}
+
+// RecordMetricsHistoryOnly updates the in-memory live chart ring buffer without invoking
+// persistent quota accounting or alert callbacks (prevents out-of-order RPC snapshots from
+// colliding with ordered heartbeat traffic counters).
+func (h *Hub) RecordMetricsHistoryOnly(nodeID string, m *protocol.SysMetrics) {
+	h.recordMetricsSample(nodeID, m, false)
+}
+
+func (h *Hub) recordMetricsSample(nodeID string, m *protocol.SysMetrics, notifyEngine bool) {
 	if nodeID == "" || m == nil {
 		return
 	}
@@ -653,7 +664,7 @@ func (h *Hub) RecordMetricsSample(nodeID string, m *protocol.SysMetrics) {
 		h.metricsHistory[nodeID] = buf
 		cb := h.onMetricsSampleFn
 		h.mu.Unlock()
-		if cb != nil {
+		if notifyEngine && cb != nil {
 			cb(nodeID, m)
 		}
 		return
@@ -665,7 +676,7 @@ func (h *Hub) RecordMetricsSample(nodeID string, m *protocol.SysMetrics) {
 	h.metricsHistory[nodeID] = buf
 	cb := h.onMetricsSampleFn
 	h.mu.Unlock()
-	if cb != nil {
+	if notifyEngine && cb != nil {
 		cb(nodeID, m)
 	}
 }

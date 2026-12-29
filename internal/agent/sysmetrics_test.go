@@ -32,7 +32,7 @@ func TestIsIgnoredLocalIface(t *testing.T) {
 		}
 	}
 
-	virtualNICs := []string{"lo", "et0", "et1", "docker0", "br-a1b2c3", "veth9f8e7d", "tun0", "tap0", "utun3", "wg0", "tailscale0", "Meta", "virbr0", "cni0", "zt1234", "warp0"}
+	virtualNICs := []string{"lo", "et0", "et1", "docker0", "br-a1b2c3", "veth9f8e7d", "tun0", "tap0", "utun3", "wg0", "tailscale0", "Meta", "virbr0", "cni0", "zt1234", "warp0", "tsub0"}
 	for _, name := range virtualNICs {
 		if !isIgnoredLocalIface(name) {
 			t.Errorf("virtual/tunnel NIC %q SHOULD be ignored", name)
@@ -41,6 +41,26 @@ func TestIsIgnoredLocalIface(t *testing.T) {
 
 	if !isVirtualContainerIface("et0") {
 		t.Errorf("et0 should be ignored by isVirtualContainerIface")
+	}
+
+	rx, tx := aggregateProcNetDev(map[string]ifaceCounter{
+		"lo":      {rx: 9999, tx: 9999},
+		"eth0":    {rx: 1000, tx: 2000},
+		"docker0": {rx: 500, tx: 600},
+		"veth123": {rx: 300, tx: 400},
+		"tsub0":   {rx: 77, tx: 88},
+		"et0":     {rx: 111, tx: 222},
+	})
+	if rx != 1000 || tx != 2000 {
+		t.Fatalf("expected only physical eth0 bytes (1000, 2000), got (%d, %d)", rx, tx)
+	}
+	// Fallback when no standard non-ignored NIC exists
+	fbRx, fbTx := aggregateProcNetDev(map[string]ifaceCounter{
+		"lo":   {rx: 9999, tx: 9999},
+		"tun0": {rx: 42, tx: 84},
+	})
+	if fbRx != 42 || fbTx != 84 {
+		t.Fatalf("expected fallback to tun0 (42, 84), got (%d, %d)", fbRx, fbTx)
 	}
 }
 

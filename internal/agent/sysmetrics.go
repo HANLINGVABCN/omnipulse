@@ -198,12 +198,12 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 
 	totalCPU, idleCPU, userCPU, sysCPU, iowaitCPU, cpuRestricted := readProcStatCPUFull()
 	m.CPURestricted = cpuRestricted
-	rx, tx := readProcNetDev()
 	diskR, diskW := readProcDiskStatsBytes()
-	now := time.Now()
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	rx, tx := readProcNetDev()
+	now := time.Now()
 	if !c.prevAt.IsZero() {
 		if totalCPU > c.prevTotal {
 			dTotal := totalCPU - c.prevTotal
@@ -705,15 +705,30 @@ func readProcNetDevMap() map[string]ifaceCounter {
 	return out
 }
 
-func readProcNetDev() (rxBytes, txBytes uint64) {
-	for iface, cnt := range readProcNetDevMap() {
-		if iface == "lo" || isEasyTierIface(iface) {
+func aggregateProcNetDev(devMap map[string]ifaceCounter) (rxBytes, txBytes uint64) {
+	matched := false
+	for iface, cnt := range devMap {
+		if isIgnoredLocalIface(iface) {
 			continue
 		}
+		matched = true
 		rxBytes += cnt.rx
 		txBytes += cnt.tx
 	}
+	if !matched {
+		for iface, cnt := range devMap {
+			if iface == "lo" || isEasyTierIface(iface) {
+				continue
+			}
+			rxBytes += cnt.rx
+			txBytes += cnt.tx
+		}
+	}
 	return rxBytes, txBytes
+}
+
+func readProcNetDev() (rxBytes, txBytes uint64) {
+	return aggregateProcNetDev(readProcNetDevMap())
 }
 
 type procMountEntry struct {
@@ -1145,7 +1160,7 @@ func isIgnoredLocalIface(name string) bool {
 		"docker", "br-", "veth", "cni", "flannel", "virbr", "podman",
 		"kube", "calico", "cilium", "lxc", "incus", "dummy", "ifb",
 		"tun", "tap", "utun", "wg", "tailscale", "zt", "warp", "cfwarp",
-		"meta", "singtun", "sit", "ip6tnl", "gre",
+		"meta", "singtun", "tsub", "sit", "ip6tnl", "gre",
 	}
 	for _, p := range prefixes {
 		if strings.HasPrefix(low, p) {

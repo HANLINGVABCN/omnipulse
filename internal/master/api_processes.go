@@ -52,7 +52,7 @@ func (s *Server) handleNodeStatus(w http.ResponseWriter, r *http.Request, nodeID
 			if json.Unmarshal(raw, &parsed) == nil {
 				live = &parsed
 				if parsed.Metrics != nil {
-					s.hub.RecordMetricsSample(nodeID, parsed.Metrics)
+					s.hub.RecordMetricsHistoryOnly(nodeID, parsed.Metrics)
 				}
 			}
 		}

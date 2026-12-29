@@ -182,28 +182,45 @@ func (s *Server) handleNodeTrafficQuota(w http.ResponseWriter, r *http.Request, 
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		q, _ := s.store.GetNodeTrafficQuota(nodeID)
-		if q == nil {
+		var (
+			notFound bool
+			saveErr  error
+			updated  storage.NodeTrafficQuotaRecord
+		)
+		s.metricsAlertEngine.WithQuotaLock(nodeID, true, func() {
+			q, _ := s.store.GetNodeTrafficQuota(nodeID)
+			if q == nil {
+				notFound = true
+				return
+			}
+			freshNode, _ := s.store.GetNodeByID(s.cfg.TenantID, nodeID)
+			if freshNode != nil {
+				node = freshNode
+			}
+			loc := s.reportLocation()
+			cycleKey, _ := computeBillingCycle(time.Now().UTC(), loc, q.ResetDay)
+			q.CycleKey = cycleKey
+			q.AccRx = 0
+			q.AccTx = 0
+			q.WarnSentCycle = ""
+			q.CritSentCycle = ""
+			q.PausedCycle = ""
+			if node.SysMetrics != nil {
+				q.LastRawRx = node.SysMetrics.NetRxBytes
+				q.LastRawTx = node.SysMetrics.NetTxBytes
+			}
+			saveErr = s.store.UpsertNodeTrafficQuota(*q)
+			updated = *q
+		})
+		if notFound {
 			writeJSON(w, http.StatusNotFound, map[string]any{"error": "该节点尚未配置月流量配额"})
 			return
 		}
-		loc := s.reportLocation()
-		cycleKey, _ := computeBillingCycle(time.Now().UTC(), loc, q.ResetDay)
-		q.CycleKey = cycleKey
-		q.AccRx = 0
-		q.AccTx = 0
-		q.WarnSentCycle = ""
-		q.CritSentCycle = ""
-		q.PausedCycle = ""
-		if node.SysMetrics != nil {
-			q.LastRawRx = node.SysMetrics.NetRxBytes
-			q.LastRawTx = node.SysMetrics.NetTxBytes
-		}
-		if err := s.store.UpsertNodeTrafficQuota(*q); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		if saveErr != nil {
+			http.Error(w, saveErr.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "quota": s.buildQuotaDTO(*q, node.Alias)})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "quota": s.buildQuotaDTO(updated, node.Alias)})
 		return
 	}
 
@@ -275,57 +292,70 @@ func (s *Server) handleNodeTrafficQuota(w http.ResponseWriter, r *http.Request, 
 		if limitBytes == 0 && req.LimitGB > 0 {
 			limitBytes = uint64(req.LimitGB * 1024 * 1024 * 1024)
 		}
-		existing, _ := s.store.GetNodeTrafficQuota(nodeID)
-		rec := storage.NodeTrafficQuotaRecord{
-			NodeID:          nodeID,
-			PausedProtocols: []string{},
-		}
-		if existing != nil {
-			rec = *existing
-		} else if node.SysMetrics != nil {
-			rec.LastRawRx = node.SysMetrics.NetRxBytes
-			rec.LastRawTx = node.SysMetrics.NetTxBytes
-		}
-		rec.Enabled = req.Enabled
-		if req.ResetDay >= 1 && req.ResetDay <= 28 {
-			rec.ResetDay = req.ResetDay
-		} else if rec.ResetDay == 0 {
-			rec.ResetDay = 1
-		}
-		if strings.TrimSpace(req.Direction) != "" {
-			rec.Direction = strings.TrimSpace(req.Direction)
-		}
-		if limitBytes > 0 {
-			rec.LimitBytes = limitBytes
-		}
-		if req.WarnPct > 0 {
-			rec.WarnPct = req.WarnPct
-		}
-		if req.CritPct > 0 {
-			rec.CritPct = req.CritPct
-		}
-		rec.AutoPauseProxy = req.AutoPauseProxy
-		if req.AutoPausePct > 0 && req.AutoPausePct <= 200 {
-			rec.AutoPausePct = req.AutoPausePct
-		} else if rec.AutoPausePct <= 0 {
-			rec.AutoPausePct = 100
-		}
-		if req.AccRx != nil {
-			rec.AccRx = *req.AccRx
-		}
-		if req.AccTx != nil {
-			rec.AccTx = *req.AccTx
-		}
-		if rec.UsagePct() < rec.EffectiveAutoPausePct() && len(rec.PausedProtocols) == 0 {
-			rec.PausedCycle = ""
-		}
-		loc := s.reportLocation()
-		cycleKey, _ := computeBillingCycle(time.Now().UTC(), loc, rec.ResetDay)
-		if rec.CycleKey == "" {
-			rec.CycleKey = cycleKey
-		}
-		if err := s.store.UpsertNodeTrafficQuota(rec); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		var (
+			rec     storage.NodeTrafficQuotaRecord
+			saveErr error
+		)
+		s.metricsAlertEngine.WithQuotaLock(nodeID, true, func() {
+			existing, _ := s.store.GetNodeTrafficQuota(nodeID)
+			rec = storage.NodeTrafficQuotaRecord{
+				NodeID:          nodeID,
+				PausedProtocols: []string{},
+			}
+			if existing != nil {
+				rec = *existing
+			} else {
+				freshNode, _ := s.store.GetNodeByID(s.cfg.TenantID, nodeID)
+				if freshNode != nil && freshNode.SysMetrics != nil {
+					rec.LastRawRx = freshNode.SysMetrics.NetRxBytes
+					rec.LastRawTx = freshNode.SysMetrics.NetTxBytes
+				} else if node.SysMetrics != nil {
+					rec.LastRawRx = node.SysMetrics.NetRxBytes
+					rec.LastRawTx = node.SysMetrics.NetTxBytes
+				}
+			}
+			rec.Enabled = req.Enabled
+			if req.ResetDay >= 1 && req.ResetDay <= 28 {
+				rec.ResetDay = req.ResetDay
+			} else if rec.ResetDay == 0 {
+				rec.ResetDay = 1
+			}
+			if strings.TrimSpace(req.Direction) != "" {
+				rec.Direction = strings.TrimSpace(req.Direction)
+			}
+			if limitBytes > 0 {
+				rec.LimitBytes = limitBytes
+			}
+			if req.WarnPct > 0 {
+				rec.WarnPct = req.WarnPct
+			}
+			if req.CritPct > 0 {
+				rec.CritPct = req.CritPct
+			}
+			rec.AutoPauseProxy = req.AutoPauseProxy
+			if req.AutoPausePct > 0 && req.AutoPausePct <= 200 {
+				rec.AutoPausePct = req.AutoPausePct
+			} else if rec.AutoPausePct <= 0 {
+				rec.AutoPausePct = 100
+			}
+			if req.AccRx != nil {
+				rec.AccRx = *req.AccRx
+			}
+			if req.AccTx != nil {
+				rec.AccTx = *req.AccTx
+			}
+			if rec.UsagePct() < rec.EffectiveAutoPausePct() && len(rec.PausedProtocols) == 0 {
+				rec.PausedCycle = ""
+			}
+			loc := s.reportLocation()
+			cycleKey, _ := computeBillingCycle(time.Now().UTC(), loc, rec.ResetDay)
+			if rec.CycleKey == "" {
+				rec.CycleKey = cycleKey
+			}
+			saveErr = s.store.UpsertNodeTrafficQuota(rec)
+		})
+		if saveErr != nil {
+			http.Error(w, saveErr.Error(), http.StatusInternalServerError)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "quota": s.buildQuotaDTO(rec, node.Alias)})
