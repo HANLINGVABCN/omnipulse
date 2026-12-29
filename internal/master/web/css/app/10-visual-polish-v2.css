@@ -361,3 +361,193 @@ html.op-side-collapsed #sidebar .nav-btn.active::before {
 .op-check-chip:hover {
   border-color: var(--ui-accent);
 }
+
+/* 7. Prominent Inline Editable Percentage Controls & Quota Forms */
+.inline-pct-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: var(--ui-surface);
+  border: 1.5px solid color-mix(in srgb, var(--ui-accent) 45%, var(--ui-border));
+  box-shadow: inset 0 1px 2px color-mix(in srgb, #000 12%, transparent);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.inline-pct-editor:hover {
+  border-color: var(--ui-accent);
+}
+.inline-pct-editor:focus-within {
+  border-color: var(--ui-accent);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--ui-accent) 22%, transparent);
+  background: var(--ui-surface-2);
+}
+.inline-pct-editor.is-highlight {
+  border-color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface));
+  padding: 3px 8px;
+}
+.inline-pct-editor.is-warn {
+  border-color: color-mix(in srgb, var(--ui-warn) 55%, var(--ui-border));
+}
+.inline-pct-prefix {
+  font-size: 11px;
+  color: var(--ui-text-2);
+  white-space: nowrap;
+}
+.inline-pct-input {
+  width: 48px;
+  min-width: 42px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--ui-text);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+  padding: 1px 0;
+  font-variant-numeric: tabular-nums;
+}
+.inline-pct-editor.is-highlight .inline-pct-input {
+  color: var(--ui-accent);
+  font-size: 14px;
+}
+.inline-pct-unit {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ui-accent);
+  user-select: none;
+}
+
+.quota-autopause-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ui-accent) 5%, var(--ui-surface-2));
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 26%, var(--ui-border));
+}
+.quota-autopause-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.pct-quick-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.pct-chip {
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface);
+  color: var(--ui-text-2);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-family: var(--ui-mono);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.pct-chip:hover {
+  border-color: var(--ui-accent);
+  color: var(--ui-text);
+}
+.pct-chip.active {
+  background: color-mix(in srgb, var(--ui-accent) 18%, transparent);
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+  font-weight: 600;
+}
+
+/* Inline Quota Editor Cards on /alerts */
+.quota-inline-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.quota-inline-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.quota-inline-field label {
+  font-size: 11px;
+  color: var(--ui-text-2);
+}
+.quota-inline-field .input {
+  padding: 5px 8px;
+  font-size: 12px;
+  height: 30px;
+}
+.quota-pct-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--ui-surface-2);
+  border: 1px solid var(--ui-border);
+  font-size: 12px;
+}
+
+/* 8. Flagship Homepage Probe Cards */
+.probe-hw-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ui-text-2);
+  background: color-mix(in srgb, var(--ui-text) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 85%, transparent);
+  white-space: nowrap;
+}
+.probe-net-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ui-surface-2) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 78%, transparent);
+  font-size: 11.2px;
+}
+.probe-net-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.probe-quota-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px dashed color-mix(in srgb, var(--ui-border-hi) 85%, transparent);
+  background: color-mix(in srgb, var(--ui-surface-2) 45%, transparent);
+  font-size: 11.5px;
+  color: var(--ui-text-2);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.probe-quota-empty:hover {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-surface-2));
+}
+.kpi-cell-clickable {
+  cursor: pointer;
+}
+.kpi-cell-clickable:hover {
+  background: color-mix(in srgb, var(--ui-accent) 9%, transparent) !important;
+}

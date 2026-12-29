@@ -153,3 +153,71 @@ func TestTriggerAgentsSelfUpdateMatchesSHA256(t *testing.T) {
 		t.Fatalf("expected force fallback to target all 2 nodes, got failed=%v", failed)
 	}
 }
+
+func TestTriggerAgentsSelfUpdateStaggersCoHostedLoopbackAgent(t *testing.T) {
+	srv, _, _ := newTestMaster(t)
+	targetVer := "1.0.121-test"
+	srv.SetBuildVersion(targetVer)
+
+	relBytes := []byte("clean-release-binary-v1.0.121")
+	relPath := filepath.Join(srv.cfg.ReleasesDir, "omnipulse-linux-amd64")
+	if err := os.WriteFile(relPath, relBytes, 0o755); err != nil {
+		t.Fatalf("write release binary: %v", err)
+	}
+
+	for _, id := range []string{"node-local", "node-remote"} {
+		if err := srv.store.ProvisionNode(srv.cfg.TenantID, id, "agent", id, nil, "sec-"+id, "th-"+id, time.Now().Add(time.Hour), nil); err != nil {
+			t.Fatalf("provision %s: %v", id, err)
+		}
+		_ = srv.store.SetNodeStatus(srv.cfg.TenantID, id, "online")
+	}
+
+	// Mark node-local as a loopback co-hosted connection (127.0.0.1) and node-remote as external.
+	srv.hub.mu.Lock()
+	srv.hub.conns["node-local"] = &agentConn{nodeID: "node-local", clientIP: "127.0.0.1"}
+	srv.hub.mu.Unlock()
+	if !srv.hub.IsCoHostedLoopbackAgent("node-local") {
+		t.Fatalf("expected node-local to be detected as co-hosted loopback agent")
+	}
+	if srv.hub.IsCoHostedLoopbackAgent("node-remote") {
+		t.Fatalf("expected node-remote not to be detected as loopback")
+	}
+
+	prevMax, prevTick := localCoHostedOTAStaggerMax, localCoHostedOTAStaggerTick
+	localCoHostedOTAStaggerMax = 60 * time.Millisecond
+	localCoHostedOTAStaggerTick = 10 * time.Millisecond
+	defer func() {
+		localCoHostedOTAStaggerMax = prevMax
+		localCoHostedOTAStaggerTick = prevTick
+	}()
+
+	// node-remote is not connected in conns -> fails send and gets queued; node-local is staggered (queued first, not sent synchronously!)
+	sent, failed, err := srv.TriggerAgentsSelfUpdate("")
+	if err != nil {
+		t.Fatalf("TriggerAgentsSelfUpdate: %v", err)
+	}
+	if sent != 1 {
+		t.Fatalf("expected 1 staggered local node counted as scheduled sent, got sent=%d failed=%v", sent, failed)
+	}
+	if len(failed) != 1 || failed[0] != "node-remote" {
+		t.Fatalf("expected only node-remote in immediate failed list, got %v", failed)
+	}
+	if !srv.hub.isUpdating("node-local") || !srv.hub.isUpdating("node-remote") {
+		t.Fatalf("expected both local and remote nodes marked updating")
+	}
+	// Verify local node was queued (updatingSentAt is zero initially — deferred behind remote).
+	srv.hub.mu.RLock()
+	localSentAt := srv.hub.liveTasks["node-local"].updatingSentAt
+	srv.hub.mu.RUnlock()
+	if !localSentAt.IsZero() {
+		t.Fatalf("expected co-hosted local agent to be queued/staggered before remote completes, got updatingSentAt=%v", localSentAt)
+	}
+	// Remove mock nil-ws conn and mark remote finished so the stagger goroutine exits cleanly before test teardown.
+	srv.hub.mu.Lock()
+	delete(srv.hub.conns, "node-local")
+	if la, ok := srv.hub.liveTasks["node-remote"]; ok {
+		clearUpdatingLocked(la)
+	}
+	srv.hub.mu.Unlock()
+	time.Sleep(80 * time.Millisecond)
+}

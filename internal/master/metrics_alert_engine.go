@@ -206,24 +206,30 @@ func (e *MetricsAlertEngine) updateNodeTrafficQuota(nodeID string, rawRx, rawTx 
 	var toDispatch []diffalert.Alert
 	changed := false
 
-	// 100% hard limit + optional auto-pause proxy
-	if pct >= 100.0 && q.PausedCycle != cycleKey {
+	// Configurable auto-pause threshold (defaults to 100%, user-editable e.g. 90% / 95% / 98%)
+	triggerPct := 100.0
+	if q.AutoPauseProxy {
+		triggerPct = q.EffectiveAutoPausePct()
+	}
+	if pct >= triggerPct && q.PausedCycle != cycleKey {
 		q.PausedCycle = cycleKey
 		changed = true
 		msg := fmt.Sprintf("节点 %s 本计费周期 (%s) 流量已达 %s / %s (%.1f%%，计费方向: %s)",
 			nodeAlias, cycleKey, formatBytesShort(q.UsedBytes()), formatBytesShort(q.LimitBytes), pct, q.Direction)
+		title := fmt.Sprintf("月流量配额已用尽: %s (%.1f%%)", nodeAlias, pct)
 		if q.AutoPauseProxy {
+			title = fmt.Sprintf("月流量触发暂停保护 (≥%.0f%%): %s (%.1f%%)", triggerPct, nodeAlias, pct)
 			if protectedLock {
-				msg += "；节点已开启高敏保护锁，未自动暂停代理，请人工处理。"
+				msg += fmt.Sprintf("；已达 %.0f%% 停机保护阈值，但节点开启了高敏保护锁，未自动暂停代理，请人工处理。", triggerPct)
 			} else {
 				paused, pauseErr := e.pauseNodeProxies(nodeID)
 				if pauseErr != nil {
 					msg += "；自动暂停代理失败: " + pauseErr.Error()
 				} else if len(paused) > 0 {
 					q.PausedProtocols = paused
-					msg += fmt.Sprintf("；已自动暂停代理协议 (%s) 防止超额停机，下个账单日将自动恢复。", strings.Join(paused, ", "))
+					msg += fmt.Sprintf("；已达 %.0f%% 阈值并自动暂停代理协议 (%s) 防止超额停机，下个账单日将自动恢复。", triggerPct, strings.Join(paused, ", "))
 				} else {
-					msg += "；当前节点无运行中的代理协议。"
+					msg += fmt.Sprintf("；已达 %.0f%% 阈值（当前节点无运行中的代理协议）。", triggerPct)
 				}
 			}
 		}
@@ -232,7 +238,7 @@ func (e *MetricsAlertEngine) updateNodeTrafficQuota(nodeID string, rawRx, rawTx 
 			NodeID:    nodeID,
 			Severity:  "CRITICAL",
 			Kind:      "TRAFFIC_QUOTA_EXCEEDED",
-			Title:     fmt.Sprintf("月流量配额已用尽: %s (%.1f%%)", nodeAlias, pct),
+			Title:     title,
 			Message:   msg,
 			CreatedAt: now,
 		}

@@ -3,8 +3,11 @@ package master
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -242,5 +245,212 @@ func (s *Server) handleUptimeMatrix(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"monitors":      rows,
 		"probe_sources": probeSources,
+	})
+}
+
+type uptimeDiscoverItem struct {
+	Source           string `json:"source"` // site | proxy
+	NodeID           string `json:"node_id"`
+	NodeAlias        string `json:"node_alias"`
+	Name             string `json:"name"`
+	Kind             string `json:"kind"` // https | http | tcp
+	Target           string `json:"target"`
+	Detail           string `json:"detail,omitempty"`
+	AlreadyMonitored bool   `json:"already_monitored"`
+}
+
+func (s *Server) handleUptimeDiscover(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	filterNodeID := strings.TrimSpace(r.URL.Query().Get("node_id"))
+	monitors, _ := s.store.ListUptimeMonitors()
+	existingSet := make(map[string]bool, len(monitors))
+	for _, m := range monitors {
+		existingSet[strings.ToLower(strings.TrimSpace(m.Kind))+"|"+strings.ToLower(strings.TrimRight(strings.TrimSpace(m.Target), "/"))] = true
+	}
+
+	nodes, _ := s.store.ListNodes(s.cfg.TenantID, "")
+	nodeByID := make(map[string]storage.NodeRecord, len(nodes))
+	for _, n := range nodes {
+		nodeByID[n.ID] = n
+	}
+
+	seen := make(map[string]bool)
+	items := make([]uptimeDiscoverItem, 0)
+
+	// 1. Discover managed websites from 网站托管 (Caddy sites)
+	sites, _ := s.store.ListSites(filterNodeID)
+	for _, st := range sites {
+		if !st.Enabled {
+			continue
+		}
+		dom := strings.TrimSpace(st.Domain)
+		if dom == "" || strings.Contains(dom, "*") || strings.HasPrefix(dom, ":") {
+			continue
+		}
+		kind := "https"
+		target := dom
+		low := strings.ToLower(dom)
+		if strings.HasPrefix(low, "http://") {
+			kind = "http"
+		} else if strings.HasPrefix(low, "https://") {
+			kind = "https"
+		} else {
+			if st.TLSMode == "off" || (!st.AutoHTTPS && st.TLSMode == "") {
+				kind = "http"
+				target = "http://" + dom
+			} else {
+				kind = "https"
+				target = "https://" + dom
+			}
+		}
+		key := kind + "|" + strings.ToLower(strings.TrimRight(target, "/"))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		alias := st.NodeID
+		if n, ok := nodeByID[st.NodeID]; ok && n.Alias != "" {
+			alias = n.Alias
+		}
+		items = append(items, uptimeDiscoverItem{
+			Source:           "site",
+			NodeID:           st.NodeID,
+			NodeAlias:        alias,
+			Name:             fmt.Sprintf("%s (%s)", strings.TrimPrefix(strings.TrimPrefix(target, "https://"), "http://"), alias),
+			Kind:             kind,
+			Target:           target,
+			Detail:           "网站托管 · " + strings.ToUpper(kind),
+			AlreadyMonitored: existingSet[key],
+		})
+	}
+
+	// 2. Discover TCP-capable proxy protocol ports from 代理协议
+	inbs, _ := s.store.ListProxyInbounds(filterNodeID)
+	for _, ib := range inbs {
+		if !ib.Enabled || ib.ListenPort <= 0 {
+			continue
+		}
+		// Only protocols that accept TCP connections can be TCP-probed reliably.
+		switch ib.Protocol {
+		case "vless_reality", "trojan", "vmess_ws", "ss2022", "socks5":
+		default:
+			continue
+		}
+		n, ok := nodeByID[ib.NodeID]
+		if !ok || n.NodeType == "proxy" {
+			continue
+		}
+		ep := s.resolveProxyInboundEndpoint(n, ib.ListenPort, ib.Protocol)
+		host := strings.TrimSpace(ep.Host)
+		port := ep.Port
+		if host == "" || port <= 0 {
+			continue
+		}
+		target := net.JoinHostPort(host, strconv.Itoa(port))
+		key := "tcp|" + strings.ToLower(target)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		alias := n.Alias
+		if alias == "" {
+			alias = n.ID
+		}
+		items = append(items, uptimeDiscoverItem{
+			Source:           "proxy",
+			NodeID:           n.ID,
+			NodeAlias:        alias,
+			Name:             fmt.Sprintf("%s · %s (:%d)", alias, ib.Protocol, port),
+			Kind:             "tcp",
+			Target:           target,
+			Detail:           fmt.Sprintf("代理端口 · %s", ib.Protocol),
+			AlreadyMonitored: existingSet[key],
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleUptimeImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Items []struct {
+			Name       string   `json:"name"`
+			Kind       string   `json:"kind"`
+			Target     string   `json:"target"`
+			ProbeNodes []string `json:"probe_nodes"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	monitors, _ := s.store.ListUptimeMonitors()
+	existingSet := make(map[string]bool, len(monitors))
+	for _, m := range monitors {
+		existingSet[strings.ToLower(strings.TrimSpace(m.Kind))+"|"+strings.ToLower(strings.TrimRight(strings.TrimSpace(m.Target), "/"))] = true
+	}
+
+	created := make([]storage.UptimeMonitorRecord, 0)
+	skipped := 0
+	for _, it := range req.Items {
+		kind := strings.ToLower(strings.TrimSpace(it.Kind))
+		target := strings.TrimSpace(it.Target)
+		name := strings.TrimSpace(it.Name)
+		if target == "" || name == "" {
+			continue
+		}
+		if kind != "https" && kind != "http" && kind != "tcp" {
+			kind = "https"
+		}
+		key := kind + "|" + strings.ToLower(strings.TrimRight(target, "/"))
+		if existingSet[key] {
+			skipped++
+			continue
+		}
+		pNodes := it.ProbeNodes
+		if len(pNodes) == 0 {
+			pNodes = []string{"all"}
+		}
+		hexID, _ := security.GenerateSecretHex(6)
+		rec := storage.UptimeMonitorRecord{
+			ID:             "up_" + hexID,
+			Name:           name,
+			Kind:           kind,
+			Target:         target,
+			Method:         "GET",
+			TimeoutSec:     8,
+			IntervalSec:    60,
+			SSLWarnDays:    14,
+			ProbeNodes:     pNodes,
+			Enabled:        true,
+			FailThreshold:  2,
+			NotifyRecovery: true,
+		}
+		if err := s.store.UpsertUptimeMonitor(rec); err != nil {
+			continue
+		}
+		existingSet[key] = true
+		created = append(created, rec)
+		if s.uptimeEngine != nil {
+			go func(id string) {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				_, _ = s.uptimeEngine.CheckMonitorNow(ctx, id)
+			}(rec.ID)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"created":  len(created),
+		"skipped":  skipped,
+		"monitors": created,
 	})
 }

@@ -30,7 +30,7 @@ func TestIndexHTMLSSRThemeAndActiveNav(t *testing.T) {
 		{"/sites/node-1", "sites", "网站托管"},
 		{"/docker/node-1", "docker", "容器管理"},
 		{"/firewall/node-1/ports", "firewall", "防火墙联防"},
-		{"/uptime", "uptime", "服务拨测"},
+		{"/uptime", "uptime", "站点与端口监测"},
 		{"/alerts", "alerts", "告警与配额"},
 		{"/backups", "backups", "备份中心"},
 		{"/settings/ssh", "terminal", "SSH 终端"},

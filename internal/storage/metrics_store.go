@@ -39,7 +39,8 @@ type NodeTrafficQuotaRecord struct {
 	LimitBytes      uint64    `json:"limit_bytes"`      // monthly quota in bytes
 	WarnPct         float64   `json:"warn_pct"`         // default 80
 	CritPct         float64   `json:"crit_pct"`         // default 95
-	AutoPauseProxy  bool      `json:"auto_pause_proxy"` // pause enabled proxies at >=100%
+	AutoPauseProxy  bool      `json:"auto_pause_proxy"` // pause enabled proxies at >= auto_pause_pct
+	AutoPausePct    float64   `json:"auto_pause_pct"`   // default 100 (editable, e.g. 90 / 95 / 98 / 100)
 	CycleKey        string    `json:"cycle_key"`        // e.g. 2026-12
 	LastRawRx       uint64    `json:"last_raw_rx"`
 	LastRawTx       uint64    `json:"last_raw_tx"`
@@ -50,6 +51,14 @@ type NodeTrafficQuotaRecord struct {
 	PausedCycle     string    `json:"paused_cycle"`
 	PausedProtocols []string  `json:"paused_protocols"`
 	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// EffectiveAutoPausePct returns the configured auto-pause threshold percentage (defaults to 100%).
+func (q NodeTrafficQuotaRecord) EffectiveAutoPausePct() float64 {
+	if q.AutoPausePct > 0 && q.AutoPausePct <= 200 {
+		return q.AutoPausePct
+	}
+	return 100
 }
 
 // UsedBytes returns the counted bytes for the configured billing direction.
@@ -151,6 +160,7 @@ CREATE TABLE IF NOT EXISTS node_traffic_quotas (
 	warn_pct REAL NOT NULL DEFAULT 80,
 	crit_pct REAL NOT NULL DEFAULT 95,
 	auto_pause_proxy INTEGER NOT NULL DEFAULT 0,
+	auto_pause_pct REAL NOT NULL DEFAULT 100,
 	cycle_key TEXT NOT NULL DEFAULT '',
 	last_raw_rx INTEGER NOT NULL DEFAULT 0,
 	last_raw_tx INTEGER NOT NULL DEFAULT 0,
@@ -179,8 +189,12 @@ CREATE TABLE IF NOT EXISTS alert_rules (
 	updated_at DATETIME NOT NULL
 );
 `
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	// Safe idempotent migration for pre-existing databases created before auto_pause_pct existed.
+	_, _ = s.db.Exec(`ALTER TABLE node_traffic_quotas ADD COLUMN auto_pause_pct REAL NOT NULL DEFAULT 100`)
+	return nil
 }
 
 func (s *Store) InsertNodeMetricRaw(pt NodeMetricPoint) error {
@@ -463,7 +477,7 @@ func (s *Store) RollupAndPruneMetrics(now time.Time) error {
 func (s *Store) GetNodeTrafficQuota(nodeID string) (*NodeTrafficQuotaRecord, error) {
 	row := s.db.QueryRow(`
 		SELECT node_id, enabled, reset_day, direction, limit_bytes, warn_pct, crit_pct,
-		       auto_pause_proxy, cycle_key, last_raw_rx, last_raw_tx, acc_rx, acc_tx,
+		       auto_pause_proxy, auto_pause_pct, cycle_key, last_raw_rx, last_raw_tx, acc_rx, acc_tx,
 		       warn_sent_cycle, crit_sent_cycle, paused_cycle, paused_protocols_json, updated_at
 		FROM node_traffic_quotas WHERE node_id=?`, nodeID)
 	rec, err := scanTrafficQuota(row)
@@ -479,7 +493,7 @@ func (s *Store) GetNodeTrafficQuota(nodeID string) (*NodeTrafficQuotaRecord, err
 func (s *Store) ListNodeTrafficQuotas() ([]NodeTrafficQuotaRecord, error) {
 	rows, err := s.db.Query(`
 		SELECT node_id, enabled, reset_day, direction, limit_bytes, warn_pct, crit_pct,
-		       auto_pause_proxy, cycle_key, last_raw_rx, last_raw_tx, acc_rx, acc_tx,
+		       auto_pause_proxy, auto_pause_pct, cycle_key, last_raw_rx, last_raw_tx, acc_rx, acc_tx,
 		       warn_sent_cycle, crit_sent_cycle, paused_cycle, paused_protocols_json, updated_at
 		FROM node_traffic_quotas ORDER BY node_id ASC`)
 	if err != nil {
@@ -504,7 +518,7 @@ func scanTrafficQuota(sc interface{ Scan(...any) error }) (NodeTrafficQuotaRecor
 	var pausedRaw string
 	err := sc.Scan(
 		&rec.NodeID, &enabled, &rec.ResetDay, &rec.Direction, &limitB, &rec.WarnPct, &rec.CritPct,
-		&autoPause, &rec.CycleKey, &lastRx, &lastTx, &accRx, &accTx,
+		&autoPause, &rec.AutoPausePct, &rec.CycleKey, &lastRx, &lastTx, &accRx, &accTx,
 		&rec.WarnSentCycle, &rec.CritSentCycle, &rec.PausedCycle, &pausedRaw, &rec.UpdatedAt,
 	)
 	if err != nil {
@@ -512,6 +526,9 @@ func scanTrafficQuota(sc interface{ Scan(...any) error }) (NodeTrafficQuotaRecor
 	}
 	rec.Enabled = enabled == 1
 	rec.AutoPauseProxy = autoPause == 1
+	if rec.AutoPausePct <= 0 || rec.AutoPausePct > 200 {
+		rec.AutoPausePct = 100
+	}
 	rec.LimitBytes = clampUint64(limitB)
 	rec.LastRawRx = clampUint64(lastRx)
 	rec.LastRawTx = clampUint64(lastTx)
@@ -546,6 +563,9 @@ func (s *Store) UpsertNodeTrafficQuota(rec NodeTrafficQuotaRecord) error {
 	if rec.CritPct < rec.WarnPct {
 		rec.CritPct = rec.WarnPct
 	}
+	if rec.AutoPausePct <= 0 || rec.AutoPausePct > 200 {
+		rec.AutoPausePct = 100
+	}
 	if rec.PausedProtocols == nil {
 		rec.PausedProtocols = []string{}
 	}
@@ -562,9 +582,9 @@ func (s *Store) UpsertNodeTrafficQuota(rec NodeTrafficQuotaRecord) error {
 	_, err := s.db.Exec(`
 		INSERT INTO node_traffic_quotas (
 			node_id, enabled, reset_day, direction, limit_bytes, warn_pct, crit_pct,
-			auto_pause_proxy, cycle_key, last_raw_rx, last_raw_tx, acc_rx, acc_tx,
+			auto_pause_proxy, auto_pause_pct, cycle_key, last_raw_rx, last_raw_tx, acc_rx, acc_tx,
 			warn_sent_cycle, crit_sent_cycle, paused_cycle, paused_protocols_json, updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(node_id) DO UPDATE SET
 			enabled=excluded.enabled,
 			reset_day=excluded.reset_day,
@@ -573,6 +593,7 @@ func (s *Store) UpsertNodeTrafficQuota(rec NodeTrafficQuotaRecord) error {
 			warn_pct=excluded.warn_pct,
 			crit_pct=excluded.crit_pct,
 			auto_pause_proxy=excluded.auto_pause_proxy,
+			auto_pause_pct=excluded.auto_pause_pct,
 			cycle_key=excluded.cycle_key,
 			last_raw_rx=excluded.last_raw_rx,
 			last_raw_tx=excluded.last_raw_tx,
@@ -584,7 +605,7 @@ func (s *Store) UpsertNodeTrafficQuota(rec NodeTrafficQuotaRecord) error {
 			paused_protocols_json=excluded.paused_protocols_json,
 			updated_at=excluded.updated_at`,
 		rec.NodeID, enabled, rec.ResetDay, rec.Direction, int64(rec.LimitBytes), rec.WarnPct, rec.CritPct,
-		autoPause, rec.CycleKey, int64(rec.LastRawRx), int64(rec.LastRawTx), int64(rec.AccRx), int64(rec.AccTx),
+		autoPause, rec.AutoPausePct, rec.CycleKey, int64(rec.LastRawRx), int64(rec.LastRawTx), int64(rec.AccRx), int64(rec.AccTx),
 		rec.WarnSentCycle, rec.CritSentCycle, rec.PausedCycle, string(pausedJSON), now,
 	)
 	return err

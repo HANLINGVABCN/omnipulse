@@ -67,17 +67,18 @@ export async function renderUptimeView(container) {
   container.innerHTML = `
     <div class="page-head">
       <div>
-        <div class="page-title">服务拨测 & 多点阻断矩阵</div>
-        <div class="page-desc">复用集群多地域探针定时检测 HTTP(S) 站点、SSL 证书余量与 TCP 端口连通性；单探针异常一眼识别线路阻断或被墙</div>
+        <div class="page-title">站点与端口监测</div>
+        <div class="page-desc">使用集群多地域节点定时检测网站可访问性、SSL 证书到期天数与 TCP 端口连通性；支持一键导入已有「网站托管」站点与「代理协议」端口</div>
       </div>
       <div class="btn-row">
         <button id="btnUptimeRef" class="btn sm">↻ 刷新</button>
-        <button id="btnUptimeAdd" class="btn primary">+ 新建拨测项</button>
+        <button id="btnUptimeDiscover" class="btn sm">⚡ 一键导入站点/端口</button>
+        <button id="btnUptimeAdd" class="btn primary">+ 新建监测项</button>
       </div>
     </div>
 
     <div class="kpi-strip">
-      <div class="kpi-cell"><span class="kpi-k">拨测目标</span><span class="kpi-v">${rows.length}</span></div>
+      <div class="kpi-cell"><span class="kpi-k">监测目标</span><span class="kpi-v">${rows.length}</span></div>
       <div class="kpi-cell"><span class="kpi-k">全网可达</span><span class="kpi-v" style="color:var(--ui-ok)">${upCount}</span></div>
       <div class="kpi-cell"><span class="kpi-k">部分阻断</span><span class="kpi-v" style="color:${partialCount > 0 ? 'var(--ui-warn)' : 'var(--ui-muted)'}">${partialCount}</span></div>
       <div class="kpi-cell"><span class="kpi-k">全局失联</span><span class="kpi-v" style="color:${downCount > 0 ? 'var(--ui-danger)' : 'var(--ui-muted)'}">${downCount}</span></div>
@@ -107,6 +108,111 @@ export async function renderUptimeView(container) {
 
   const listHost = container.querySelector('#uptimeListHost');
 
+  const openDiscoverModal = async () => {
+    const card = showModal(`
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <h3 style="margin:0">⚡ 一键导入已有站点与代理端口</h3>
+        <button type="button" class="btn sm" id="udClose">✕</button>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:4px">自动扫描「网站托管」中的在线站点与「代理协议」中的 TCP 端口，导入后默认由全网在线节点多点监测。</div>
+      <div id="udBody" class="muted" style="padding:18px 0">正在扫描集群站点与代理端口…</div>
+    `);
+    card.style.maxWidth = '680px';
+    card.querySelector('#udClose').onclick = closeModal;
+    const body = card.querySelector('#udBody');
+    try {
+      const res = await api('/api/uptime/discover');
+      const items = Array.isArray(res.items) ? res.items : [];
+      if (items.length === 0) {
+        body.innerHTML = `<div class="empty-state" style="padding:16px">暂未发现可导入的托管站点或 TCP 代理端口；可先前往「网站托管」/「代理协议」配置，或点击「+ 新建监测项」手动添加。</div>`;
+        return;
+      }
+      const siteItems = items.filter(x => x.source === 'site');
+      const proxyItems = items.filter(x => x.source === 'proxy');
+      const renderGroup = (title, list) => {
+        if (!list.length) return '';
+        return `
+          <div style="margin-top:10px">
+            <div style="font-size:12px;font-weight:600;margin-bottom:6px">${title} (${list.length})</div>
+            <div style="display:flex;flex-direction:column;gap:6px;max-height:210px;overflow:auto">
+              ${list.map(it => {
+                const idx = items.indexOf(it);
+                return `
+                  <label class="check-item" style="justify-content:space-between;opacity:${it.already_monitored ? '0.6' : '1'}">
+                    <span style="display:inline-flex;align-items:center;gap:8px;min-width:0">
+                      <input type="checkbox" class="ud-chk" data-idx="${idx}" ${it.already_monitored ? '' : 'checked'} />
+                      <span style="min-width:0">
+                        <strong style="font-size:12.5px">${esc(it.name)}</strong>
+                        <span class="muted mono" style="font-size:11px;margin-left:6px">${esc(it.target)}</span>
+                      </span>
+                    </span>
+                    <span style="display:inline-flex;gap:5px;flex-shrink:0">
+                      <span class="badge mono">${esc(it.kind.toUpperCase())}</span>
+                      ${it.already_monitored ? '<span class="badge ok">已监测</span>' : ''}
+                    </span>
+                  </label>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      };
+      body.style.padding = '0';
+      body.style.color = '';
+      body.innerHTML = `
+        ${renderGroup('🌐 来自「网站托管」（HTTPS + SSL 证书）', siteItems)}
+        ${renderGroup('🚀 来自「代理协议」（TCP 多地连通性）', proxyItems)}
+        <div class="btn-row" style="justify-content:space-between;margin-top:14px">
+          <div class="btn-row" style="gap:6px">
+            <button type="button" class="btn sm" id="udSelNew">全选未导入</button>
+            <button type="button" class="btn sm" id="udSelNone">取消全选</button>
+          </div>
+          <div class="btn-row" style="gap:6px">
+            <button type="button" class="btn sm" id="udCancel">取消</button>
+            <button type="button" class="btn sm primary" id="udSubmit">⚡ 导入选中项并探测</button>
+          </div>
+        </div>
+      `;
+      body.querySelector('#udCancel').onclick = closeModal;
+      body.querySelector('#udSelNew').onclick = () => {
+        body.querySelectorAll('.ud-chk').forEach(c => {
+          const it = items[Number(c.dataset.idx)];
+          c.checked = !!(it && !it.already_monitored);
+        });
+      };
+      body.querySelector('#udSelNone').onclick = () => {
+        body.querySelectorAll('.ud-chk').forEach(c => { c.checked = false; });
+      };
+      body.querySelector('#udSubmit').onclick = async () => {
+        const picked = Array.from(body.querySelectorAll('.ud-chk:checked')).map(c => items[Number(c.dataset.idx)]).filter(Boolean);
+        if (picked.length === 0) {
+          toast('请至少勾选一项要导入的目标', 'err');
+          return;
+        }
+        const btn = body.querySelector('#udSubmit');
+        btn.disabled = true;
+        btn.textContent = '导入中…';
+        try {
+          const out = await api('/api/uptime/import', {
+            method: 'POST',
+            json: {
+              items: picked.map(it => ({ name: it.name, kind: it.kind, target: it.target, probe_nodes: ['all'] })),
+            },
+          });
+          toast(`已导入 ${out.created || 0} 项监测目标${out.skipped ? `（跳过 ${out.skipped} 项重复）` : ''}，正在执行首次多点探测`, 'ok');
+          closeModal();
+          await renderUptimeView(container);
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = '⚡ 导入选中项并探测';
+          toast(err.message || '导入失败', 'err');
+        }
+      };
+    } catch (err) {
+      body.innerHTML = `<div class="callout-danger">${esc(err.message || '扫描失败')}</div>`;
+    }
+  };
+
   const openMonitorModal = (existing = null) => {
     const m = existing || {
       name: '',
@@ -129,7 +235,7 @@ export async function renderUptimeView(container) {
 
     const card = showModal(`
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <h3 style="margin:0">${existing ? '编辑拨测项' : '新建分布式拨测项'}</h3>
+        <h3 style="margin:0">${existing ? '编辑监测项' : '新建站点 / 端口监测项'}</h3>
         <button type="button" class="btn sm" id="umCloseTop">✕</button>
       </div>
       <div class="form-grid" style="margin-top:6px">
@@ -141,8 +247,8 @@ export async function renderUptimeView(container) {
           <label>协议类型</label>
           <select id="umKind" class="input">
             <option value="https" ${m.kind === 'https' ? 'selected' : ''}>HTTPS（含 SSL 证书监测）</option>
-            <option value="http" ${m.kind === 'http' ? 'selected' : ''}>HTTP 网页拨测</option>
-            <option value="tcp" ${m.kind === 'tcp' ? 'selected' : ''}>TCP 端口连通性（防阻断检测）</option>
+            <option value="http" ${m.kind === 'http' ? 'selected' : ''}>HTTP 网页监测</option>
+            <option value="tcp" ${m.kind === 'tcp' ? 'selected' : ''}>TCP 端口连通性监测</option>
           </select>
         </div>
       </div>
@@ -183,7 +289,7 @@ export async function renderUptimeView(container) {
         </div>
       </div>
       <div class="form-row">
-        <label>探针源节点（多点对比可识别单线被墙/阻断）</label>
+        <label>探测节点（多地同时检测可快速发现单线异常）</label>
         <div class="op-check-grid">
           <label class="op-check-chip"><input type="checkbox" id="umAllNodes" ${isAll ? 'checked' : ''} /> <span>🌐 全部在线节点</span></label>
           ${sources.map(s => `
@@ -202,7 +308,7 @@ export async function renderUptimeView(container) {
       </div>
       <div class="btn-row" style="justify-content:flex-end;margin-top:8px">
         <button type="button" class="btn sm" id="umCancel">取消</button>
-        <button type="button" class="btn sm primary" id="umSave">保存拨测项</button>
+        <button type="button" class="btn sm primary" id="umSave">保存监测项</button>
       </div>
     `);
     card.style.maxWidth = '640px';
@@ -318,8 +424,13 @@ export async function renderUptimeView(container) {
     if (filtered.length === 0) {
       listHost.innerHTML = `
         <div class="card empty-state">
-          <div>${rows.length === 0 ? '暂无服务拨测项，点击右上角「+ 新建拨测项」添加你的反代站点、域名或代理端口监测。' : '没有匹配的拨测项'}</div>
+          <div>${rows.length === 0 ? '暂无监测目标；可直接一键导入已有「网站托管」站点与「代理协议」端口，或手动新建。' : '没有匹配的监测项'}</div>
+          ${rows.length === 0 ? `<div class="btn-row" style="margin-top:8px"><button type="button" class="btn sm primary" id="btnUptimeEmptyDiscover">⚡ 一键导入已有站点 / 代理端口</button><button type="button" class="btn sm" id="btnUptimeEmptyAdd">+ 手动新建</button></div>` : ''}
         </div>`;
+      const b1 = listHost.querySelector('#btnUptimeEmptyDiscover');
+      if (b1) b1.onclick = () => openDiscoverModal();
+      const b2 = listHost.querySelector('#btnUptimeEmptyAdd');
+      if (b2) b2.onclick = () => openMonitorModal(null);
       return;
     }
 
@@ -415,6 +526,7 @@ export async function renderUptimeView(container) {
   paintList();
 
   container.querySelector('#btnUptimeRef').onclick = () => renderUptimeView(container);
+  container.querySelector('#btnUptimeDiscover').onclick = () => openDiscoverModal();
   container.querySelector('#btnUptimeAdd').onclick = () => openMonitorModal(null);
   container.querySelector('#uptimeSearchInput').oninput = (e) => {
     uptimeSearch = e.target.value;

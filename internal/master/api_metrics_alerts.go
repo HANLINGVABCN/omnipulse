@@ -244,6 +244,7 @@ func (s *Server) handleNodeTrafficQuota(w http.ResponseWriter, r *http.Request, 
 				LimitBytes:      1024 * 1024 * 1024 * 1024, // 1 TB default template
 				WarnPct:         80,
 				CritPct:         95,
+				AutoPausePct:    100,
 				CycleKey:        cycleKey,
 				PausedProtocols: []string{},
 			}
@@ -262,6 +263,7 @@ func (s *Server) handleNodeTrafficQuota(w http.ResponseWriter, r *http.Request, 
 			WarnPct        float64 `json:"warn_pct"`
 			CritPct        float64 `json:"crit_pct"`
 			AutoPauseProxy bool    `json:"auto_pause_proxy"`
+			AutoPausePct   float64 `json:"auto_pause_pct"`
 			AccRx          *uint64 `json:"acc_rx,omitempty"`
 			AccTx          *uint64 `json:"acc_tx,omitempty"`
 		}
@@ -303,11 +305,19 @@ func (s *Server) handleNodeTrafficQuota(w http.ResponseWriter, r *http.Request, 
 			rec.CritPct = req.CritPct
 		}
 		rec.AutoPauseProxy = req.AutoPauseProxy
+		if req.AutoPausePct > 0 && req.AutoPausePct <= 200 {
+			rec.AutoPausePct = req.AutoPausePct
+		} else if rec.AutoPausePct <= 0 {
+			rec.AutoPausePct = 100
+		}
 		if req.AccRx != nil {
 			rec.AccRx = *req.AccRx
 		}
 		if req.AccTx != nil {
 			rec.AccTx = *req.AccTx
+		}
+		if rec.UsagePct() < rec.EffectiveAutoPausePct() && len(rec.PausedProtocols) == 0 {
+			rec.PausedCycle = ""
 		}
 		loc := s.reportLocation()
 		cycleKey, _ := computeBillingCycle(time.Now().UTC(), loc, rec.ResetDay)

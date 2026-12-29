@@ -171,6 +171,10 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, nodeID
 	natCfg := s.loadNodeNATConfig(nodeID)
 	listening := s.queryAgentListeningPorts(r.Context(), nodeID)
 	rt := s.hub.NodeRuntime(nodeID)
+	var quotaDTO any
+	if q, qErr := s.store.GetNodeTrafficQuota(nodeID); qErr == nil && q != nil {
+		quotaDTO = s.buildQuotaDTO(*q, node.Alias)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"node":            node,
 		"mesh":            mn,
@@ -180,6 +184,7 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, nodeID
 		"nat_port_range":  natCfg.Summary(),
 		"nat_config":      natCfg,
 		"listening_ports": listening,
+		"quota":           quotaDTO,
 		"ip_health":       buildIPHealthSummary(node.Profiles, s.cfg.AlertRules.RiskScoreHigh),
 		"runtime": map[string]any{
 			"mesh":     rt.Mesh,

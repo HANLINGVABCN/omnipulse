@@ -1306,6 +1306,17 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 		})
 	}
 
+	// Decouple OTA binary download from the per-WebSocket session context (hbCtx):
+	// if a co-hosted master/gateway agent restarts its forwarders during bulk OTA and causes
+	// a transient 0.5s WSS disconnect, in-flight HTTP downloads must NOT be canceled!
+	_ = ctx
+	baseCtx := a.runCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	dlCtx, cancelDL := context.WithTimeout(baseCtx, 5*time.Minute)
+	defer cancelDL()
+
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if a.cfg.Master.CertSHA256 != "" {
 		tlsCfg.InsecureSkipVerify = true
@@ -1341,8 +1352,21 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 	_ = os.Remove(tmpPath)
 	var downloaded int64
 	var dlErr error
+	sleepBackoff := func() bool {
+		select {
+		case <-dlCtx.Done():
+			dlErr = dlCtx.Err()
+			return false
+		case <-time.After(2 * time.Second):
+			return true
+		}
+	}
 	for attempt := 1; attempt <= 6; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+		if dlCtx.Err() != nil {
+			dlErr = dlCtx.Err()
+			break
+		}
+		req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, dlURL, nil)
 		if err != nil {
 			dlErr = err
 			break
@@ -1353,7 +1377,9 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			dlErr = err
-			time.Sleep(2 * time.Second)
+			if !sleepBackoff() {
+				break
+			}
 			continue
 		}
 		openFlags := os.O_CREATE | os.O_WRONLY
@@ -1365,7 +1391,9 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 		} else {
 			_ = resp.Body.Close()
 			dlErr = fmt.Errorf("download HTTP %d", resp.StatusCode)
-			time.Sleep(2 * time.Second)
+			if !sleepBackoff() {
+				break
+			}
 			continue
 		}
 		f, fErr := os.OpenFile(tmpPath, openFlags, 0755)
@@ -1389,7 +1417,9 @@ func (a *Agent) handleSelfUpdate(ctx context.Context, cmdID string, cmd protocol
 			dlErr = closeErr
 		}
 		a.logger.Warn("OTA download interrupted, resuming", "attempt", attempt, "bytes_so_far", downloaded, "error", dlErr)
-		time.Sleep(2 * time.Second)
+		if !sleepBackoff() {
+			break
+		}
 	}
 	if dlErr != nil {
 		_ = os.Remove(tmpPath)

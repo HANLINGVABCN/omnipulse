@@ -222,6 +222,17 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 		DriveRootDir    string                     `json:"drive_root_dir"`
 		SSHPort         int                        `json:"ssh_port"`
 		SSHUser         string                     `json:"ssh_user"`
+		TrafficQuota    *struct {
+			Enabled        bool    `json:"enabled"`
+			LimitGB        float64 `json:"limit_gb"`
+			LimitBytes     uint64  `json:"limit_bytes"`
+			Direction      string  `json:"direction"`
+			ResetDay       int     `json:"reset_day"`
+			WarnPct        float64 `json:"warn_pct"`
+			CritPct        float64 `json:"crit_pct"`
+			AutoPauseProxy bool    `json:"auto_pause_proxy"`
+			AutoPausePct   float64 `json:"auto_pause_pct"`
+		} `json:"traffic_quota,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
@@ -303,6 +314,37 @@ func (s *Server) handleProvisionNode(w http.ResponseWriter, r *http.Request) {
 			_ = s.store.UpsertDriveInstance(storage.DriveInstanceRecord{
 				NodeID: res.NodeID, Enabled: true, RootDir: root, WebDAVEnabled: true, Status: "stopped",
 			})
+		}
+		if req.TrafficQuota != nil && req.TrafficQuota.Enabled {
+			limitBytes := req.TrafficQuota.LimitBytes
+			if limitBytes == 0 && req.TrafficQuota.LimitGB > 0 {
+				limitBytes = uint64(req.TrafficQuota.LimitGB * 1024 * 1024 * 1024)
+			}
+			if limitBytes > 0 {
+				resetDay := req.TrafficQuota.ResetDay
+				if resetDay < 1 || resetDay > 28 {
+					resetDay = 1
+				}
+				loc := s.reportLocation()
+				cycleKey, _ := computeBillingCycle(time.Now().UTC(), loc, resetDay)
+				pausePct := req.TrafficQuota.AutoPausePct
+				if pausePct <= 0 || pausePct > 200 {
+					pausePct = 100
+				}
+				_ = s.store.UpsertNodeTrafficQuota(storage.NodeTrafficQuotaRecord{
+					NodeID:          res.NodeID,
+					Enabled:         true,
+					ResetDay:        resetDay,
+					Direction:       req.TrafficQuota.Direction,
+					LimitBytes:      limitBytes,
+					WarnPct:         req.TrafficQuota.WarnPct,
+					CritPct:         req.TrafficQuota.CritPct,
+					AutoPauseProxy:  req.TrafficQuota.AutoPauseProxy,
+					AutoPausePct:    pausePct,
+					CycleKey:        cycleKey,
+					PausedProtocols: []string{},
+				})
+			}
 		}
 	}
 	writeJSON(w, http.StatusCreated, res)

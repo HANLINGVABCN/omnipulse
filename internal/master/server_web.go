@@ -253,6 +253,12 @@ func (s *Server) BuildSelfUpdateCommand() (protocol.CommandPayload, error) {
 	}, nil
 }
 
+// Overridable in tests for deterministic stagger timing.
+var (
+	localCoHostedOTAStaggerMax  = 25 * time.Second
+	localCoHostedOTAStaggerTick = 1 * time.Second
+)
+
 // TriggerAgentsSelfUpdate dispatches verified OTA self-update to one agent node (if nodeID != "")
 // or all currently online agent nodes (if nodeID == "").
 func (s *Server) TriggerAgentsSelfUpdate(nodeID string) (sent int, failed []string, err error) {
@@ -315,10 +321,22 @@ func (s *Server) TriggerAgentsSelfUpdate(nodeID string) (sent int, failed []stri
 		// All nodes already match SHA256/version; user explicitly requested force re-dispatch.
 		targets = allNodes
 	}
+
+	// Partition co-hosted loopback agents (same machine as Master) so they restart AFTER remote
+	// agents finish downloading, preventing local mesh port-forwarders from dropping remote WSS/DL sessions.
+	var remoteTargets, localTargets []storage.NodeRecord
 	for _, n := range targets {
+		if s.hub.IsCoHostedLoopbackAgent(n.ID) {
+			localTargets = append(localTargets, n)
+		} else {
+			remoteTargets = append(remoteTargets, n)
+		}
+	}
+
+	dispatchOne := func(n storage.NodeRecord) {
 		if targetVer != "" && s.hub.isUpdatingRecently(n.ID, targetVer, 15*time.Second) {
 			sent++
-			continue
+			return
 		}
 		if sErr := s.hub.SendCommand(n.ID, cmd); sErr != nil {
 			// Node is likely still reconnecting right after a Master upgrade; queue OTA for automatic delivery on connect.
@@ -329,6 +347,67 @@ func (s *Server) TriggerAgentsSelfUpdate(nodeID string) (sent int, failed []stri
 		} else {
 			sent++
 		}
+	}
+
+	for _, n := range remoteTargets {
+		dispatchOne(n)
+	}
+
+	if len(remoteTargets) == 0 {
+		for _, n := range localTargets {
+			dispatchOne(n)
+		}
+		return sent, failed, nil
+	}
+
+	// Stagger co-hosted loopback agents: mark them updating immediately so UI shows progress,
+	// then send CmdSelfUpdate once all remote targets finish updating (or max stagger window elapses).
+	if len(localTargets) > 0 {
+		remoteIDs := make([]string, 0, len(remoteTargets))
+		for _, rn := range remoteTargets {
+			remoteIDs = append(remoteIDs, rn.ID)
+		}
+		localIDs := make([]string, 0, len(localTargets))
+		for _, ln := range localTargets {
+			s.hub.QueueSelfUpdate(ln.ID, cmd)
+			localIDs = append(localIDs, ln.ID)
+			sent++
+		}
+		cmdCopy := cmd
+		staggerMax := localCoHostedOTAStaggerMax
+		staggerTick := localCoHostedOTAStaggerTick
+		go func() {
+			deadline := time.Now().Add(staggerMax)
+			tick := staggerTick
+			if tick <= 0 {
+				tick = 50 * time.Millisecond
+			}
+			for time.Now().Before(deadline) {
+				anyRemoteUpdating := false
+				for _, rid := range remoteIDs {
+					if s.hub.isUpdating(rid) {
+						anyRemoteUpdating = true
+						break
+					}
+				}
+				if !anyRemoteUpdating {
+					break
+				}
+				time.Sleep(tick)
+			}
+			for _, lid := range localIDs {
+				if targetVer != "" && s.hub.isUpdatingRecently(lid, targetVer, 30*time.Second) {
+					continue
+				}
+				if err := s.hub.SendCommand(lid, cmdCopy); err != nil {
+					if s.logger != nil {
+						s.logger.Warn("staggered local co-hosted OTA dispatch failed", "node_id", lid, "error", err)
+					}
+				} else if s.logger != nil {
+					s.logger.Info("dispatched staggered OTA self-update to co-hosted local agent", "node_id", lid, "target", cmdCopy.Params["target_version"])
+				}
+			}
+		}()
 	}
 	return sent, failed, nil
 }
@@ -515,7 +594,7 @@ func resolveInitialWebView(urlPath string) (view string, title string) {
 		"proxy":     "代理协议",
 		"drive":     "多机网盘",
 		"ipcare":    "IP 养护",
-		"uptime":    "服务拨测",
+		"uptime":    "站点与端口监测",
 		"alerts":    "告警与配额",
 		"backups":   "备份中心",
 		"terminal":  "SSH 终端",

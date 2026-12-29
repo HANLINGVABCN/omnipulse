@@ -73,6 +73,8 @@ func (s *Server) registerHubRoutes() {
 
 	// Distributed Uptime & Block/Reachability Probing
 	s.mux.HandleFunc("/api/uptime/matrix", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMatrix)))
+	s.mux.HandleFunc("/api/uptime/discover", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeDiscover)))
+	s.mux.HandleFunc("/api/uptime/import", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeImport)))
 	s.mux.HandleFunc("/api/uptime/monitors", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMonitors)))
 	s.mux.HandleFunc("/api/uptime/monitors/", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMonitorByID)))
 

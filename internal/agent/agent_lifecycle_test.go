@@ -826,6 +826,57 @@ func TestAgentOTAArtifactAndSelfUpdateErrors(t *testing.T) {
 	ag.DetachSubsystemsForOTA()
 }
 
+func TestAgentOTASurvivesWSSessionCancelAndAbortsFastOnRunCtxCancel(t *testing.T) {
+	// Serve a tiny payload with a brief delay; cancel the per-WS session ctx immediately
+	// and verify handleSelfUpdate ignores the dead WS session ctx and still finishes downloading
+	// (failing at sha256 mismatch rather than context canceled).
+	var hits atomic.Int32
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(120 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("fake-new-binary-bytes"))
+	}))
+	defer dlSrv.Close()
+
+	ag := newTestAgent(t, strings.Replace(dlSrv.URL, "http://", "ws://", 1)+"/ws/agent", "test-secret", &firewall.MockDriver{}, nil)
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	ag.runCtx = runCtx
+
+	// Pass an ALREADY-CANCELED per-WS session ctx (simulating a transient WSS drop mid-OTA).
+	deadWSCtx, cancelWS := context.WithCancel(context.Background())
+	cancelWS()
+
+	wrongSum := sha256.Sum256([]byte("other"))
+	shaKey := "sha256_" + runtime.GOARCH
+	ag.handleSelfUpdate(deadWSCtx, "cmd-survive-ws", protocol.CommandPayload{
+		Action: protocol.CmdSelfUpdate,
+		Params: map[string]string{shaKey: hex.EncodeToString(wrongSum[:]), "target_version": "2.0.0"},
+	})
+	if hits.Load() != 1 {
+		t.Fatalf("expected OTA download to ignore dead WS session ctx and complete 1 HTTP GET, got %d", hits.Load())
+	}
+	if ag.updating.Load() {
+		t.Fatalf("expected ag.updating released after mismatch")
+	}
+
+	// Now cancel process-level runCtx and verify handleSelfUpdate aborts immediately (not 6*2s=12s).
+	cancelRun()
+	start := time.Now()
+	ag.handleSelfUpdate(context.Background(), "cmd-fast-abort", protocol.CommandPayload{
+		Action: protocol.CmdSelfUpdate,
+		Params: map[string]string{shaKey: hex.EncodeToString(wrongSum[:]), "target_version": "2.0.0"},
+	})
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("expected immediate abort when runCtx is canceled, took %v", elapsed)
+	}
+	if ag.updating.Load() {
+		t.Fatalf("expected ag.updating released on fast abort")
+	}
+}
+
 func TestAgentReconnectBackoffAndCleanShutdown(t *testing.T) {
 	const secret = "aabbccddeeff00112233445566778899"
 	fm := newFakeMasterWS(t, secret)

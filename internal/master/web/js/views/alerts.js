@@ -15,14 +15,35 @@ const METRIC_META = {
 
 const DIR_LABELS = {
   both: '双向累计 (↑+↓)',
-  tx: '仅出站 (↑)',
-  rx: '仅入站 (↓)',
+  tx: '仅出站单向 (↑)',
+  rx: '仅入站单向 (↓)',
   max: '取单向最大值',
 };
 
-function barTone(pct) {
-  if (pct >= 95) return ' is-danger';
-  if (pct >= 80) return ' is-warn';
+export const QUOTA_DIR_SHORT = {
+  both: '双向',
+  tx: '仅出站',
+  rx: '仅入站',
+  max: '单向最大',
+};
+
+function fmtGBPreview(gb) {
+  const n = Number(gb || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 1024) return `≈ ${(n / 1024).toFixed(2)} TB`;
+  return `${n} GB`;
+}
+
+function daysUntilReset(iso) {
+  if (!iso) return null;
+  const diff = new Date(iso).getTime() - Date.now();
+  if (!Number.isFinite(diff)) return null;
+  return Math.max(0, Math.ceil(diff / 86400000));
+}
+
+function barTone(pct, warnPct = 80, critPct = 95) {
+  if (pct >= critPct) return ' is-danger';
+  if (pct >= warnPct) return ' is-warn';
   return '';
 }
 
@@ -42,8 +63,10 @@ export function openQuotaConfigModal(nodeID, nodeAlias, existing, onSaved) {
     warn_pct: 80,
     crit_pct: 95,
     auto_pause_proxy: false,
+    auto_pause_pct: 100,
   };
   const limitGB = q.limit_bytes ? Math.round((q.limit_bytes / (1024 ** 3)) * 100) / 100 : 1000;
+  const pausePct = Number(q.auto_pause_pct) > 0 ? Number(q.auto_pause_pct) : 100;
   const card = showModal(`
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
       <h3 style="margin:0">📶 月流量配额配置 · ${esc(nodeAlias || nodeID)}</h3>
@@ -51,15 +74,23 @@ export function openQuotaConfigModal(nodeID, nodeAlias, existing, onSaved) {
     </div>
     <div class="form-grid" style="margin-top:6px">
       <div class="form-row">
-        <label>月流量限额 (GB)</label>
-        <input id="qmLimitGB" class="input mono" type="number" step="1" min="1" value="${limitGB}" />
+        <label style="display:flex;justify-content:space-between;align-items:center">
+          <span>月总流量限额 (GB)</span>
+          <span id="qmLimitHint" class="mono muted" style="font-size:11px">${esc(fmtGBPreview(limitGB))}</span>
+        </label>
+        <input id="qmLimitGB" class="input mono" type="number" step="any" min="1" value="${limitGB}" />
+        <div class="pct-quick-chips" style="margin-top:5px">
+          ${[[500, '500G'], [1000, '1000G'], [1024, '1TB'], [2048, '2TB'], [4096, '4TB'], [10240, '10TB']].map(([v, lbl]) =>
+            `<button type="button" class="pct-chip" data-set-gb="${v}">${lbl}</button>`
+          ).join('')}
+        </div>
       </div>
       <div class="form-row">
-        <label>计费统计方向</label>
+        <label>计费统计方向（双向 / 单向）</label>
         <select id="qmDir" class="input">
           <option value="both" ${q.direction === 'both' ? 'selected' : ''}>双向累计 (上行 + 下行)</option>
-          <option value="tx" ${q.direction === 'tx' ? 'selected' : ''}>仅计出站 (上行 TX)</option>
-          <option value="rx" ${q.direction === 'rx' ? 'selected' : ''}>仅计入站 (下行 RX)</option>
+          <option value="tx" ${q.direction === 'tx' ? 'selected' : ''}>仅计出站单向 (↑ TX)</option>
+          <option value="rx" ${q.direction === 'rx' ? 'selected' : ''}>仅计入站单向 (↓ RX)</option>
           <option value="max" ${q.direction === 'max' ? 'selected' : ''}>取单向最大值 (MAX)</option>
         </select>
       </div>
@@ -70,40 +101,96 @@ export function openQuotaConfigModal(nodeID, nodeAlias, existing, onSaved) {
         <input id="qmResetDay" class="input mono" type="number" min="1" max="28" value="${q.reset_day || 1}" />
       </div>
       <div class="form-row">
-        <label>预警 / 紧急阈值 (%)</label>
-        <div style="display:flex;gap:8px">
-          <input id="qmWarn" class="input mono" type="number" min="10" max="100" value="${q.warn_pct || 80}" />
-          <input id="qmCrit" class="input mono" type="number" min="10" max="100" value="${q.crit_pct || 95}" />
+        <label>通知预警 / 紧急阈值 (%)</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="inline-pct-editor" style="flex:1">
+            <span class="inline-pct-prefix">预警</span>
+            <input id="qmWarn" class="inline-pct-input mono" type="number" min="1" max="100" value="${q.warn_pct || 80}" />
+            <span class="inline-pct-unit">%</span>
+          </span>
+          <span class="inline-pct-editor is-warn" style="flex:1">
+            <span class="inline-pct-prefix">紧急</span>
+            <input id="qmCrit" class="inline-pct-input mono" type="number" min="1" max="100" value="${q.crit_pct || 95}" />
+            <span class="inline-pct-unit">%</span>
+          </span>
         </div>
       </div>
     </div>
-    <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;margin-top:4px">
+    <div style="display:flex;flex-direction:column;gap:10px;font-size:12.5px;margin-top:4px">
       <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer">
         <input type="checkbox" id="qmEnabled" ${q.enabled !== false ? 'checked' : ''} />
         <span>启用月流量计费追踪与 Telegram / 通知预警</span>
       </label>
-      <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer">
-        <input type="checkbox" id="qmAutoPause" ${q.auto_pause_proxy ? 'checked' : ''} />
-        <span>达到 100% 时自动暂停该节点代理协议（下月重置日自动恢复；高敏保护锁节点不会被自动暂停）</span>
-      </label>
+      <div class="quota-autopause-box">
+        <div class="quota-autopause-row">
+          <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer">
+            <input type="checkbox" id="qmAutoPause" ${q.auto_pause_proxy ? 'checked' : ''} />
+            <span>达到</span>
+          </label>
+          <span class="inline-pct-editor is-highlight" title="点击直接修改自动暂停代理的百分比阈值">
+            <input id="qmPausePct" class="inline-pct-input mono" type="number" min="1" max="200" step="1" value="${pausePct}" aria-label="自动暂停流量百分比" />
+            <span class="inline-pct-unit">%</span>
+          </span>
+          <span>时自动暂停该节点代理协议</span>
+        </div>
+        <div class="pct-quick-chips" style="margin-top:6px">
+          <span class="muted" style="font-size:11px;margin-right:2px">快捷修改：</span>
+          ${[80, 85, 90, 95, 98, 100].map(v =>
+            `<button type="button" class="pct-chip ${pausePct === v ? 'active' : ''}" data-set-pause="${v}">${v}%</button>`
+          ).join('')}
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:5px">下月账单重置日自动恢复；高敏保护锁节点不会被自动暂停。</div>
+      </div>
     </div>
     <div class="btn-row" style="justify-content:flex-end;margin-top:10px">
       <button type="button" class="btn sm" id="qmCancel">取消</button>
       <button type="button" class="btn sm primary" id="qmSave">保存配额</button>
     </div>
   `);
-  card.style.maxWidth = '560px';
+  card.style.maxWidth = '590px';
   card.querySelector('#qmClose').onclick = closeModal;
   card.querySelector('#qmCancel').onclick = closeModal;
+
+  const limitInput = card.querySelector('#qmLimitGB');
+  const limitHint = card.querySelector('#qmLimitHint');
+  const syncLimitHint = () => { limitHint.textContent = fmtGBPreview(limitInput.value); };
+  limitInput.oninput = syncLimitHint;
+  card.querySelectorAll('[data-set-gb]').forEach(btn => {
+    btn.onclick = () => {
+      limitInput.value = btn.dataset.setGb;
+      syncLimitHint();
+    };
+  });
+
+  const pauseInput = card.querySelector('#qmPausePct');
+  const autoPauseChk = card.querySelector('#qmAutoPause');
+  const syncPauseChips = () => {
+    const val = Number(pauseInput.value);
+    card.querySelectorAll('[data-set-pause]').forEach(b => b.classList.toggle('active', Number(b.dataset.setPause) === val));
+  };
+  pauseInput.oninput = () => {
+    if (!autoPauseChk.checked) autoPauseChk.checked = true;
+    syncPauseChips();
+  };
+  card.querySelectorAll('[data-set-pause]').forEach(btn => {
+    btn.onclick = () => {
+      pauseInput.value = btn.dataset.setPause;
+      autoPauseChk.checked = true;
+      syncPauseChips();
+    };
+  });
+
   card.querySelector('#qmSave').onclick = async () => {
+    const pVal = Math.max(1, Math.min(200, Number(pauseInput.value) || 100));
     const payload = {
       enabled: !!card.querySelector('#qmEnabled').checked,
-      limit_gb: Number(card.querySelector('#qmLimitGB').value) || 1000,
+      limit_gb: Number(limitInput.value) || 1000,
       direction: card.querySelector('#qmDir').value,
       reset_day: Number(card.querySelector('#qmResetDay').value) || 1,
       warn_pct: Number(card.querySelector('#qmWarn').value) || 80,
       crit_pct: Number(card.querySelector('#qmCrit').value) || 95,
-      auto_pause_proxy: !!card.querySelector('#qmAutoPause').checked,
+      auto_pause_proxy: !!autoPauseChk.checked,
+      auto_pause_pct: pVal,
     };
     try {
       await api(`/api/nodes/${encodeURIComponent(nodeID)}/quota`, { method: 'PUT', json: payload });
@@ -299,45 +386,150 @@ export async function renderAlertsView(container) {
         <div class="grid-cards">
           ${nodes.map(n => {
             const q = quotaByNode[n.node_id];
+            const enabled = !!(q && q.enabled);
             const pct = q ? Number(q.usage_pct || 0) : 0;
+            const limitGB = q && q.limit_bytes ? Math.round((q.limit_bytes / (1024 ** 3)) * 100) / 100 : 1000;
+            const dir = (q && q.direction) || 'both';
+            const resetDay = (q && q.reset_day) || 1;
+            const warnPct = (q && q.warn_pct) || 80;
+            const critPct = (q && q.crit_pct) || 95;
+            const autoPause = !!(q && q.auto_pause_proxy);
+            const pausePct = (q && Number(q.auto_pause_pct) > 0) ? Number(q.auto_pause_pct) : 100;
             const nextReset = q && q.next_reset_at ? new Date(q.next_reset_at).toLocaleDateString('zh-CN') : '-';
+            const leftDays = q && q.next_reset_at ? daysUntilReset(q.next_reset_at) : null;
+            const remBytes = q && q.limit_bytes > q.used_bytes ? (q.limit_bytes - q.used_bytes) : 0;
             return `
-              <div class="card">
+              <div class="card quota-inline-card" data-qcard="${esc(n.node_id)}">
                 <div class="card-head">
-                  <div style="display:flex;align-items:center;gap:7px">
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0">
                     <span class="status-dot ${n.online ? 'online' : 'danger'}"></span>
-                    <strong>${esc(n.alias || n.node_id)}</strong>
-                    ${q && q.enabled ? '<span class="badge ok">计费中</span>' : '<span class="badge">未启用</span>'}
+                    <a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.node_id)}/config"><strong>${esc(n.alias || n.node_id)}</strong></a>
+                    ${enabled ? '<span class="badge ok">计费中</span>' : '<span class="badge">未启用</span>'}
                     ${q && q.auto_paused ? '<span class="badge danger">代理已自动暂停</span>' : ''}
                   </div>
-                  <button type="button" class="btn sm primary" data-qedit="${esc(n.node_id)}">⚙️ 配置</button>
+                  <div class="btn-row" style="gap:5px;flex-shrink:0">
+                    <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.node_id)}/config" title="前往该节点配置页">节点配置</a>
+                    <button type="button" class="btn sm primary" data-qsave="${esc(n.node_id)}">💾 保存</button>
+                  </div>
                 </div>
-                ${q && q.enabled ? `
-                  <div style="margin:8px 0">
+
+                ${enabled ? `
+                  <div style="margin:8px 0 4px">
                     <div class="node-metric-row" style="font-size:12.5px">
-                      <span>已用 <strong class="mono">${fmtBytes(q.used_bytes)}</strong> / ${fmtBytes(q.limit_bytes)}</span>
+                      <span>已用 <strong class="mono">${fmtBytes(q.used_bytes)}</strong> / ${fmtBytes(q.limit_bytes)} <span class="muted">(余 ${fmtBytes(remBytes)})</span></span>
                       <span class="mono" style="font-weight:700">${pct.toFixed(1)}%</span>
                     </div>
-                    <div class="bar-track" style="height:7px"><div class="bar-fill${barTone(pct)}" style="width:${Math.min(100, pct)}%"></div></div>
+                    <div class="bar-track" style="height:7px"><div class="bar-fill${barTone(pct, warnPct, critPct)}" style="width:${Math.min(100, pct)}%"></div></div>
+                    <div class="muted mono" style="font-size:11px;display:flex;flex-wrap:wrap;gap:8px;margin-top:5px">
+                      <span>↑ ${fmtBytes(q.acc_tx)} · ↓ ${fmtBytes(q.acc_rx)}</span>
+                      <span>重置: ${esc(nextReset)}${leftDays !== null ? ` (${leftDays}天后)` : ''}</span>
+                    </div>
                   </div>
-                  <div class="muted" style="font-size:11.5px;display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-                    <span>方向: ${esc(DIR_LABELS[q.direction] || q.direction)}</span>
-                    <span>↑ ${fmtBytes(q.acc_tx)} · ↓ ${fmtBytes(q.acc_rx)}</span>
-                    <span>下次重置: ${esc(nextReset)} (每月${q.reset_day}日)</span>
-                    ${q.auto_pause_proxy ? '<span class="badge warn">超限自动停代理</span>' : ''}
+                ` : ''}
+
+                <div class="quota-inline-grid">
+                  <div class="quota-inline-field">
+                    <label>月总流量 (GB)</label>
+                    <input type="number" step="any" min="1" class="input mono" data-qf="limit_gb" value="${limitGB}" />
                   </div>
-                  <div class="btn-row">
+                  <div class="quota-inline-field">
+                    <label>计费方向</label>
+                    <select class="input" data-qf="direction">
+                      <option value="both" ${dir === 'both' ? 'selected' : ''}>双向累计 (↑+↓)</option>
+                      <option value="tx" ${dir === 'tx' ? 'selected' : ''}>仅出站 (↑ TX)</option>
+                      <option value="rx" ${dir === 'rx' ? 'selected' : ''}>仅入站 (↓ RX)</option>
+                      <option value="max" ${dir === 'max' ? 'selected' : ''}>单向最大 (MAX)</option>
+                    </select>
+                  </div>
+                  <div class="quota-inline-field">
+                    <label>重置日 (1–28)</label>
+                    <input type="number" min="1" max="28" class="input mono" data-qf="reset_day" value="${resetDay}" />
+                  </div>
+                </div>
+
+                <div class="quota-pct-strip">
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:500">
+                    <input type="checkbox" data-qf="enabled" ${enabled ? 'checked' : ''} />
+                    <span>启用</span>
+                  </label>
+                  <span class="inline-pct-editor" title="预警通知百分比">
+                    <span class="inline-pct-prefix">预警</span>
+                    <input type="number" min="1" max="100" class="inline-pct-input mono" data-qf="warn_pct" value="${warnPct}" />
+                    <span class="inline-pct-unit">%</span>
+                  </span>
+                  <span class="inline-pct-editor is-warn" title="紧急告警百分比">
+                    <span class="inline-pct-prefix">紧急</span>
+                    <input type="number" min="1" max="100" class="inline-pct-input mono" data-qf="crit_pct" value="${critPct}" />
+                    <span class="inline-pct-unit">%</span>
+                  </span>
+                  <div class="quota-autopause-row" style="width:100%;margin-top:2px">
+                    <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                      <input type="checkbox" data-qf="auto_pause_proxy" ${autoPause ? 'checked' : ''} />
+                      <span>达到</span>
+                    </label>
+                    <span class="inline-pct-editor is-highlight" title="点击直接修改自动暂停代理的百分比阈值">
+                      <input type="number" min="1" max="200" step="1" class="inline-pct-input mono" data-qf="auto_pause_pct" value="${pausePct}" />
+                      <span class="inline-pct-unit">%</span>
+                    </span>
+                    <span style="font-size:12px">时自动暂停代理（重置日自动恢复；保护锁除外）</span>
+                  </div>
+                </div>
+
+                ${enabled ? `
+                  <div class="btn-row" style="margin-top:8px">
                     <button type="button" class="btn sm" data-qreset="${esc(n.node_id)}">↺ 清零本周期</button>
                     ${q.auto_paused ? `<button type="button" class="btn sm primary" data-qresume="${esc(n.node_id)}">▶ 恢复代理</button>` : ''}
+                    <button type="button" class="btn sm" data-qedit="${esc(n.node_id)}" style="margin-left:auto">弹窗精调</button>
                   </div>
-                ` : `
-                  <div class="muted" style="font-size:12px;padding:6px 0">尚未设置月流量限额；点击右上角「配置」即可开启按月账单统计与超额预警。</div>
-                `}
+                ` : ''}
               </div>
             `;
           }).join('')}
         </div>
       `;
+
+    bodyHost.querySelectorAll('[data-qcard]').forEach(cardEl => {
+      const pauseInp = cardEl.querySelector('[data-qf="auto_pause_pct"]');
+      const pauseChk = cardEl.querySelector('[data-qf="auto_pause_proxy"]');
+      const enChk = cardEl.querySelector('[data-qf="enabled"]');
+      const limInp = cardEl.querySelector('[data-qf="limit_gb"]');
+      if (pauseInp && pauseChk) {
+        pauseInp.oninput = () => { pauseChk.checked = true; if (enChk) enChk.checked = true; };
+      }
+      if (limInp && enChk) {
+        limInp.oninput = () => { if (Number(limInp.value) > 0) enChk.checked = true; };
+      }
+    });
+
+    bodyHost.querySelectorAll('[data-qsave]').forEach(btn => {
+      btn.onclick = async () => {
+        const nid = btn.dataset.qsave;
+        const cardEl = btn.closest('[data-qcard]');
+        if (!cardEl) return;
+        const payload = {
+          enabled: !!cardEl.querySelector('[data-qf="enabled"]')?.checked,
+          limit_gb: Number(cardEl.querySelector('[data-qf="limit_gb"]')?.value) || 1000,
+          direction: cardEl.querySelector('[data-qf="direction"]')?.value || 'both',
+          reset_day: Number(cardEl.querySelector('[data-qf="reset_day"]')?.value) || 1,
+          warn_pct: Number(cardEl.querySelector('[data-qf="warn_pct"]')?.value) || 80,
+          crit_pct: Number(cardEl.querySelector('[data-qf="crit_pct"]')?.value) || 95,
+          auto_pause_proxy: !!cardEl.querySelector('[data-qf="auto_pause_proxy"]')?.checked,
+          auto_pause_pct: Math.max(1, Math.min(200, Number(cardEl.querySelector('[data-qf="auto_pause_pct"]')?.value) || 100)),
+        };
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '保存中…';
+        try {
+          await api(`/api/nodes/${encodeURIComponent(nid)}/quota`, { method: 'PUT', json: payload });
+          toast(`已保存「${aliasByID[nid] || nid}」月流量配额`, 'ok');
+          await renderAlertsView(container);
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = orig;
+          toast(err.message || '保存失败', 'err');
+        }
+      };
+    });
 
     bodyHost.querySelectorAll('[data-qedit]').forEach(btn => {
       btn.onclick = () => {

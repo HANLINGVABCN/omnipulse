@@ -1347,6 +1347,16 @@ func (h *Hub) connectedAgentIP(nodeID string) string {
 	return ""
 }
 
+// IsCoHostedLoopbackAgent reports whether nodeID is connected over a loopback address (same host as Master).
+func (h *Hub) IsCoHostedLoopbackAgent(nodeID string) bool {
+	ip := strings.TrimSpace(h.connectedAgentIP(nodeID))
+	if ip == "" {
+		return false
+	}
+	addr, err := netip.ParseAddr(strings.Trim(ip, "[]"))
+	return err == nil && addr.IsLoopback()
+}
+
 // SetPublicBaseURLProvider registers Master's live public base URL callback so Hub can construct
 // built-in WSS 443 mesh relay peer URLs automatically with zero manual configuration.
 func (h *Hub) SetPublicBaseURLProvider(fn func() string) {

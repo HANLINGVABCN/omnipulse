@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -86,6 +87,33 @@ func TestMetricsHistoryRollupAndQuotaRebootSafety(t *testing.T) {
 	}
 	if q.UsedBytes() != 5000 {
 		t.Fatalf("expected reboot-safe UsedBytes=5000, got %d (accRx=%d accTx=%d)", q.UsedBytes(), q.AccRx, q.AccTx)
+	}
+
+	// Custom auto_pause_pct (e.g. 90% instead of hardcoded 100%) triggers auto-pause proxy early!
+	if err := srv.store.UpsertProxyInbound(storage.ProxyInboundRecord{
+		NodeID:     "node-a",
+		Protocol:   "vless_reality",
+		Enabled:    true,
+		ListenPort: 44321,
+	}); err != nil {
+		t.Fatalf("UpsertProxyInbound: %v", err)
+	}
+	q.AutoPauseProxy = true
+	q.AutoPausePct = 90
+	if err := srv.store.UpsertNodeTrafficQuota(*q); err != nil {
+		t.Fatalf("UpsertNodeTrafficQuota custom pause pct: %v", err)
+	}
+	// Add +4100 bytes => 9100 / 10000 = 91% >= 90% => should pause vless_reality BEFORE 100%!
+	srv.metricsAlertEngine.OnMetricsSample("node-a", &protocol.SysMetrics{NetRxBytes: 2550, NetTxBytes: 2550})
+	qAfter, err := srv.store.GetNodeTrafficQuota("node-a")
+	if err != nil || qAfter == nil {
+		t.Fatalf("GetNodeTrafficQuota after pause: %v", err)
+	}
+	if qAfter.AutoPausePct != 90 {
+		t.Fatalf("expected AutoPausePct=90, got %v", qAfter.AutoPausePct)
+	}
+	if len(qAfter.PausedProtocols) != 1 || qAfter.PausedProtocols[0] != "vless_reality" {
+		t.Fatalf("expected vless_reality auto-paused at 91%% (>=90%% threshold), got paused=%v (used=%d pct=%.1f)", qAfter.PausedProtocols, qAfter.UsedBytes(), qAfter.UsagePct())
 	}
 }
 
@@ -198,7 +226,7 @@ func TestBackupMasterSnapshotAndSSRRoutes(t *testing.T) {
 
 	// Verify new SSR routes render with matching active nav and title
 	for path, wantTitle := range map[string]string{
-		"/uptime":  "服务拨测",
+		"/uptime":  "站点与端口监测",
 		"/alerts":  "告警与配额",
 		"/backups": "备份中心",
 	} {
@@ -206,5 +234,135 @@ func TestBackupMasterSnapshotAndSSRRoutes(t *testing.T) {
 		if !strings.Contains(path, view) || title != wantTitle {
 			t.Fatalf("resolveInitialWebView(%s) = (%q, %q), want title %q", path, view, title, wantTitle)
 		}
+	}
+}
+
+func TestProvisionAndDetailTrafficQuotaAutoPausePct(t *testing.T) {
+	srv, ts, tok := newTestMaster(t)
+	_ = srv
+
+	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/nodes/provision", map[string]any{
+		"node_id": "node-quota-init",
+		"alias":   "配额测试节点",
+		"traffic_quota": map[string]any{
+			"enabled":          true,
+			"limit_gb":         500,
+			"direction":        "tx",
+			"reset_day":        15,
+			"warn_pct":         75,
+			"crit_pct":         88,
+			"auto_pause_proxy": true,
+			"auto_pause_pct":   92,
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("provision with traffic_quota failed (%d): %s", code, raw)
+	}
+
+	code, raw = apiDo(t, ts, tok, http.MethodGet, "/api/nodes/node-quota-init/detail", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET detail failed (%d): %s", code, raw)
+	}
+	var detail struct {
+		Quota *struct {
+			Enabled        bool    `json:"enabled"`
+			Direction      string  `json:"direction"`
+			ResetDay       int     `json:"reset_day"`
+			WarnPct        float64 `json:"warn_pct"`
+			CritPct        float64 `json:"crit_pct"`
+			AutoPauseProxy bool    `json:"auto_pause_proxy"`
+			AutoPausePct   float64 `json:"auto_pause_pct"`
+		} `json:"quota"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		t.Fatalf("decode detail: %v", err)
+	}
+	if detail.Quota == nil || !detail.Quota.Enabled || detail.Quota.Direction != "tx" || detail.Quota.ResetDay != 15 || !detail.Quota.AutoPauseProxy || detail.Quota.AutoPausePct != 92 {
+		t.Fatalf("unexpected detail quota: %+v", detail.Quota)
+	}
+}
+
+func TestTsubasaVersionValidationAndUptimeDiscoverImport(t *testing.T) {
+	// 1. Tsubasa two-part & three-part versions must validate; path/URL injections must fail.
+	for _, good := range []string{"312.25", "313.43", "313.43.1", "313.43-rc1"} {
+		if !safeTsubasaVersionRe.MatchString(good) {
+			t.Fatalf("expected valid Tsubasa version %q to pass", good)
+		}
+	}
+	for _, bad := range []string{"", "313", "../313.43", "313.43/evil", "v313.43", "abc.def"} {
+		if safeTsubasaVersionRe.MatchString(bad) {
+			t.Fatalf("expected invalid Tsubasa version %q to be rejected", bad)
+		}
+	}
+
+	// 2. Uptime discover & import should find managed sites + TCP proxy ports and deduplicate imports.
+	srv, ts, tok := newTestMaster(t)
+	if err := srv.store.ProvisionNode(srv.cfg.TenantID, "node-disc", "agent", "香港节点", nil, "sec-d", "th-d", time.Now().Add(time.Hour), nil); err != nil {
+		t.Fatalf("ProvisionNode: %v", err)
+	}
+	_ = srv.store.UpsertHeartbeat(srv.cfg.TenantID, protocol.HeartbeatPayload{
+		NodeID:     "node-disc",
+		PublicIPv4: "203.0.113.10",
+	}, time.Now().UTC())
+	if err := srv.store.UpsertSite(protocol.SiteRecord{
+		ID:        "site-1",
+		NodeID:    "node-disc",
+		Domain:    "panel.example.com",
+		Type:      "reverse_proxy",
+		Upstream:  "127.0.0.1:8080",
+		Enabled:   true,
+		AutoHTTPS: true,
+		TLSMode:   "auto",
+	}); err != nil {
+		t.Fatalf("UpsertSite: %v", err)
+	}
+	if err := srv.store.UpsertProxyInbound(storage.ProxyInboundRecord{
+		NodeID:     "node-disc",
+		Protocol:   "vless_reality",
+		Enabled:    true,
+		ListenPort: 44443,
+	}); err != nil {
+		t.Fatalf("UpsertProxyInbound: %v", err)
+	}
+
+	code, raw := apiDo(t, ts, tok, http.MethodGet, "/api/uptime/discover", nil)
+	if code != http.StatusOK {
+		t.Fatalf("discover failed (%d): %s", code, raw)
+	}
+	var disc struct {
+		Items []uptimeDiscoverItem `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &disc); err != nil {
+		t.Fatalf("decode discover: %v", err)
+	}
+	if len(disc.Items) != 2 {
+		t.Fatalf("expected 2 discovered items (1 site + 1 proxy), got %d: %+v", len(disc.Items), disc.Items)
+	}
+
+	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/uptime/import", map[string]any{
+		"items": disc.Items,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("import failed (%d): %s", code, raw)
+	}
+	var imp struct {
+		Created int `json:"created"`
+		Skipped int `json:"skipped"`
+	}
+	_ = json.Unmarshal(raw, &imp)
+	if imp.Created != 2 || imp.Skipped != 0 {
+		t.Fatalf("expected created=2 skipped=0, got %+v", imp)
+	}
+
+	// Second import of same items should skip both cleanly.
+	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/uptime/import", map[string]any{
+		"items": disc.Items,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("second import failed (%d): %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &imp)
+	if imp.Created != 0 || imp.Skipped != 2 {
+		t.Fatalf("expected second import created=0 skipped=2, got %+v", imp)
 	}
 }

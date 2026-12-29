@@ -1,8 +1,23 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, renderListeningPortsPanel, scheduleFollowUpRefresh, showModal, summarizeProfilesHealth, syncHashRoute, toast } from '../api.js';
 import { renderPlatformRoleBadges } from '../capabilities.js';
 import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js';
-import { openQuotaConfigModal } from './alerts.js';
+import { openQuotaConfigModal, QUOTA_DIR_SHORT } from './alerts.js';
 import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js';
+
+function fmtHWSpec(sm) {
+  if (!sm) return '';
+  const parts = [];
+  if (sm.cpu_cores) parts.push(`${sm.cpu_cores}C`);
+  if (sm.mem_total) {
+    const g = sm.mem_total / (1024 ** 3);
+    parts.push(g >= 1 ? `${g >= 10 ? Math.round(g) : g.toFixed(1)}G` : `${Math.round(sm.mem_total / (1024 ** 2))}M`);
+  }
+  if (sm.disk_total) {
+    const d = sm.disk_total / (1024 ** 3);
+    parts.push(d >= 1024 ? `${(d / 1024).toFixed(1)}T` : `${Math.round(d)}G`);
+  }
+  return parts.join(' · ');
+}
 
 function fmtUptimeShort(sec) {
   const s = Math.max(0, Math.floor(Number(sec || 0)));
@@ -216,16 +231,25 @@ async function renderNodeListPage(container, ctx) {
     const ota = otaByID[n.id] || null;
     const quota = quotaByID[n.id] || null;
     const ipHealth = summarizeProfilesHealth(n.profiles);
+    const bestRtt = Number(n.mesh_rtt_ms || ssh?.mesh_rtt_ms || 0) || Number(n.wss_rtt_ms || ssh?.wss_rtt_ms || 0);
+    const bootUp = Number(m.sm.boot_uptime_sec || n.uptime_sec || 0);
     const hasAlert = isNodeAlert(n, ipHealth, ssh, fw, ota, m) || !!(quota && quota.enabled && quota.usage_pct >= (quota.warn_pct || 80));
-    return { n, idx, m, mn, fw, ssh, ota, quota, ipHealth, hasAlert };
+    return { n, idx, m, mn, fw, ssh, ota, quota, ipHealth, bestRtt, bootUp, hasAlert };
   });
   const alertCount = enriched.filter(x => x.hasAlert).length;
+  const totalRxRate = enriched.reduce((s, x) => s + (x.n.status === 'online' ? Number(x.m.sm.net_rx_rate || 0) : 0), 0);
+  const totalTxRate = enriched.reduce((s, x) => s + (x.n.status === 'online' ? Number(x.m.sm.net_tx_rate || 0) : 0), 0);
+  const totalCores = enriched.reduce((s, x) => s + Number(x.m.sm.cpu_cores || 0), 0);
+  const totalMemUsed = enriched.reduce((s, x) => s + Number(x.m.sm.mem_used || 0), 0);
+  const totalMemAll = enriched.reduce((s, x) => s + Number(x.m.sm.mem_total || 0), 0);
+  const quotaEnabledCnt = enriched.filter(x => x.quota && x.quota.enabled).length;
+  const quotaHotCnt = enriched.filter(x => x.quota && x.quota.enabled && x.quota.usage_pct >= (x.quota.warn_pct || 80)).length;
 
   container.innerHTML = `
     <div class="page-head">
       <div>
         <div class="page-title">节点</div>
-        <div class="page-desc">统一管理全部机器探针、SSH 自动托管与一键 OTA 更新；点击任意机器进入详情，点击 IP 标签可快捷复制</div>
+        <div class="page-desc">全网 VPS 实时探针、硬件资源、月流量配额、SSH 免密托管与一键 OTA 更新；点击卡片查看趋势，点击 IP 快捷复制</div>
       </div>
       <div class="btn-row">
         <button id="btnCheckOTAAll" class="btn sm">🔍 检测更新</button>
@@ -235,11 +259,11 @@ async function renderNodeListPage(container, ctx) {
     </div>
 
     <div class="kpi-strip">
-      <div class="kpi-cell"><span class="kpi-k">总机器 / 在线</span><span class="kpi-v">${nodes.length} / <span style="color:var(--ui-ok)">${onlineCount}</span></span></div>
-      <div class="kpi-cell"><span class="kpi-k">已入私有网</span><span class="kpi-v">${meshCount}</span></div>
-      <div class="kpi-cell"><span class="kpi-k">防火墙接管</span><span class="kpi-v">${fwCount}</span></div>
+      <div class="kpi-cell"><span class="kpi-k">在线 / 总节点</span><span class="kpi-v"><span style="color:var(--ui-ok)">${onlineCount}</span> / ${nodes.length}${offlineCount > 0 ? ` <span style="font-size:12px;color:var(--ui-danger)">(${offlineCount}离线)</span>` : ''}</span></div>
+      <div class="kpi-cell"><span class="kpi-k">集群实时总带宽</span><span class="kpi-v mono" style="font-size:14px"><span style="color:var(--ui-ok)">↓${fmtBytes(totalRxRate)}/s</span> · <span style="color:var(--ui-accent)">↑${fmtBytes(totalTxRate)}/s</span></span></div>
+      <div class="kpi-cell" title="已接入私有网 ${meshCount} 台 · 防火墙接管 ${fwCount} 台 · 保护锁 ${lockCount} 台"><span class="kpi-k">集群算力 / 内存</span><span class="kpi-v mono" style="font-size:14px">${totalCores}C · ${fmtBytes(totalMemUsed)} / ${fmtBytes(totalMemAll)}</span></div>
+      <a class="kpi-cell kpi-cell-clickable" data-nav href="/alerts" style="text-decoration:none;color:inherit" title="点击进入流量配额与告警监控页"><span class="kpi-k">月流量配额 / 预警</span><span class="kpi-v">${quotaEnabledCnt} 台${quotaHotCnt > 0 ? ` · <span style="color:var(--ui-warn)">${quotaHotCnt} 预警</span>` : ''}</span></a>
       <div class="kpi-cell"><span class="kpi-k">待更新子机</span><span class="kpi-v" style="color:${otaData.outdated_count > 0 ? 'var(--ui-warn)' : 'var(--ui-ok)'}">${otaData.outdated_count || 0}</span></div>
-      <div class="kpi-cell"><span class="kpi-k">高敏保护锁</span><span class="kpi-v">${lockCount}</span></div>
     </div>
 
     ${nodes.length > 0 ? `
@@ -263,7 +287,10 @@ async function renderNodeListPage(container, ctx) {
             <option value="cpu" ${nodeSortBy === 'cpu' ? 'selected' : ''}>CPU 降序</option>
             <option value="mem" ${nodeSortBy === 'mem' ? 'selected' : ''}>内存降序</option>
             <option value="disk" ${nodeSortBy === 'disk' ? 'selected' : ''}>磁盘降序</option>
-            <option value="net" ${nodeSortBy === 'net' ? 'selected' : ''}>流量降序</option>
+            <option value="net" ${nodeSortBy === 'net' ? 'selected' : ''}>实时网速降序</option>
+            <option value="quota" ${nodeSortBy === 'quota' ? 'selected' : ''}>月流量占比降序</option>
+            <option value="rtt" ${nodeSortBy === 'rtt' ? 'selected' : ''}>延迟升序</option>
+            <option value="uptime" ${nodeSortBy === 'uptime' ? 'selected' : ''}>在线时长降序</option>
             <option value="name" ${nodeSortBy === 'name' ? 'selected' : ''}>名称 A-Z</option>
           </select>
           <div class="view-seg" role="group" aria-label="视图模式">
@@ -380,6 +407,9 @@ async function renderNodeListPage(container, ctx) {
     else if (nodeSortBy === 'mem') list.sort((a, b) => b.m.memPct - a.m.memPct);
     else if (nodeSortBy === 'disk') list.sort((a, b) => b.m.diskPct - a.m.diskPct);
     else if (nodeSortBy === 'net') list.sort((a, b) => b.m.netRate - a.m.netRate);
+    else if (nodeSortBy === 'quota') list.sort((a, b) => Number(b.quota?.enabled ? b.quota.usage_pct : -1) - Number(a.quota?.enabled ? a.quota.usage_pct : -1));
+    else if (nodeSortBy === 'rtt') list.sort((a, b) => (a.bestRtt > 0 ? a.bestRtt : 999999) - (b.bestRtt > 0 ? b.bestRtt : 999999));
+    else if (nodeSortBy === 'uptime') list.sort((a, b) => b.bootUp - a.bootUp);
     else if (nodeSortBy === 'name') list.sort((a, b) => (a.n.alias || a.n.id).localeCompare(b.n.alias || b.n.id, 'zh-CN'));
     else list.sort((a, b) => a.idx - b.idx);
 
@@ -423,8 +453,8 @@ async function renderNodeListPage(container, ctx) {
                         <div style="display:flex;align-items:center;gap:7px">
                           <span class="status-dot ${stDot}"></span>
                           <div>
-                            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>${renderPlatformRoleBadges(n)}</div>
-                            <div class="muted mono" style="font-size:11px">${esc(fmtShortOS(m.sm.os) || n.id)} · ${esc(m.sm.arch || '')}${m.sm.cpu_cores ? ` · ${m.sm.cpu_cores}C` : ''}</div>
+                            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap"><a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>${fmtHWSpec(m.sm) ? `<span class="probe-hw-pill mono">${esc(fmtHWSpec(m.sm))}</span>` : ''}${renderPlatformRoleBadges(n)}</div>
+                            <div class="muted mono" style="font-size:11px">${esc(fmtShortOS(m.sm.os) || n.id)}${m.sm.arch ? ` · ${esc(m.sm.arch)}` : ''}${m.sm.virtualization ? ` · ${esc(m.sm.virtualization)}` : ''}</div>
                           </div>
                         </div>
                       </td>
@@ -455,8 +485,11 @@ async function renderNodeListPage(container, ctx) {
                         </div>
                       </td>
                       <td class="mono muted" style="font-size:11.5px;white-space:nowrap">
-                        <div>↓${fmtBytes(m.sm.net_rx_rate)}/s · ↑${fmtBytes(m.sm.net_tx_rate)}/s</div>
-                        ${quota && quota.enabled ? `<div style="margin-top:2px;color:${quota.usage_pct >= 95 ? 'var(--ui-danger)' : quota.usage_pct >= 80 ? 'var(--ui-warn)' : 'var(--ui-text-2)'}">月 ${fmtBytes(quota.used_bytes)}/${fmtBytes(quota.limit_bytes)} (${Number(quota.usage_pct || 0).toFixed(0)}%)</div>` : ''}
+                        <div><span style="color:var(--ui-ok)">↓${fmtBytes(m.sm.net_rx_rate)}/s</span> · <span style="color:var(--ui-accent)">↑${fmtBytes(m.sm.net_tx_rate)}/s</span></div>
+                        <div style="font-size:10.5px;margin-top:1px">总 ↓${fmtBytes(m.sm.net_rx_bytes)} · ↑${fmtBytes(m.sm.net_tx_bytes)}</div>
+                        ${quota && quota.enabled
+                          ? `<div data-act="quota" data-id="${esc(n.id)}" style="margin-top:2px;cursor:pointer;color:${quota.usage_pct >= (quota.crit_pct || 95) ? 'var(--ui-danger)' : quota.usage_pct >= (quota.warn_pct || 80) ? 'var(--ui-warn)' : 'var(--ui-text-2)'}" title="点击修改月流量配额">📶 ${esc(QUOTA_DIR_SHORT[quota.direction] || '双向')} ${fmtBytes(quota.used_bytes)}/${fmtBytes(quota.limit_bytes)} (${Number(quota.usage_pct || 0).toFixed(0)}%)</div>`
+                          : `<div data-act="quota" data-id="${esc(n.id)}" style="margin-top:2px;cursor:pointer;color:var(--ui-accent);font-size:10.5px">+ 配月流量</div>`}
                       </td>
                       <td class="mono" style="font-size:11.5px;white-space:nowrap">
                         <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
@@ -476,6 +509,7 @@ async function renderNodeListPage(container, ctx) {
                         <div class="btn-row node-card-actions" style="justify-content:flex-end;gap:5px">
                           <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">SSH</a>
                           <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">详情</a>
+                          <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/config">配置</a>
                           <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}">删除</button>
                         </div>
                       </td>
@@ -543,9 +577,10 @@ async function renderNodeListPage(container, ctx) {
             <div class="card clickable-card node-open-card node-probe-card ${n.status === 'online' ? 'is-online' : 'is-offline'}" data-node-card="${esc(n.id)}" style="${ipHealth?.cn_locked ? 'border-color:var(--ui-danger)' : ''}">
               <div class="card-head">
                 <div style="min-width:0">
-                  <div class="card-title" style="display:flex;align-items:center;gap:7px">
+                  <div class="card-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <span class="status-dot ${stDot}"></span>
                     <a class="row-link" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.id)}</a>
+                    ${fmtHWSpec(sm) ? `<span class="probe-hw-pill mono" title="${esc(sm.cpu_model || '硬件规格')}">${esc(fmtHWSpec(sm))}</span>` : ''}
                   </div>
                   <div class="probe-spec-line muted mono">
                     <span>${esc(specParts.join(' · ') || n.id)}</span>
@@ -576,30 +611,53 @@ async function renderNodeListPage(container, ctx) {
 
               <div class="probe-meter-grid">
                 <div>
-                  <div class="node-metric-row"><span>CPU · ${sm.cpu_cores || '-'}C</span>${sm.cpu_restricted ? `<span class="mono muted" title="Android SELinux 禁止非 root 应用读取 /proc/stat 与 /proc/loadavg">受限</span>` : `<span class="mono"><strong>${cpuPct}%</strong> · Load ${(sm.load1 || 0).toFixed(2)}</span>`}</div>
+                  <div class="node-metric-row"><span>CPU · ${sm.cpu_cores || '-'}C</span>${sm.cpu_restricted ? `<span class="mono muted" title="Android SELinux 禁止非 root 应用读取 /proc/stat 与 /proc/loadavg">受限</span>` : `<span class="mono"><strong>${cpuPct}%</strong> · Load ${(sm.load1 || 0).toFixed(2)}${sm.load5 ? `/${(sm.load5 || 0).toFixed(2)}` : ''}</span>`}</div>
                   <div class="bar-track"><div class="bar-fill${sm.cpu_restricted ? '' : barTone(cpuPct)}" style="width:${sm.cpu_restricted ? 0 : Math.min(100, cpuPct)}%"></div></div>
                 </div>
                 <div>
-                  <div class="node-metric-row"><span>内存${sm.swap_total ? ` <span class="muted" style="font-size:10.5px">+Swap</span>` : ''}</span><span class="mono">${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} (<strong>${memPct}%</strong>)</span></div>
+                  <div class="node-metric-row"><span>内存${sm.swap_total ? ` <span class="muted mono" style="font-size:10.5px">Swap ${fmtBytes(sm.swap_used || 0)}/${fmtBytes(sm.swap_total)}</span>` : ''}</span><span class="mono">${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} (<strong>${memPct}%</strong>)</span></div>
                   <div class="bar-track"><div class="bar-fill${barTone(memPct)}" style="width:${Math.min(100, memPct)}%"></div></div>
                 </div>
                 <div>
-                  <div class="node-metric-row"><span>磁盘</span><span class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)} (<strong>${diskPct}%</strong>)</span></div>
+                  <div class="node-metric-row"><span>磁盘${(sm.disk_read_rate || sm.disk_write_rate) ? ` <span class="muted mono" style="font-size:10.5px">R ${fmtBytes(sm.disk_read_rate || 0)}/s · W ${fmtBytes(sm.disk_write_rate || 0)}/s</span>` : ''}</span><span class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)} (<strong>${diskPct}%</strong>)</span></div>
                   <div class="bar-track"><div class="bar-fill${barTone(diskPct)}" style="width:${Math.min(100, diskPct)}%"></div></div>
                 </div>
-                <div class="probe-net-meta mono">
-                  <span><span style="color:var(--ui-ok)">↓ ${fmtBytes(sm.net_rx_rate)}/s</span> · <span style="color:var(--ui-accent)">↑ ${fmtBytes(sm.net_tx_rate)}/s</span></span>
-                  <span class="muted">${(sm.tcp_conns || sm.udp_conns) ? `TCP ${sm.tcp_conns || 0} · UDP ${sm.udp_conns || 0}` : `累计 ↓${fmtBytes(sm.net_rx_bytes)} ↑${fmtBytes(sm.net_tx_bytes)}`}</span>
-                </div>
-                ${quota && quota.enabled ? `
-                  <div class="probe-quota-mini" data-act="quota" data-id="${esc(n.id)}" title="点击调整月流量配额（每月 ${quota.reset_day} 日重置）">
-                    <div class="node-metric-row" style="font-size:11px;margin-bottom:3px">
-                      <span>📶 月配额${quota.auto_paused ? ' <span class="badge danger" style="font-size:9.5px;padding:0 4px">已停代理</span>' : ''}</span>
-                      <span class="mono">${fmtBytes(quota.used_bytes)} / ${fmtBytes(quota.limit_bytes)} (<strong>${Number(quota.usage_pct || 0).toFixed(1)}%</strong>)</span>
-                    </div>
-                    <div class="bar-track" style="height:4px"><div class="bar-fill${barTone(quota.usage_pct)}" style="width:${Math.min(100, quota.usage_pct || 0)}%"></div></div>
+                <div class="probe-net-box mono">
+                  <div class="probe-net-line">
+                    <span><span style="color:var(--ui-ok)">↓ ${fmtBytes(sm.net_rx_rate)}/s</span> · <span style="color:var(--ui-accent)">↑ ${fmtBytes(sm.net_tx_rate)}/s</span></span>
+                    <span class="muted">TCP ${sm.tcp_conns || 0} · UDP ${sm.udp_conns || 0}</span>
                   </div>
-                ` : ''}
+                  <div class="probe-net-line muted" style="font-size:10.8px">
+                    <span>累计 ↓ ${fmtBytes(sm.net_rx_bytes)} · ↑ ${fmtBytes(sm.net_tx_bytes)}</span>
+                    ${sm.procs_total ? `<span>进程 ${sm.procs_total}</span>` : ''}
+                  </div>
+                </div>
+                ${quota && quota.enabled ? (() => {
+                  const qPct = Number(quota.usage_pct || 0);
+                  const qWarn = Number(quota.warn_pct || 80);
+                  const qCrit = Number(quota.crit_pct || 95);
+                  const qTone = qPct >= qCrit ? ' is-danger' : qPct >= qWarn ? ' is-warn' : '';
+                  const qRem = quota.limit_bytes > quota.used_bytes ? (quota.limit_bytes - quota.used_bytes) : 0;
+                  const pPct = Number(quota.auto_pause_pct) > 0 ? Number(quota.auto_pause_pct) : 100;
+                  return `
+                    <div class="probe-quota-mini" data-act="quota" data-id="${esc(n.id)}" title="点击调整月流量配额、方向或自动暂停百分比">
+                      <div class="node-metric-row" style="font-size:11px;margin-bottom:3px">
+                        <span>📶 月配额 <span class="badge" style="font-size:9.5px;padding:0 5px">${esc(QUOTA_DIR_SHORT[quota.direction] || '双向')}</span>${quota.auto_paused ? ' <span class="badge danger" style="font-size:9.5px;padding:0 5px">已停代理</span>' : (quota.auto_pause_proxy ? ` <span class="badge warn" style="font-size:9.5px;padding:0 5px">≥${pPct}%停代理</span>` : '')}</span>
+                        <span class="mono">${fmtBytes(quota.used_bytes)} / ${fmtBytes(quota.limit_bytes)} (<strong>${qPct.toFixed(1)}%</strong>)</span>
+                      </div>
+                      <div class="bar-track" style="height:5px"><div class="bar-fill${qTone}" style="width:${Math.min(100, qPct)}%"></div></div>
+                      <div class="muted mono" style="font-size:10.5px;display:flex;justify-content:space-between;margin-top:3px">
+                        <span>剩余 ${fmtBytes(qRem)}</span>
+                        <span>每月 ${quota.reset_day} 日重置</span>
+                      </div>
+                    </div>
+                  `;
+                })() : `
+                  <div class="probe-quota-empty" data-act="quota" data-id="${esc(n.id)}" title="点击配置该节点的月流量限额（支持双向/单向及超限自动停代理）">
+                    <span>📶 未设月流量配额</span>
+                    <span style="font-weight:600">+ 设置流量上限 →</span>
+                  </div>
+                `}
                 <div class="node-ssh-strip">
                   ${sshStrip}
                 </div>
@@ -608,8 +666,8 @@ async function renderNodeListPage(container, ctx) {
               <div class="btn-row node-card-actions">
                 <a class="btn sm primary" data-nav href="/terminal?hostId=${encodeURIComponent(ssh.host_id || '')}&hostName=${encodeURIComponent(n.alias || n.id)}">SSH</a>
                 <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/status">详情</a>
+                <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.id)}/config">配置</a>
                 <a class="btn sm" data-nav href="/processes/${encodeURIComponent(n.id)}">进程/服务</a>
-                <button class="btn sm" data-act="quota" data-id="${esc(n.id)}" title="配置月流量配额">配额</button>
                 <button class="btn sm" data-act="reissue" data-id="${esc(n.id)}">重签</button>
                 <button class="btn sm danger" data-act="del" data-id="${esc(n.id)}" style="margin-left:auto">删除</button>
               </div>
@@ -815,12 +873,26 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
             <div><span class="muted">代理协议：</span><span>${inbs.filter(x => x.enabled).length} 个已开启</span>${rt.proxy?.last_err ? ` <span style="color:var(--ui-danger)">· ${esc(rt.proxy.last_err)}</span>` : ''}</div>
             <div><span class="muted">多机网盘：</span><span class="mono">${di.enabled ? esc(driveEffective) : '未开启'}</span>${di.enabled ? ` <span class="badge ok">网页与域名 WebDAV 走专线</span>` : ''}${rt.drive?.webdav_on ? ` <span class="badge mono" title="仅加入 EasyTier 局域网的机器可内网直连">内网直连 ${esc(rt.drive.webdav_addr || '')}</span>` : ''}</div>
             <div><span class="muted">多机私有组网（可选）：</span><span class="mono">${mn.enabled ? `${esc(mn.mesh_ip || 'DHCP')} (${esc(mn.status || 'stopped')})` : '未启用'}</span> <span class="muted" style="font-size:11.5px">${mn.enabled ? '· 仅多机内网互访需要' : '· 不影响面板 / SSH / 网盘'}</span>${rt.mesh?.last_err ? ` <span style="color:var(--ui-danger)">· ${esc(rt.mesh.last_err)}</span>` : ''}</div>
+            <div><span class="muted">月流量配额：</span>${d.quota && d.quota.enabled
+              ? `<span class="mono"><strong>${fmtBytes(d.quota.used_bytes)}</strong> / ${fmtBytes(d.quota.limit_bytes)} (${Number(d.quota.usage_pct || 0).toFixed(1)}%)</span> <span class="badge">${esc(QUOTA_DIR_SHORT[d.quota.direction] || '双向')}</span> ${d.quota.auto_pause_proxy ? `<span class="badge warn">达 ${Number(d.quota.auto_pause_pct) || 100}% 停代理</span>` : ''}`
+              : `<span class="muted">未启用</span>`} <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(nodeID)}/config" style="padding:1px 7px;font-size:11px;margin-left:4px">配置</a></div>
+            <div><span class="muted">站点与端口监测：</span><span class="muted">已自动作为多地域监测节点参与探测</span> <a class="btn sm" data-nav href="/uptime" style="padding:1px 7px;font-size:11px;margin-left:4px">查看 / 一键导入</a></div>
           </div>
         </div>
       </div>
 
       ${renderListeningPortsPanel(listening, { publicPorts: fp.public_ports || [], strictExemptPorts: fp.strict_exempt_ports || [], sshPort: n.ssh_port || 22, takeover: !!fp.takeover_enabled, strictWhitelist: !!fp.strict_whitelist })}
-    ` : `
+    ` : (() => {
+      const nq = d.quota || null;
+      const nqEnabled = !!(nq && nq.enabled);
+      const nqLimitGB = nq && nq.limit_bytes ? Math.round((nq.limit_bytes / (1024 ** 3)) * 100) / 100 : 1000;
+      const nqDir = (nq && nq.direction) || 'both';
+      const nqReset = (nq && nq.reset_day) || 1;
+      const nqWarn = (nq && nq.warn_pct) || 80;
+      const nqCrit = (nq && nq.crit_pct) || 95;
+      const nqAutoPause = !!(nq && nq.auto_pause_proxy);
+      const nqPausePct = (nq && Number(nq.auto_pause_pct) > 0) ? Number(nq.auto_pause_pct) : 100;
+      return `
       <div class="card">
         <div class="card-head"><div class="card-title">基础信息、角色定位、SSH 与 NAT 环境配置</div></div>
         <div class="form-grid">
@@ -860,6 +932,90 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
       </div>
 
       <div class="card">
+        <div class="card-head">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="card-title">📶 月流量配额与超限停机保护</div>
+            ${nqEnabled ? `<span class="badge ok">计费中 · 已用 ${fmtBytes(nq.used_bytes)} (${Number(nq.usage_pct || 0).toFixed(1)}%)</span>` : '<span class="badge">未启用</span>'}
+            ${nq && nq.auto_paused ? '<span class="badge danger">代理已自动暂停</span>' : ''}
+          </div>
+          <a class="btn sm" data-nav href="/alerts">前往流量监控总览 →</a>
+        </div>
+        <div style="margin-bottom:10px;font-size:12.5px">
+          <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-weight:500">
+            <input type="checkbox" id="ndQuotaEnabled" ${nqEnabled ? 'checked' : ''} />
+            <span>启用本节点月流量统计（与首页探针卡片和「告警与配额」实时同步）</span>
+          </label>
+        </div>
+        <div class="form-grid">
+          <div class="form-row">
+            <label style="display:flex;justify-content:space-between;align-items:center">
+              <span>月总流量限额 (GB)</span>
+              <span id="ndQuotaGBHint" class="mono muted" style="font-size:11px">${nqLimitGB >= 1024 ? `≈ ${(nqLimitGB / 1024).toFixed(2)} TB` : `${nqLimitGB} GB`}</span>
+            </label>
+            <input id="ndQuotaLimitGB" class="input mono" type="number" step="any" min="1" value="${nqLimitGB}" />
+            <div class="pct-quick-chips" style="margin-top:5px">
+              ${[[500, '500G'], [1000, '1000G'], [1024, '1TB'], [2048, '2TB'], [4096, '4TB'], [10240, '10TB']].map(([v, lbl]) =>
+                `<button type="button" class="pct-chip" data-ndq-gb="${v}">${lbl}</button>`
+              ).join('')}
+            </div>
+          </div>
+          <div class="form-row">
+            <label>计费方向（双向 / 单向）</label>
+            <select id="ndQuotaDir" class="input">
+              <option value="both" ${nqDir === 'both' ? 'selected' : ''}>双向累计 (上行 + 下行)</option>
+              <option value="tx" ${nqDir === 'tx' ? 'selected' : ''}>仅计出站单向 (↑ TX)</option>
+              <option value="rx" ${nqDir === 'rx' ? 'selected' : ''}>仅计入站单向 (↓ RX)</option>
+              <option value="max" ${nqDir === 'max' ? 'selected' : ''}>取单向最大值 (MAX)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>每月账单重置日 (1–28 号)</label>
+            <input id="ndQuotaResetDay" class="input mono" type="number" min="1" max="28" value="${nqReset}" />
+          </div>
+          <div class="form-row">
+            <label>通知预警 / 紧急阈值 (%)</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <span class="inline-pct-editor" style="flex:1">
+                <span class="inline-pct-prefix">预警</span>
+                <input id="ndQuotaWarnPct" class="inline-pct-input mono" type="number" min="1" max="100" value="${nqWarn}" />
+                <span class="inline-pct-unit">%</span>
+              </span>
+              <span class="inline-pct-editor is-warn" style="flex:1">
+                <span class="inline-pct-prefix">紧急</span>
+                <input id="ndQuotaCritPct" class="inline-pct-input mono" type="number" min="1" max="100" value="${nqCrit}" />
+                <span class="inline-pct-unit">%</span>
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="quota-autopause-box" style="margin-top:10px">
+          <div class="quota-autopause-row">
+            <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer">
+              <input type="checkbox" id="ndQuotaAutoPause" ${nqAutoPause ? 'checked' : ''} />
+              <span>达到</span>
+            </label>
+            <span class="inline-pct-editor is-highlight" title="点击修改自动暂停代理的流量百分比阈值">
+              <input id="ndQuotaPausePct" class="inline-pct-input mono" type="number" min="1" max="200" step="1" value="${nqPausePct}" aria-label="自动暂停百分比" />
+              <span class="inline-pct-unit">%</span>
+            </span>
+            <span>时自动暂停该节点代理协议</span>
+          </div>
+          <div class="pct-quick-chips" style="margin-top:6px">
+            <span class="muted" style="font-size:11px;margin-right:2px">快捷修改：</span>
+            ${[80, 85, 90, 95, 98, 100].map(v =>
+              `<button type="button" class="pct-chip ${nqPausePct === v ? 'active' : ''}" data-ndq-pause="${v}">${v}%</button>`
+            ).join('')}
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:5px">下月账单重置日自动恢复；高敏保护锁节点不会被自动暂停。</div>
+        </div>
+        <div class="btn-row" style="margin-top:12px">
+          <button id="btnNdSaveQuota" class="btn primary sm">💾 保存月流量配额</button>
+          ${nqEnabled ? `<button id="btnNdResetQuota" class="btn sm">↺ 清零本周期流量</button>` : ''}
+          ${nq && nq.auto_paused ? `<button id="btnNdResumeProxy" class="btn sm primary">▶ 恢复已暂停代理</button>` : ''}
+        </div>
+      </div>
+
+      <div class="card">
         <div class="card-head"><div class="card-title">能力开关与高敏保护锁</div></div>
         ${(() => {
           const ms = n.module_support || {};
@@ -891,7 +1047,8 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
           <button id="btnNdDelete" class="btn danger sm">删除节点并远程卸载</button>
         </div>
       </div>
-    `}
+    `;
+    })()}
   `;
 
   // Navigation links, breadcrumbs, and tabs use real <a data-nav href="/..."> elements.
@@ -1024,6 +1181,89 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
     };
   }
 
+  const ndQuotaLimit = document.getElementById('ndQuotaLimitGB');
+  const ndQuotaHint = document.getElementById('ndQuotaGBHint');
+  const ndQuotaEnabled = document.getElementById('ndQuotaEnabled');
+  const ndQuotaAutoPause = document.getElementById('ndQuotaAutoPause');
+  const ndQuotaPausePct = document.getElementById('ndQuotaPausePct');
+  if (ndQuotaLimit && ndQuotaHint) {
+    const syncNdGB = () => {
+      const v = Number(ndQuotaLimit.value || 0);
+      ndQuotaHint.textContent = v >= 1024 ? `≈ ${(v / 1024).toFixed(2)} TB` : `${v} GB`;
+    };
+    ndQuotaLimit.oninput = () => {
+      syncNdGB();
+      if (ndQuotaEnabled && Number(ndQuotaLimit.value) > 0) ndQuotaEnabled.checked = true;
+    };
+    container.querySelectorAll('[data-ndq-gb]').forEach(b => {
+      b.onclick = () => {
+        ndQuotaLimit.value = b.dataset.ndqGb;
+        if (ndQuotaEnabled) ndQuotaEnabled.checked = true;
+        syncNdGB();
+      };
+    });
+  }
+  if (ndQuotaPausePct && ndQuotaAutoPause) {
+    const syncNdPause = () => {
+      const val = Number(ndQuotaPausePct.value);
+      container.querySelectorAll('[data-ndq-pause]').forEach(b => b.classList.toggle('active', Number(b.dataset.ndqPause) === val));
+    };
+    ndQuotaPausePct.oninput = () => {
+      ndQuotaAutoPause.checked = true;
+      if (ndQuotaEnabled) ndQuotaEnabled.checked = true;
+      syncNdPause();
+    };
+    container.querySelectorAll('[data-ndq-pause]').forEach(b => {
+      b.onclick = () => {
+        ndQuotaPausePct.value = b.dataset.ndqPause;
+        ndQuotaAutoPause.checked = true;
+        if (ndQuotaEnabled) ndQuotaEnabled.checked = true;
+        syncNdPause();
+      };
+    });
+  }
+  const btnSaveQuota = document.getElementById('btnNdSaveQuota');
+  if (btnSaveQuota) {
+    btnSaveQuota.onclick = async () => {
+      try {
+        await api(`/api/nodes/${encodeURIComponent(nodeID)}/quota`, {
+          method: 'PUT',
+          json: {
+            enabled: !!document.getElementById('ndQuotaEnabled')?.checked,
+            limit_gb: Number(document.getElementById('ndQuotaLimitGB')?.value) || 1000,
+            direction: document.getElementById('ndQuotaDir')?.value || 'both',
+            reset_day: Number(document.getElementById('ndQuotaResetDay')?.value) || 1,
+            warn_pct: Number(document.getElementById('ndQuotaWarnPct')?.value) || 80,
+            crit_pct: Number(document.getElementById('ndQuotaCritPct')?.value) || 95,
+            auto_pause_proxy: !!document.getElementById('ndQuotaAutoPause')?.checked,
+            auto_pause_pct: Math.max(1, Math.min(200, Number(document.getElementById('ndQuotaPausePct')?.value) || 100)),
+          },
+        });
+        toast('月流量配额已保存并同步', 'ok');
+        await renderNodesView(container, ctx);
+      } catch (err) {
+        toast(err.message || '保存失败', 'err');
+      }
+    };
+  }
+  const btnResetQuota = document.getElementById('btnNdResetQuota');
+  if (btnResetQuota) {
+    btnResetQuota.onclick = async () => {
+      if (!confirm(`确定清零节点「${n.alias || nodeID}」当前计费周期的累计流量？`)) return;
+      await api(`/api/nodes/${encodeURIComponent(nodeID)}/quota/reset`, { method: 'POST' });
+      toast('本周期流量统计已重置', 'ok');
+      await renderNodesView(container, ctx);
+    };
+  }
+  const btnResumeProxy = document.getElementById('btnNdResumeProxy');
+  if (btnResumeProxy) {
+    btnResumeProxy.onclick = async () => {
+      await api(`/api/nodes/${encodeURIComponent(nodeID)}/quota/resume-proxy`, { method: 'POST' });
+      toast('已恢复该节点被自动暂停的代理协议', 'ok');
+      await renderNodesView(container, ctx);
+    };
+  }
+
   const btnSaveCaps = document.getElementById('btnNdSaveCaps');
   if (btnSaveCaps) {
     btnSaveCaps.onclick = async () => {
@@ -1112,6 +1352,51 @@ async function openProvisionModal(container, ctx) {
       <select id="pRegion">${regionOptionsHTML}</select>
     </div>
 
+    <div class="quota-autopause-box" style="margin-top:4px">
+      <label style="display:inline-flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;font-weight:600">
+        <input type="checkbox" id="pQuotaEnabled"> 📶 同时设置月流量配额（总流量 / 双向单向 / 超限自动停代理）
+      </label>
+      <div id="pQuotaFields" class="hidden" style="margin-top:8px">
+        <div class="form-grid">
+          <div class="form-row">
+            <label>月总流量 (GB)</label>
+            <input id="pQuotaLimitGB" class="input mono" type="number" step="any" min="1" value="1000" placeholder="例如 1000">
+          </div>
+          <div class="form-row">
+            <label>计费方向（双向 / 单向）</label>
+            <select id="pQuotaDir" class="input">
+              <option value="both" selected>双向累计 (上行 + 下行)</option>
+              <option value="tx">仅计出站单向 (↑ TX)</option>
+              <option value="rx">仅计入站单向 (↓ RX)</option>
+              <option value="max">取单向最大值 (MAX)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>每月账单重置日 (1–28)</label>
+            <input id="pQuotaResetDay" class="input mono" type="number" min="1" max="28" value="1">
+          </div>
+          <div class="form-row">
+            <label>预警 / 紧急阈值 (%)</label>
+            <div style="display:flex;gap:6px">
+              <span class="inline-pct-editor" style="flex:1"><span class="inline-pct-prefix">预警</span><input id="pQuotaWarn" class="inline-pct-input mono" type="number" min="1" max="100" value="80"><span class="inline-pct-unit">%</span></span>
+              <span class="inline-pct-editor is-warn" style="flex:1"><span class="inline-pct-prefix">紧急</span><input id="pQuotaCrit" class="inline-pct-input mono" type="number" min="1" max="100" value="95"><span class="inline-pct-unit">%</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="quota-autopause-row" style="margin-top:8px">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="pQuotaAutoPause">
+            <span>达到</span>
+          </label>
+          <span class="inline-pct-editor is-highlight" title="点击修改自动暂停代理的流量百分比">
+            <input id="pQuotaPausePct" class="inline-pct-input mono" type="number" min="1" max="200" step="1" value="95">
+            <span class="inline-pct-unit">%</span>
+          </span>
+          <span>时自动暂停代理协议（重置日自动恢复）</span>
+        </div>
+      </div>
+    </div>
+
     <details style="background:var(--ui-surface-2);border:1px solid var(--ui-border);border-radius:var(--ui-radius-sm);padding:8px 10px">
       <summary style="cursor:pointer;font-size:12px;color:var(--ui-text-2)">⚙️ 高级选项（SSH 端口/用户默认上线自动探测，无需手填）</summary>
       <div class="form-grid" style="margin-top:8px">
@@ -1180,10 +1465,21 @@ async function openProvisionModal(container, ctx) {
   card.querySelector('#cIPCare').onchange = syncIPCareRegionRow;
   syncIPCareRegionRow();
 
+  const pQuotaChk = card.querySelector('#pQuotaEnabled');
+  const pQuotaFields = card.querySelector('#pQuotaFields');
+  if (pQuotaChk && pQuotaFields) {
+    pQuotaChk.onchange = () => pQuotaFields.classList.toggle('hidden', !pQuotaChk.checked);
+  }
+  const pQuotaPausePct = card.querySelector('#pQuotaPausePct');
+  const pQuotaAutoPause = card.querySelector('#pQuotaAutoPause');
+  if (pQuotaPausePct && pQuotaAutoPause) {
+    pQuotaPausePct.oninput = () => { pQuotaAutoPause.checked = true; };
+  }
+
   card.querySelector('#mSubmit').onclick = async () => {
     const ipCareOn = card.querySelector('#cIPCare').checked;
     const roleVal = card.querySelector('#pNodeRole')?.value || 'auto';
-    const isDevice = roleVal === 'device';
+    const quotaOn = !!card.querySelector('#pQuotaEnabled')?.checked;
     const res = await api('/api/nodes/provision', {
       method: 'POST',
       json: {
@@ -1197,6 +1493,16 @@ async function openProvisionModal(container, ctx) {
         ssh_port: Number(card.querySelector('#pSSHPort').value) || 0,
         protected_lock: card.querySelector('#cLock').checked,
         strict_whitelist: false,
+        traffic_quota: quotaOn ? {
+          enabled: true,
+          limit_gb: Number(card.querySelector('#pQuotaLimitGB')?.value) || 1000,
+          direction: card.querySelector('#pQuotaDir')?.value || 'both',
+          reset_day: Number(card.querySelector('#pQuotaResetDay')?.value) || 1,
+          warn_pct: Number(card.querySelector('#pQuotaWarn')?.value) || 80,
+          crit_pct: Number(card.querySelector('#pQuotaCrit')?.value) || 95,
+          auto_pause_proxy: !!card.querySelector('#pQuotaAutoPause')?.checked,
+          auto_pause_pct: Math.max(1, Math.min(200, Number(card.querySelector('#pQuotaPausePct')?.value) || 95)),
+        } : undefined,
         capabilities: {
           mesh: card.querySelector('#cMesh').checked,
           firewall: card.querySelector('#cFW').checked,

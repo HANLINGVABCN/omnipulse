@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -18,6 +19,9 @@ import (
 )
 
 const kvTsubasaMasterMeta = "tsubasa_master_meta"
+
+// Tsubasa upstream releases use two-part (e.g. "312.25", "313.43") or three-part (e.g. "313.43.1") versions.
+var safeTsubasaVersionRe = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){1,2}(?:[.-][a-zA-Z0-9]+)*$`)
 
 type tsubasaMasterMeta struct {
 	Version   string    `json:"version"`
@@ -195,7 +199,7 @@ func (s *Server) handleTsubasaUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 		ver = rel.Version
 	}
-	if !safeReleaseTagRe.MatchString("v" + ver) {
+	if !safeTsubasaVersionRe.MatchString(ver) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无效的 Tsubasa 版本号格式"})
 		return
 	}

@@ -373,10 +373,10 @@ function buildStatusBodyHTML(nodeID, data) {
       <div class="probe-quota-banner">
         ${quota && quota.enabled ? `
           <div class="pqb-left">
-            <span class="badge ${quota.usage_pct >= 95 ? 'danger' : quota.usage_pct >= 80 ? 'warn' : 'ok'}">📶 本月配额</span>
+            <span class="badge ${quota.usage_pct >= (quota.crit_pct || 95) ? 'danger' : quota.usage_pct >= (quota.warn_pct || 80) ? 'warn' : 'ok'}">📶 本月配额</span>
             <span class="mono" style="font-size:12.5px"><strong>${fmtBytes(quota.used_bytes)}</strong> / ${fmtBytes(quota.limit_bytes)} (${Number(quota.usage_pct || 0).toFixed(1)}%)</span>
             <div class="bar-track" style="width:120px;height:6px"><div class="bar-fill${barTone(quota.usage_pct)}" style="width:${Math.min(100, quota.usage_pct || 0)}%"></div></div>
-            <span class="muted" style="font-size:11.5px">每月 ${quota.reset_day} 日重置</span>
+            <span class="muted" style="font-size:11.5px">每月 ${quota.reset_day} 日重置${quota.auto_pause_proxy ? ` · 达 ${Number(quota.auto_pause_pct) || 100}% 停代理` : ''}</span>
             ${quota.auto_paused ? `<button type="button" class="btn sm primary" id="btnProbeQuotaResume">▶ 恢复代理</button>` : ''}
           </div>
         ` : `<div class="pqb-left muted" style="font-size:12px">📶 尚未设置该节点的月流量计费限额</div>`}
