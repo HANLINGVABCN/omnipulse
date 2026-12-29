@@ -48,6 +48,9 @@ func (a *agentConn) writeJSON(raw []byte) error {
 func (a *agentConn) writePing(payload []byte) error {
 	a.writeMu.Lock()
 	defer a.writeMu.Unlock()
+	if a.conn == nil {
+		return errors.New("agent websocket connection closed")
+	}
 	return a.conn.WriteControl(websocket.PingMessage, payload, time.Now().Add(5*time.Second))
 }
 
@@ -106,6 +109,7 @@ type Hub struct {
 	meshDriveClient   *http.Client
 	meshDriveBackoff  map[string]time.Time
 	routeMetrics      map[string]*NodeTransportMetrics
+	wssPongWaiters    map[string][]chan float64
 	smartProbeTrigger chan struct{}
 	lastDriveRoute    map[string]string
 	lastSSHRoute      map[string]string

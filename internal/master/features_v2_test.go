@@ -327,7 +327,7 @@ func TestTsubasaVersionValidationAndIntegratedServiceHealth(t *testing.T) {
 		ID: "site-bad", NodeID: "node-hlth", Domain: badSiteSrv.URL, Type: "proxy", Enabled: true, TLSMode: "off",
 	})
 	_ = srv.store.UpsertProxyInbound(storage.ProxyInboundRecord{
-		NodeID: "node-hlth", Protocol: "vless_reality", Enabled: true, ListenPort: tcpPort,
+		ID: "inb-vless", NodeID: "node-hlth", Protocol: "vless_reality", Enabled: true, ListenPort: tcpPort,
 	})
 
 	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/sites/health/check", map[string]any{})
@@ -359,7 +359,38 @@ func TestTsubasaVersionValidationAndIntegratedServiceHealth(t *testing.T) {
 	if err := json.Unmarshal(raw, &pResp); err != nil {
 		t.Fatalf("decode proxy health: %v", err)
 	}
-	if pResp.Summary["ok"] != 1 || pResp.Summary["error"] != 0 || len(pResp.Items) != 1 || pResp.Items[0].ProbeMode != "tcp" {
-		t.Fatalf("expected 1 ok TCP proxy, got summary=%+v items=%+v", pResp.Summary, pResp.Items)
+	if pResp.Summary["ok"] != 1 || pResp.Summary["error"] != 0 || len(pResp.Items) != 1 || pResp.Items[0].ProbeMode != "tcp" || pResp.Items[0].LatencyMs < 1 {
+		t.Fatalf("expected 1 ok TCP proxy with LatencyMs>=1, got summary=%+v items=%+v", pResp.Summary, pResp.Items)
+	}
+
+	// Verify UDP proxy (hysteria2) also resolves real ms latency via live Hub RTT metrics.
+	srv.hub.recordWSSRTT("node-hlth", 24*time.Millisecond)
+	srv.hub.mu.Lock()
+	srv.hub.nodeRuntime["node-hlth"] = &nodeRuntimeSnapshot{
+		Proxy: &protocol.ProxyRuntimeStatus{Running: true},
+	}
+	srv.hub.mu.Unlock()
+	_ = srv.store.UpsertProxyInbound(storage.ProxyInboundRecord{
+		ID: "inb-hy2", NodeID: "node-hlth", Protocol: "hysteria2", Enabled: true, ListenPort: 44444,
+	})
+	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/proxy/health/check", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("proxy health check with udp failed (%d): %s", code, raw)
+	}
+	pResp.Items = nil
+	if err := json.Unmarshal(raw, &pResp); err != nil {
+		t.Fatalf("decode proxy udp health: %v", err)
+	}
+	foundHy2 := false
+	for _, it := range pResp.Items {
+		if it.Protocol == "hysteria2" {
+			foundHy2 = true
+			if it.Status != "ok" || it.LatencyMs < 1 {
+				t.Fatalf("expected hysteria2 ok with real ms latency >=1, got %+v", it)
+			}
+		}
+	}
+	if !foundHy2 {
+		t.Fatalf("expected hysteria2 in health response, got %+v", pResp.Items)
 	}
 }

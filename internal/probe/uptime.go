@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -84,7 +85,12 @@ func runTCPCheck(ctx context.Context, target string, timeout time.Duration, now 
 	dialer := &net.Dialer{Timeout: timeout}
 	start := time.Now()
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
-	res.LatencyMs = int(time.Since(start).Milliseconds())
+	dur := time.Since(start)
+	ms := int(math.Round(float64(dur.Microseconds()) / 1000.0))
+	if ms == 0 && dur > 0 {
+		ms = 1
+	}
+	res.LatencyMs = ms
 	if err != nil {
 		res.ErrorMsg = truncateProbeError(err.Error())
 		return res
@@ -146,7 +152,12 @@ func runHTTPCheck(ctx context.Context, kind string, req UptimeCheckRequest, time
 
 	start := time.Now()
 	resp, err := client.Do(httpReq)
-	res.LatencyMs = int(time.Since(start).Milliseconds())
+	dur := time.Since(start)
+	ms := int(math.Round(float64(dur.Microseconds()) / 1000.0))
+	if ms == 0 && dur > 0 {
+		ms = 1
+	}
+	res.LatencyMs = ms
 	if err != nil {
 		res.ErrorMsg = truncateProbeError(err.Error())
 		return res

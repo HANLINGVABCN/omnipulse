@@ -86,7 +86,99 @@ func (h *Hub) recordWSSRTT(nodeID string, rtt time.Duration) {
 	m := h.ensureRouteMetricsLocked(nodeID)
 	m.WSSRTTMs = smoothRTT(m.WSSRTTMs, ms)
 	m.WSSUpdatedAt = time.Now()
+	waiters := h.wssPongWaiters[nodeID]
+	if len(waiters) > 0 {
+		delete(h.wssPongWaiters, nodeID)
+	}
 	h.transportMu.Unlock()
+	for _, ch := range waiters {
+		select {
+		case ch <- ms:
+		default:
+		}
+	}
+}
+
+// MeasureNodeRTTMs returns the live round-trip latency in milliseconds (clamped >= 1ms when measured)
+// to an online node, reusing fresh Mesh/WSS telemetry or issuing an on-demand WebSocket Ping/Pong.
+func (h *Hub) MeasureNodeRTTMs(ctx context.Context, nodeID string) int {
+	if h == nil || nodeID == "" {
+		return 0
+	}
+	now := time.Now()
+	if rtm := h.NodeTransportMetricsSnapshot(nodeID); rtm != nil {
+		if rtm.MeshRTTMs > 0 && now.Sub(rtm.MeshUpdatedAt) < 2*time.Minute {
+			ms := int(math.Round(rtm.MeshRTTMs))
+			if ms < 1 {
+				ms = 1
+			}
+			return ms
+		}
+		if rtm.WSSRTTMs > 0 && now.Sub(rtm.WSSUpdatedAt) < 2*time.Minute {
+			ms := int(math.Round(rtm.WSSRTTMs))
+			if ms < 1 {
+				ms = 1
+			}
+			return ms
+		}
+	}
+
+	h.mu.RLock()
+	ac := h.conns[nodeID]
+	h.mu.RUnlock()
+	if ac != nil && ac.conn != nil {
+		ch := make(chan float64, 1)
+		h.transportMu.Lock()
+		if h.wssPongWaiters == nil {
+			h.wssPongWaiters = make(map[string][]chan float64)
+		}
+		h.wssPongWaiters[nodeID] = append(h.wssPongWaiters[nodeID], ch)
+		h.transportMu.Unlock()
+
+		if err := ac.writePing([]byte(strconv.FormatInt(time.Now().UnixNano(), 10))); err == nil {
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			select {
+			case msVal := <-ch:
+				ms := int(math.Round(msVal))
+				if ms < 1 {
+					ms = 1
+				}
+				return ms
+			case <-timer.C:
+			case <-ctx.Done():
+			}
+		}
+		// Clean up waiter on timeout/error
+		h.transportMu.Lock()
+		list := h.wssPongWaiters[nodeID]
+		for i, w := range list {
+			if w == ch {
+				h.wssPongWaiters[nodeID] = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		h.transportMu.Unlock()
+	}
+
+	// Fallback to any historical cached RTT if on-demand ping timed out
+	if rtm := h.NodeTransportMetricsSnapshot(nodeID); rtm != nil {
+		if rtm.MeshRTTMs > 0 {
+			ms := int(math.Round(rtm.MeshRTTMs))
+			if ms < 1 {
+				ms = 1
+			}
+			return ms
+		}
+		if rtm.WSSRTTMs > 0 {
+			ms := int(math.Round(rtm.WSSRTTMs))
+			if ms < 1 {
+				ms = 1
+			}
+			return ms
+		}
+	}
+	return 0
 }
 
 func (h *Hub) recordMeshProbeResult(nodeID string, rttMs, lossRate float64, connType string, reachable bool) {

@@ -271,6 +271,39 @@ export function bindHealthHoverPopover(cardEl, {
 
 let allSitesSearch = '';
 let allSitesFilter = 'all';
+let allSitesNodeFilter = 'all';
+let allSitesGrouped = true;
+
+function buildNodeBuckets(items) {
+  const map = new Map();
+  for (const it of items) {
+    const id = it.node_id || 'unknown';
+    if (!map.has(id)) {
+      map.set(id, {
+        node_id: id,
+        node_alias: it.node_alias || id,
+        online: it.node_online !== false,
+        total: 0,
+        ok: 0,
+        error: 0,
+        items: [],
+      });
+    }
+    const g = map.get(id);
+    g.total++;
+    if (it.status === 'ok') g.ok++;
+    else if (it.status === 'error') g.error++;
+    if (it.node_online === false) g.online = false;
+    g.items.push(it);
+  }
+  const list = Array.from(map.values());
+  list.sort((a, b) => {
+    if (a.error !== b.error) return b.error - a.error;
+    if (a.total !== b.total) return b.total - a.total;
+    return a.node_alias.localeCompare(b.node_alias, 'zh-CN');
+  });
+  return list;
+}
 
 export async function renderAllSitesMonitorPage(container, { onBack }) {
   closeHealthPopover();
@@ -279,19 +312,46 @@ export async function renderAllSitesMonitorPage(container, { onBack }) {
   let sum = data.summary || {};
   let checkedAt = data.checked_at || '';
 
+  const renderSiteRow = (it, showNodeCol) => {
+    const sslHtml = it.ssl_days_left >= 0
+      ? `<span class="badge ${it.ssl_days_left <= 3 ? 'danger' : it.ssl_days_left <= 14 ? 'warn' : 'ok'} mono">🔒 剩 ${it.ssl_days_left} 天</span>`
+      : '<span class="muted">-</span>';
+    const detailTxt = it.status === 'disabled'
+      ? '<span class="muted">已停用</span>'
+      : it.status === 'pending'
+        ? '<span class="muted">等待检测…</span>'
+        : it.status === 'error'
+          ? `<span style="color:var(--ui-danger)">${esc(it.error_msg || (it.status_code ? `HTTP ${it.status_code}` : '不可达'))}</span>`
+          : `<span class="mono">${it.status_code ? `HTTP ${it.status_code} · ` : ''}<strong>${it.latency_ms > 0 ? `${it.latency_ms}ms` : '<1ms'}</strong></span>`;
+    return `
+      <tr>
+        <td style="white-space:nowrap">${statusPillHTML(it.status, '正常')}</td>
+        <td>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong class="mono">${esc(it.domain)}</strong>
+            ${it.url && it.url.startsWith('http') ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" class="muted" title="新窗口打开" style="text-decoration:none;font-size:12px">↗</a>` : ''}
+          </div>
+        </td>
+        ${showNodeCol ? `<td><a class="row-link" data-nav href="/sites/${encodeURIComponent(it.node_id)}">${esc(it.node_alias || it.node_id)}</a></td>` : ''}
+        <td style="font-size:12px">${detailTxt}</td>
+        <td>${sslHtml}</td>
+        <td class="mono muted" style="font-size:11.5px;white-space:nowrap">${esc(fmtRelShort(it.checked_at))}</td>
+        <td style="text-align:right;white-space:nowrap">
+          <div class="btn-row" style="justify-content:flex-end;gap:5px">
+            ${it.enabled ? `<button type="button" class="btn sm" data-srecheck="${esc(it.node_id)}|${esc(it.site_id)}">⚡ 测</button>` : ''}
+            <a class="btn sm" data-nav href="/sites/${encodeURIComponent(it.node_id)}">管理</a>
+          </div>
+        </td>
+      </tr>
+    `;
+  };
+
   const paint = () => {
     const sslWarnCnt = items.filter(x => x.enabled && x.ssl_days_left >= 0 && x.ssl_days_left <= 14).length;
-    const q = allSitesSearch.trim().toLowerCase();
-    const filtered = items.filter(it => {
-      if (allSitesFilter === 'ok' && it.status !== 'ok') return false;
-      if (allSitesFilter === 'error' && it.status !== 'error') return false;
-      if (allSitesFilter === 'disabled' && it.status !== 'disabled') return false;
-      if (q) {
-        const hay = `${it.domain || ''} ${it.node_alias || ''} ${it.node_id || ''} ${it.error_msg || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    const nodeBuckets = buildNodeBuckets(items);
+    if (allSitesNodeFilter !== 'all' && !nodeBuckets.some(b => b.node_id === allSitesNodeFilter)) {
+      allSitesNodeFilter = 'all';
+    }
 
     container.innerHTML = `
       <div class="breadcrumb-bar">
@@ -329,71 +389,158 @@ export async function renderAllSitesMonitorPage(container, { onBack }) {
             <button type="button" class="filter-pill ${allSitesFilter === 'disabled' ? 'active' : ''}" data-sf="disabled">停用 <span class="pill-cnt">${sum.disabled || 0}</span></button>
           </div>
         </div>
-      </div>
-
-      ${filtered.length === 0 ? `<div class="card empty-state">暂无匹配的托管站点</div>` : `
-        <div class="compact-panel">
-          <div class="table-wrap">
-            <table class="nodes-table">
-              <thead>
-                <tr>
-                  <th>状态</th>
-                  <th>站点域名</th>
-                  <th>所属机器</th>
-                  <th>HTTP / 响应延迟</th>
-                  <th>SSL 证书</th>
-                  <th>最近检测</th>
-                  <th style="text-align:right">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${filtered.map(it => {
-                  const sslHtml = it.ssl_days_left >= 0
-                    ? `<span class="badge ${it.ssl_days_left <= 3 ? 'danger' : it.ssl_days_left <= 14 ? 'warn' : 'ok'} mono">🔒 剩 ${it.ssl_days_left} 天</span>`
-                    : '<span class="muted">-</span>';
-                  const detailTxt = it.status === 'disabled'
-                    ? '<span class="muted">已停用</span>'
-                    : it.status === 'pending'
-                      ? '<span class="muted">等待检测…</span>'
-                      : it.status === 'error'
-                        ? `<span style="color:var(--ui-danger)">${esc(it.error_msg || (it.status_code ? `HTTP ${it.status_code}` : '不可达'))}</span>`
-                        : `<span class="mono">${it.status_code ? `HTTP ${it.status_code} · ` : ''}<strong>${it.latency_ms}ms</strong></span>`;
-                  return `
-                    <tr>
-                      <td style="white-space:nowrap">${statusPillHTML(it.status, '正常')}</td>
-                      <td>
-                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                          <strong class="mono">${esc(it.domain)}</strong>
-                          ${it.url && it.url.startsWith('http') ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" class="muted" title="新窗口打开" style="text-decoration:none;font-size:12px">↗</a>` : ''}
-                        </div>
-                      </td>
-                      <td><a class="row-link" data-nav href="/sites/${encodeURIComponent(it.node_id)}">${esc(it.node_alias || it.node_id)}</a></td>
-                      <td style="font-size:12px">${detailTxt}</td>
-                      <td>${sslHtml}</td>
-                      <td class="mono muted" style="font-size:11.5px;white-space:nowrap">${esc(fmtRelShort(it.checked_at))}</td>
-                      <td style="text-align:right;white-space:nowrap">
-                        <div class="btn-row" style="justify-content:flex-end;gap:5px">
-                          ${it.enabled ? `<button type="button" class="btn sm" data-srecheck="${esc(it.node_id)}|${esc(it.site_id)}">⚡ 测</button>` : ''}
-                          <a class="btn sm" data-nav href="/sites/${encodeURIComponent(it.node_id)}">管理</a>
-                        </div>
-                      </td>
-                    </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
+        <div class="nodes-toolbar-right">
+          <div class="view-seg" role="group" aria-label="分组视图">
+            <button type="button" class="view-seg-btn ${allSitesGrouped ? 'active' : ''}" data-sg="1">🗂 按机器</button>
+            <button type="button" class="view-seg-btn ${!allSitesGrouped ? 'active' : ''}" data-sg="0">☰ 平铺</button>
           </div>
         </div>
-      `}
+      </div>
+
+      ${nodeBuckets.length > 0 ? `
+        <div class="hm-node-bar" role="tablist" aria-label="按机器筛选">
+          <span class="hm-bar-label">按机器：</span>
+          <button type="button" class="hm-node-pill ${allSitesNodeFilter === 'all' ? 'active' : ''}" data-sn="all">
+            <span>全部机器</span>
+            <span class="hm-count-num mono">${items.length}</span>
+          </button>
+          ${nodeBuckets.map(b => `
+            <button type="button" class="hm-node-pill ${allSitesNodeFilter === b.node_id ? 'active' : ''}" data-sn="${esc(b.node_id)}" title="${esc(b.node_alias)}：共 ${b.total} 个站点（${b.ok} 正常 / ${b.error} 异常）">
+              <span class="hp-dot ${b.error > 0 ? 'is-red' : (b.ok > 0 ? 'is-green' : 'is-muted')}" style="width:6px;height:6px;box-shadow:none"></span>
+              <span>${esc(b.node_alias)}</span>
+              <span class="hm-count-num mono">${b.total}</span>
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      <div id="allSitesListBody"></div>
     `;
+
+    const listBody = container.querySelector('#allSitesListBody');
+
+    const paintBody = () => {
+      const q = allSitesSearch.trim().toLowerCase();
+      const filtered = items.filter(it => {
+        if (allSitesNodeFilter !== 'all' && it.node_id !== allSitesNodeFilter) return false;
+        if (allSitesFilter === 'ok' && it.status !== 'ok') return false;
+        if (allSitesFilter === 'error' && it.status !== 'error') return false;
+        if (allSitesFilter === 'disabled' && it.status !== 'disabled') return false;
+        if (q) {
+          const hay = `${it.domain || ''} ${it.node_alias || ''} ${it.node_id || ''} ${it.error_msg || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listBody.innerHTML = `<div class="card empty-state">暂无匹配的托管站点</div>`;
+        return;
+      }
+
+      if (allSitesGrouped) {
+        const groups = buildNodeBuckets(filtered);
+        listBody.innerHTML = `
+          <div class="hm-groups-stack">
+            ${groups.map(g => `
+              <div class="compact-panel hm-group-card">
+                <div class="hm-group-head">
+                  <div class="hm-group-title">
+                    <span class="hp-dot ${g.error > 0 ? 'is-red' : (g.ok > 0 ? 'is-green' : 'is-muted')}"></span>
+                    <a class="row-link" data-nav href="/sites/${encodeURIComponent(g.node_id)}"><strong>${esc(g.node_alias)}</strong></a>
+                    <span class="hm-count-badge mono" title="该机器站点数">${g.total}</span>
+                    <span class="muted mono" style="font-size:11.5px">${g.ok} 正常${g.error > 0 ? ` · <span style="color:var(--ui-danger)">${g.error} 异常</span>` : ''}</span>
+                  </div>
+                  <a class="btn sm" data-nav href="/sites/${encodeURIComponent(g.node_id)}">管理机器 ›</a>
+                </div>
+                <div class="table-wrap">
+                  <table class="nodes-table">
+                    <thead>
+                      <tr>
+                        <th>状态</th>
+                        <th>站点域名</th>
+                        <th>HTTP / 响应延迟</th>
+                        <th>SSL 证书</th>
+                        <th>最近检测</th>
+                        <th style="text-align:right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>${g.items.map(it => renderSiteRow(it, false)).join('')}</tbody>
+                  </table>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      } else {
+        listBody.innerHTML = `
+          <div class="compact-panel">
+            <div class="table-wrap">
+              <table class="nodes-table">
+                <thead>
+                  <tr>
+                    <th>状态</th>
+                    <th>站点域名</th>
+                    <th>所属机器</th>
+                    <th>HTTP / 响应延迟</th>
+                    <th>SSL 证书</th>
+                    <th>最近检测</th>
+                    <th style="text-align:right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>${filtered.map(it => renderSiteRow(it, true)).join('')}</tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+
+      listBody.querySelectorAll('[data-srecheck]').forEach(btn => {
+        btn.onclick = async () => {
+          const [nid, sid] = btn.dataset.srecheck.split('|');
+          btn.disabled = true;
+          btn.textContent = '…';
+          try {
+            const res = await api('/api/sites/health/check', { method: 'POST', json: { node_id: nid, site_id: sid }, timeoutMs: 20000 });
+            items = Array.isArray(res.items) ? res.items : items;
+            sum = res.summary || sum;
+            checkedAt = res.checked_at || checkedAt;
+            paint();
+          } catch (err) {
+            toast(err.message || '检测失败', 'err');
+            paint();
+          }
+        };
+      });
+    };
+
+    paintBody();
 
     container.querySelector('#btnAllSitesBack').onclick = () => { if (onBack) onBack(); };
     const searchInp = container.querySelector('#allSitesSearchInput');
     if (searchInp) {
-      searchInp.oninput = (e) => { allSitesSearch = e.target.value; paint(); };
+      searchInp.oninput = (e) => { allSitesSearch = e.target.value; paintBody(); };
     }
     container.querySelectorAll('[data-sf]').forEach(btn => {
-      btn.onclick = () => { allSitesFilter = btn.dataset.sf; paint(); };
+      btn.onclick = () => {
+        allSitesFilter = btn.dataset.sf;
+        container.querySelectorAll('[data-sf]').forEach(b => b.classList.toggle('active', b === btn));
+        paintBody();
+      };
+    });
+    container.querySelectorAll('[data-sn]').forEach(btn => {
+      btn.onclick = () => {
+        allSitesNodeFilter = btn.dataset.sn;
+        container.querySelectorAll('[data-sn]').forEach(b => b.classList.toggle('active', b === btn));
+        paintBody();
+      };
+    });
+    container.querySelectorAll('[data-sg]').forEach(btn => {
+      btn.onclick = () => {
+        allSitesGrouped = btn.dataset.sg === '1';
+        container.querySelectorAll('[data-sg]').forEach(b => b.classList.toggle('active', b === btn));
+        paintBody();
+      };
     });
     const btnCheckAll = container.querySelector('#btnAllSitesCheckNow');
     if (btnCheckAll) {
@@ -413,23 +560,6 @@ export async function renderAllSitesMonitorPage(container, { onBack }) {
         }
       };
     }
-    container.querySelectorAll('[data-srecheck]').forEach(btn => {
-      btn.onclick = async () => {
-        const [nid, sid] = btn.dataset.srecheck.split('|');
-        btn.disabled = true;
-        btn.textContent = '…';
-        try {
-          const res = await api('/api/sites/health/check', { method: 'POST', json: { node_id: nid, site_id: sid }, timeoutMs: 20000 });
-          items = Array.isArray(res.items) ? res.items : items;
-          sum = res.summary || sum;
-          checkedAt = res.checked_at || checkedAt;
-          paint();
-        } catch (err) {
-          toast(err.message || '检测失败', 'err');
-          paint();
-        }
-      };
-    });
   };
 
   paint();
@@ -437,6 +567,8 @@ export async function renderAllSitesMonitorPage(container, { onBack }) {
 
 let allProxiesSearch = '';
 let allProxiesFilter = 'all';
+let allProxiesNodeFilter = 'all';
+let allProxiesGrouped = true;
 
 export async function renderAllProxiesMonitorPage(container, { onBack }) {
   closeHealthPopover();
@@ -445,17 +577,46 @@ export async function renderAllProxiesMonitorPage(container, { onBack }) {
   let sum = data.summary || {};
   let checkedAt = data.checked_at || '';
 
+  const renderProxyRow = (it, showNodeCol) => {
+    const detailTxt = it.status === 'pending'
+      ? '<span class="muted">等待检测…</span>'
+      : it.status === 'error'
+        ? `<span style="color:var(--ui-danger)">${esc(it.error_msg || '不可达')}</span>`
+        : `<span class="mono"><strong>${it.latency_ms > 0 ? `${it.latency_ms}ms` : '<1ms'}</strong></span> <span class="muted" style="font-size:11px;margin-left:4px">${it.probe_mode === 'udp_runtime' ? '(节点 RTT)' : '(TCP 实测)'}</span>`;
+    return `
+      <tr>
+        <td style="white-space:nowrap">${statusPillHTML(it.status, '可用')}</td>
+        ${showNodeCol ? `
+          <td>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span class="status-dot ${it.node_online ? 'online' : 'danger'}"></span>
+              <a class="row-link" data-nav href="/proxy/${encodeURIComponent(it.node_id)}">${esc(it.node_alias || it.node_id)}</a>
+            </div>
+          </td>
+        ` : ''}
+        <td><span class="badge mono">${esc(it.protocol_label || it.protocol)}</span></td>
+        <td>
+          ${it.target
+            ? `<span class="badge mono copyable-badge" data-copy-target="${esc(it.target)}" title="点击复制连接地址">${esc(it.target)}</span>`
+            : '<span class="muted">-</span>'}
+        </td>
+        <td style="font-size:12px">${detailTxt}</td>
+        <td class="mono muted" style="font-size:11.5px;white-space:nowrap">${esc(fmtRelShort(it.checked_at))}</td>
+        <td style="text-align:right;white-space:nowrap">
+          <div class="btn-row" style="justify-content:flex-end;gap:5px">
+            <button type="button" class="btn sm" data-precheck="${esc(it.key)}">⚡ 测</button>
+            <a class="btn sm" data-nav href="/proxy/${encodeURIComponent(it.node_id)}">配置</a>
+          </div>
+        </td>
+      </tr>
+    `;
+  };
+
   const paint = () => {
-    const q = allProxiesSearch.trim().toLowerCase();
-    const filtered = items.filter(it => {
-      if (allProxiesFilter === 'ok' && it.status !== 'ok') return false;
-      if (allProxiesFilter === 'error' && it.status !== 'error') return false;
-      if (q) {
-        const hay = `${it.node_alias || ''} ${it.node_id || ''} ${it.protocol_label || ''} ${it.protocol || ''} ${it.target || ''} ${it.error_msg || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    const nodeBuckets = buildNodeBuckets(items);
+    if (allProxiesNodeFilter !== 'all' && !nodeBuckets.some(b => b.node_id === allProxiesNodeFilter)) {
+      allProxiesNodeFilter = 'all';
+    }
 
     container.innerHTML = `
       <div class="breadcrumb-bar">
@@ -475,9 +636,9 @@ export async function renderAllProxiesMonitorPage(container, { onBack }) {
 
       <div class="kpi-strip">
         <div class="kpi-cell"><span class="kpi-k">已开启协议总数</span><span class="kpi-v">${sum.total || items.length}</span></div>
+        <div class="kpi-cell"><span class="kpi-k">部署机器数</span><span class="kpi-v">${nodeBuckets.length}</span></div>
         <div class="kpi-cell"><span class="kpi-k">正常可用</span><span class="kpi-v" style="color:var(--ui-ok)">${sum.ok || 0}</span></div>
         <div class="kpi-cell"><span class="kpi-k">异常 / 不可达</span><span class="kpi-v" style="color:${(sum.error || 0) > 0 ? 'var(--ui-danger)' : 'var(--ui-muted)'}">${sum.error || 0}</span></div>
-        <div class="kpi-cell"><span class="kpi-k">待检测</span><span class="kpi-v">${sum.pending || 0}</span></div>
       </div>
 
       <div class="nodes-toolbar" style="margin-top:12px">
@@ -492,76 +653,160 @@ export async function renderAllProxiesMonitorPage(container, { onBack }) {
             <button type="button" class="filter-pill ${allProxiesFilter === 'error' ? 'active' : ''}" data-pf="error">异常 <span class="pill-cnt">${sum.error || 0}</span></button>
           </div>
         </div>
-      </div>
-
-      ${filtered.length === 0 ? `<div class="card empty-state">暂无匹配的已开启代理协议</div>` : `
-        <div class="compact-panel">
-          <div class="table-wrap">
-            <table class="nodes-table">
-              <thead>
-                <tr>
-                  <th>状态</th>
-                  <th>所属机器</th>
-                  <th>协议</th>
-                  <th>公网连接目标</th>
-                  <th>检测结果 / 延迟</th>
-                  <th>最近检测</th>
-                  <th style="text-align:right">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${filtered.map(it => {
-                  const modeBadge = it.probe_mode === 'udp_runtime'
-                    ? '<span class="badge" style="font-size:10.5px">UDP 进程</span>'
-                    : '<span class="badge accent" style="font-size:10.5px">TCP 实测</span>';
-                  const detailTxt = it.status === 'pending'
-                    ? '<span class="muted">等待检测…</span>'
-                    : it.status === 'error'
-                      ? `<span style="color:var(--ui-danger)">${esc(it.error_msg || '不可达')}</span>`
-                      : `${modeBadge} <span class="mono" style="margin-left:4px">${it.latency_ms > 0 ? `<strong>${it.latency_ms}ms</strong>` : '运行正常'}</span>`;
-                  return `
-                    <tr>
-                      <td style="white-space:nowrap">${statusPillHTML(it.status, '可用')}</td>
-                      <td>
-                        <div style="display:flex;align-items:center;gap:6px">
-                          <span class="status-dot ${it.node_online ? 'online' : 'danger'}"></span>
-                          <a class="row-link" data-nav href="/proxy/${encodeURIComponent(it.node_id)}">${esc(it.node_alias || it.node_id)}</a>
-                        </div>
-                      </td>
-                      <td><span class="badge mono">${esc(it.protocol_label || it.protocol)}</span></td>
-                      <td>
-                        ${it.target
-                          ? `<span class="badge mono copyable-badge" data-copy-target="${esc(it.target)}" title="点击复制连接地址">${esc(it.target)}</span>`
-                          : '<span class="muted">-</span>'}
-                      </td>
-                      <td style="font-size:12px">${detailTxt}</td>
-                      <td class="mono muted" style="font-size:11.5px;white-space:nowrap">${esc(fmtRelShort(it.checked_at))}</td>
-                      <td style="text-align:right;white-space:nowrap">
-                        <div class="btn-row" style="justify-content:flex-end;gap:5px">
-                          <button type="button" class="btn sm" data-precheck="${esc(it.key)}">⚡ 测</button>
-                          <a class="btn sm" data-nav href="/proxy/${encodeURIComponent(it.node_id)}">配置</a>
-                        </div>
-                      </td>
-                    </tr>
-                  `;
-                }).join('')}
-              </tbody>
-            </table>
+        <div class="nodes-toolbar-right">
+          <div class="view-seg" role="group" aria-label="分组视图">
+            <button type="button" class="view-seg-btn ${allProxiesGrouped ? 'active' : ''}" data-pg="1">🗂 按机器</button>
+            <button type="button" class="view-seg-btn ${!allProxiesGrouped ? 'active' : ''}" data-pg="0">☰ 平铺</button>
           </div>
         </div>
-      `}
+      </div>
+
+      ${nodeBuckets.length > 0 ? `
+        <div class="hm-node-bar" role="tablist" aria-label="按机器分类">
+          <span class="hm-bar-label">按机器：</span>
+          <button type="button" class="hm-node-pill ${allProxiesNodeFilter === 'all' ? 'active' : ''}" data-pn="all">
+            <span>全部机器</span>
+            <span class="hm-count-num mono">${items.length}</span>
+          </button>
+          ${nodeBuckets.map(b => `
+            <button type="button" class="hm-node-pill ${allProxiesNodeFilter === b.node_id ? 'active' : ''}" data-pn="${esc(b.node_id)}" title="${esc(b.node_alias)}：共 ${b.total} 个协议（${b.ok} 可用 / ${b.error} 异常）">
+              <span class="hp-dot ${b.error > 0 ? 'is-red' : (b.ok > 0 ? 'is-green' : 'is-amber')}" style="width:6px;height:6px;box-shadow:none"></span>
+              <span>${esc(b.node_alias)}</span>
+              <span class="hm-count-num mono">${b.total}</span>
+            </button>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      <div id="allProxiesListBody"></div>
     `;
+
+    const listBody = container.querySelector('#allProxiesListBody');
+
+    const paintBody = () => {
+      const q = allProxiesSearch.trim().toLowerCase();
+      const filtered = items.filter(it => {
+        if (allProxiesNodeFilter !== 'all' && it.node_id !== allProxiesNodeFilter) return false;
+        if (allProxiesFilter === 'ok' && it.status !== 'ok') return false;
+        if (allProxiesFilter === 'error' && it.status !== 'error') return false;
+        if (q) {
+          const hay = `${it.node_alias || ''} ${it.node_id || ''} ${it.protocol_label || ''} ${it.protocol || ''} ${it.target || ''} ${it.error_msg || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        listBody.innerHTML = `<div class="card empty-state">暂无匹配的已开启代理协议</div>`;
+        return;
+      }
+
+      if (allProxiesGrouped) {
+        const groups = buildNodeBuckets(filtered);
+        listBody.innerHTML = `
+          <div class="hm-groups-stack">
+            ${groups.map(g => `
+              <div class="compact-panel hm-group-card">
+                <div class="hm-group-head">
+                  <div class="hm-group-title">
+                    <span class="status-dot ${g.online ? 'online' : 'danger'}"></span>
+                    <a class="row-link" data-nav href="/proxy/${encodeURIComponent(g.node_id)}"><strong>${esc(g.node_alias)}</strong></a>
+                    <span class="hm-count-badge mono" title="已开启协议数量">${g.total}</span>
+                    <span class="muted mono" style="font-size:11.5px">${g.ok} 可用${g.error > 0 ? ` · <span style="color:var(--ui-danger)">${g.error} 异常</span>` : ''}</span>
+                  </div>
+                  <a class="btn sm" data-nav href="/proxy/${encodeURIComponent(g.node_id)}">配置节点 ›</a>
+                </div>
+                <div class="table-wrap">
+                  <table class="nodes-table">
+                    <thead>
+                      <tr>
+                        <th>状态</th>
+                        <th>协议</th>
+                        <th>公网连接目标</th>
+                        <th>延迟 / 检测结果</th>
+                        <th>最近检测</th>
+                        <th style="text-align:right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>${g.items.map(it => renderProxyRow(it, false)).join('')}</tbody>
+                  </table>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `;
+      } else {
+        listBody.innerHTML = `
+          <div class="compact-panel">
+            <div class="table-wrap">
+              <table class="nodes-table">
+                <thead>
+                  <tr>
+                    <th>状态</th>
+                    <th>所属机器</th>
+                    <th>协议</th>
+                    <th>公网连接目标</th>
+                    <th>延迟 / 检测结果</th>
+                    <th>最近检测</th>
+                    <th style="text-align:right">操作</th>
+                  </tr>
+                </thead>
+                <tbody>${filtered.map(it => renderProxyRow(it, true)).join('')}</tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+
+      listBody.querySelectorAll('[data-copy-target]').forEach(el => {
+        el.onclick = () => copyText(el.dataset.copyTarget);
+      });
+      listBody.querySelectorAll('[data-precheck]').forEach(btn => {
+        btn.onclick = async () => {
+          const key = btn.dataset.precheck;
+          btn.disabled = true;
+          btn.textContent = '…';
+          try {
+            const res = await api('/api/proxy/health/check', { method: 'POST', json: { key }, timeoutMs: 20000 });
+            items = Array.isArray(res.items) ? res.items : items;
+            sum = res.summary || sum;
+            checkedAt = res.checked_at || checkedAt;
+            paint();
+          } catch (err) {
+            toast(err.message || '检测失败', 'err');
+            paint();
+          }
+        };
+      });
+    };
+
+    paintBody();
 
     container.querySelector('#btnAllProxiesBack').onclick = () => { if (onBack) onBack(); };
     const searchInp = container.querySelector('#allProxiesSearchInput');
     if (searchInp) {
-      searchInp.oninput = (e) => { allProxiesSearch = e.target.value; paint(); };
+      searchInp.oninput = (e) => { allProxiesSearch = e.target.value; paintBody(); };
     }
     container.querySelectorAll('[data-pf]').forEach(btn => {
-      btn.onclick = () => { allProxiesFilter = btn.dataset.pf; paint(); };
+      btn.onclick = () => {
+        allProxiesFilter = btn.dataset.pf;
+        container.querySelectorAll('[data-pf]').forEach(b => b.classList.toggle('active', b === btn));
+        paintBody();
+      };
     });
-    container.querySelectorAll('[data-copy-target]').forEach(el => {
-      el.onclick = () => copyText(el.dataset.copyTarget);
+    container.querySelectorAll('[data-pn]').forEach(btn => {
+      btn.onclick = () => {
+        allProxiesNodeFilter = btn.dataset.pn;
+        container.querySelectorAll('[data-pn]').forEach(b => b.classList.toggle('active', b === btn));
+        paintBody();
+      };
+    });
+    container.querySelectorAll('[data-pg]').forEach(btn => {
+      btn.onclick = () => {
+        allProxiesGrouped = btn.dataset.pg === '1';
+        container.querySelectorAll('[data-pg]').forEach(b => b.classList.toggle('active', b === btn));
+        paintBody();
+      };
     });
     const btnCheckAll = container.querySelector('#btnAllProxiesCheckNow');
     if (btnCheckAll) {
@@ -581,23 +826,6 @@ export async function renderAllProxiesMonitorPage(container, { onBack }) {
         }
       };
     }
-    container.querySelectorAll('[data-precheck]').forEach(btn => {
-      btn.onclick = async () => {
-        const key = btn.dataset.precheck;
-        btn.disabled = true;
-        btn.textContent = '…';
-        try {
-          const res = await api('/api/proxy/health/check', { method: 'POST', json: { key }, timeoutMs: 20000 });
-          items = Array.isArray(res.items) ? res.items : items;
-          sum = res.summary || sum;
-          checkedAt = res.checked_at || checkedAt;
-          paint();
-        } catch (err) {
-          toast(err.message || '检测失败', 'err');
-          paint();
-        }
-      };
-    });
   };
 
   paint();

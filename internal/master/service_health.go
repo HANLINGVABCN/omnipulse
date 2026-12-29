@@ -408,11 +408,19 @@ func (m *ServiceHealthMonitor) probeOneProxy(ctx context.Context, ib storage.Pro
 			item.ErrorMsg = "节点离线"
 			return item
 		}
-		if rtm := m.srv.hub.NodeTransportMetricsSnapshot(node.ID); rtm != nil {
-			if rtm.MeshRTTMs > 0 {
-				item.LatencyMs = int(rtm.MeshRTTMs)
-			} else if rtm.WSSRTTMs > 0 {
-				item.LatencyMs = int(rtm.WSSRTTMs)
+		item.LatencyMs = m.srv.hub.MeasureNodeRTTMs(ctx, node.ID)
+		if item.LatencyMs <= 0 && host != "" {
+			// Fallback: probe node's SSH port TCP RTT if WSS Pong wasn't available
+			sshPort := node.SSHPort
+			if sshPort <= 0 {
+				sshPort = 22
+			}
+			if r := probe.RunUptimeCheck(ctx, probe.UptimeCheckRequest{
+				Kind:       "tcp",
+				Target:     net.JoinHostPort(host, strconv.Itoa(sshPort)),
+				TimeoutSec: 3,
+			}); r.OK && r.LatencyMs > 0 {
+				item.LatencyMs = r.LatencyMs
 			}
 		}
 		if ib.Protocol == "tsubasa" {

@@ -920,6 +920,8 @@ async function renderProxyNodeList(container, ctx, customNav) {
 
     <div class="grid-stats">
       <div class="stat-card"><div class="stat-label">可部署机器</div><div class="stat-val">${nodes.length}</div></div>
+      <div class="stat-card"><div class="stat-label">送中 / 异常节点</div><div class="stat-val" style="color:${cnLockedCount ? 'var(--ui-danger)' : 'var(--ui-ok)'}">${cnLockedCount}</div></div>
+      <div class="stat-card"><div class="stat-label">高敏保护锁</div><div class="stat-val">${nodes.filter(n => n.protected_lock).length}</div></div>
       <div class="stat-card stat-health-entry" id="proxyAllHealthCard" role="button" tabindex="0" title="悬停预览全网代理协议绿/红点状态，点击查看完整可用性监控">
         <div class="stat-health-head">
           <div class="stat-label">已开启协议实例</div>
@@ -933,8 +935,6 @@ async function renderProxyNodeList(container, ctx, customNav) {
           <span class="muted">${totalActive > 0 ? '⏳ 正在获取可用性状态…' : '暂未开启代理协议'}</span>
         </div>
       </div>
-      <div class="stat-card"><div class="stat-label">送中 / 异常节点</div><div class="stat-val" style="color:${cnLockedCount ? 'var(--ui-danger)' : 'var(--ui-ok)'}">${cnLockedCount}</div></div>
-      <div class="stat-card"><div class="stat-label">高敏保护锁</div><div class="stat-val">${nodes.filter(n => n.protected_lock).length}</div></div>
     </div>
 
     ${nodes.length === 0 ? `<div class="card muted">暂无服务器节点，请先在「节点」中添加机器。</div>` : `
@@ -1021,7 +1021,7 @@ async function renderProxyNodeList(container, ctx, customNav) {
           ? '检测中'
           : it.status === 'error'
             ? (it.node_online ? '异常' : '离线')
-            : (it.latency_ms > 0 ? `${it.latency_ms}ms` : (it.probe_mode === 'udp_runtime' ? 'UDP' : '可用')),
+            : (it.latency_ms > 0 ? `${it.latency_ms}ms` : '<1ms'),
         href: `/proxy/${encodeURIComponent(it.node_id)}`,
         tip: it.status === 'error' ? `${it.node_alias} · ${it.protocol_label}: ${it.error_msg || '不可达'}` : `${it.node_alias} · ${it.protocol_label} (${it.target || ''})`,
       }),
