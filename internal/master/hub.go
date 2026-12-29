@@ -893,6 +893,7 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 				h.mu.RUnlock()
 				if !reconnected {
 					_ = h.store.SetNodeStatus(h.cfg.TenantID, id, "offline")
+					h.clearOfflineNodeMeshRuntime(id)
 				}
 			}(nodeID)
 		}
@@ -1181,6 +1182,7 @@ func (h *Hub) checkOfflineNodes(timeout time.Duration) {
 			if n.Status != "offline" {
 				_ = h.store.SetNodeStatus(h.cfg.TenantID, n.ID, "offline")
 			}
+			h.clearOfflineNodeMeshRuntime(n.ID)
 			// Personal terminal devices ("device" role: phones/laptops/WSL) sleep frequently;
 			// still mark them offline in the dashboard, but suppress noisy offline alerts.
 			if protocol.NormalizeNodeRole(n.NodeRole) == protocol.NodeRoleDevice {
@@ -1203,6 +1205,30 @@ func (h *Hub) OnlineCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return len(h.conns)
+}
+
+// clearOfflineNodeMeshRuntime discards stale self-reported EasyTier runtime state for a node
+// that has genuinely disconnected, without altering its saved mesh configuration (enabled/IP/role).
+func (h *Hub) clearOfflineNodeMeshRuntime(nodeID string) {
+	if h == nil || nodeID == "" {
+		return
+	}
+	h.mu.Lock()
+	_, connected := h.conns[nodeID]
+	if !connected {
+		if snap, ok := h.nodeRuntime[nodeID]; ok && snap != nil {
+			snap.Mesh = nil
+		}
+	}
+	h.mu.Unlock()
+	if connected {
+		return
+	}
+	if mn, err := h.store.GetMeshNode(nodeID); err == nil && mn != nil && mn.Enabled {
+		if mn.Status != "offline" || len(mn.Peers) > 0 {
+			_ = h.store.UpdateMeshRuntime(nodeID, "offline", nil, "")
+		}
+	}
 }
 
 func (h *Hub) CloseAll() error {

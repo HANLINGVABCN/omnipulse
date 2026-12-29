@@ -297,3 +297,85 @@ func TestMeshWSSStealthRelayConfigAndEndToEndProxy(t *testing.T) {
 		t.Fatalf("expected upstream WS path rewritten to '/', got %q", seenPath)
 	}
 }
+
+func TestMeshOverviewPeerVerifiedOfflineDetection(t *testing.T) {
+	srv, ts, tok := newTestMaster(t)
+
+	for _, n := range []struct {
+		id, alias, ip, role string
+	}{
+		{"node-relay", "hostdzire", "10.66.0.3", "relay"},
+		{"node-wsl-off", "WSL-关机", "10.66.0.14", "peer"},
+		{"node-wss-drop", "仅探针离线但组网仍连", "10.66.0.15", "peer"},
+	} {
+		if err := srv.store.ProvisionNode(srv.cfg.TenantID, n.id, "agent", n.alias, nil, "sec-"+n.id, "", time.Time{}, nil); err != nil {
+			t.Fatalf("ProvisionNode %s: %v", n.id, err)
+		}
+		_ = srv.store.UpsertMeshNode(storage.MeshNodeRecord{
+			NodeID: n.id, Enabled: true, IPMode: "ipam", MeshIP: n.ip, Role: n.role, ListenPort: 11010, Status: "running",
+		})
+	}
+
+	// Online relay actively sees ONLY node-wss-drop (18.5ms, 0% loss), NOT node-wsl-off!
+	_ = srv.store.SetNodeStatus(srv.cfg.TenantID, "node-relay", "online")
+	_ = srv.store.UpdateMeshRuntime("node-relay", "running", []protocol.MeshPeerInfo{
+		{Hostname: "node-wss-drop", MeshIP: "10.66.0.15", ConnType: "p2p", TunnelProto: "udp", LatencyMs: 18.5, LossRate: 0.0, NATType: "PortRestricted", Version: "2.4.5"},
+	}, "")
+
+	// Both offline nodes have stale pre-shutdown snapshots in mesh_nodes DB!
+	_ = srv.store.SetNodeStatus(srv.cfg.TenantID, "node-wsl-off", "offline")
+	_ = srv.store.UpdateMeshRuntime("node-wsl-off", "running", []protocol.MeshPeerInfo{
+		{Hostname: "node-relay", MeshIP: "10.66.0.3", ConnType: "p2p", LatencyMs: 12.3},
+	}, "")
+
+	_ = srv.store.SetNodeStatus(srv.cfg.TenantID, "node-wss-drop", "offline")
+	_ = srv.store.UpdateMeshRuntime("node-wss-drop", "running", []protocol.MeshPeerInfo{
+		{Hostname: "node-relay", MeshIP: "10.66.0.3", ConnType: "p2p", LatencyMs: 99.9},
+	}, "")
+
+	code, raw := apiDo(t, ts, tok, http.MethodGet, "/api/mesh/overview", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/mesh/overview failed (%d): %s", code, raw)
+	}
+	var ov struct {
+		Nodes []struct {
+			NodeID       string                  `json:"node_id"`
+			NodeStatus   string                  `json:"node_status"`
+			Status       string                  `json:"status"`
+			PeerObserved bool                    `json:"peer_observed"`
+			Peers        []protocol.MeshPeerInfo `json:"peers"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(raw, &ov); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	byID := map[string]struct {
+		NodeStatus   string
+		Status       string
+		PeerObserved bool
+		Peers        []protocol.MeshPeerInfo
+	}{}
+	for _, x := range ov.Nodes {
+		byID[x.NodeID] = struct {
+			NodeStatus   string
+			Status       string
+			PeerObserved bool
+			Peers        []protocol.MeshPeerInfo
+		}{x.NodeStatus, x.Status, x.PeerObserved, x.Peers}
+	}
+
+	// 1. Truly shut down WSL node MUST show offline with zero stale peers/latency and self-heal DB!
+	wsl := byID["node-wsl-off"]
+	if wsl.Status != "offline" || wsl.PeerObserved || len(wsl.Peers) != 0 {
+		t.Fatalf("expected shut down WSL to be offline with no stale peers, got %+v", wsl)
+	}
+	if dbRec, err := srv.store.GetMeshNode("node-wsl-off"); err != nil || dbRec.Status != "offline" || len(dbRec.Peers) != 0 {
+		t.Fatalf("expected DB self-heal for offline WSL, got err=%v rec=%+v", err, dbRec)
+	}
+
+	// 2. Offline-agent node that IS still genuinely seen by online relay MUST show peer_observed=true with real 18.5ms latency!
+	drop := byID["node-wss-drop"]
+	if drop.Status != "running" || !drop.PeerObserved || len(drop.Peers) != 1 || drop.Peers[0].Hostname != "node-relay" || drop.Peers[0].LatencyMs != 18.5 {
+		t.Fatalf("expected peer-observed live mesh connectivity (18.5ms), got %+v", drop)
+	}
+}

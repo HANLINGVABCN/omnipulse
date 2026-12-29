@@ -56,6 +56,7 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		StealthRelay         bool                              `json:"stealth_relay"`
 		StealthBlockedReason string                            `json:"stealth_blocked_reason,omitempty"`
 		Status               string                            `json:"status"`
+		PeerObserved         bool                              `json:"peer_observed,omitempty"`
 		AgentVersion    string                            `json:"agent_version,omitempty"`
 		SelfPeer        *protocol.MeshPeerInfo            `json:"self_peer,omitempty"`
 		Peers           []protocol.MeshPeerInfo          `json:"peers,omitempty"`
@@ -90,6 +91,101 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	epWG.Wait()
 
+	// Build real-time peer observations from currently online, running mesh nodes so that:
+	// - Offline nodes NEVER display their own frozen last-boot snapshot as live;
+	// - If an offline-agent node is genuinely still alive in EasyTier (actively seen by online peers
+	//   with <99% loss), we reflect the real peer-observed connectivity and latency instead of blindly marking it dead.
+	meshIPToNodeID := make(map[string]string, len(agentNodes))
+	nodeByID := make(map[string]storage.NodeRecord, len(agentNodes))
+	for _, n := range agentNodes {
+		nodeByID[n.ID] = n
+		if m, ok := meshMap[n.ID]; ok {
+			if ip := strings.TrimSpace(strings.Split(m.MeshIP, "/")[0]); ip != "" {
+				meshIPToNodeID[ip] = n.ID
+			}
+		}
+	}
+	type livePeerObs struct {
+		peers []protocol.MeshPeerInfo
+		self  *protocol.MeshPeerInfo
+	}
+	peerObsByTarget := make(map[string]*livePeerObs)
+	for _, obs := range agentNodes {
+		if obs.Status != "online" {
+			continue
+		}
+		om := meshMap[obs.ID]
+		if !om.Enabled {
+			continue
+		}
+		obsRT := s.hub.NodeRuntime(obs.ID).Mesh
+		obsRunning := om.Status == "running"
+		obsPeers := om.Peers
+		obsMeshIP := strings.TrimSpace(strings.Split(om.MeshIP, "/")[0])
+		var obsNAT, obsVer, obsPeerID string
+		if obsRT != nil {
+			obsRunning = obsRT.Running
+			if len(obsRT.Peers) > 0 {
+				obsPeers = obsRT.Peers
+			}
+			if obsRT.Self != nil {
+				if ip := strings.TrimSpace(strings.Split(obsRT.Self.MeshIP, "/")[0]); ip != "" {
+					obsMeshIP = ip
+				}
+				obsNAT = obsRT.Self.NATType
+				obsVer = obsRT.Self.Version
+				obsPeerID = obsRT.Self.PeerID
+			}
+		}
+		if !obsRunning || len(obsPeers) == 0 {
+			continue
+		}
+		for _, p := range obsPeers {
+			if strings.EqualFold(strings.TrimSpace(p.ConnType), "local") || p.Hostname == obs.ID {
+				continue
+			}
+			if p.LossRate >= 0.99 {
+				continue
+			}
+			targetID := ""
+			if _, ok := nodeByID[p.Hostname]; ok {
+				targetID = p.Hostname
+			} else if pIP := strings.TrimSpace(strings.Split(p.MeshIP, "/")[0]); pIP != "" {
+				targetID = meshIPToNodeID[pIP]
+			}
+			if targetID == "" || targetID == obs.ID {
+				continue
+			}
+			bucket := peerObsByTarget[targetID]
+			if bucket == nil {
+				bucket = &livePeerObs{}
+				peerObsByTarget[targetID] = bucket
+			}
+			bucket.peers = append(bucket.peers, protocol.MeshPeerInfo{
+				Hostname:    obs.ID,
+				MeshIP:      obsMeshIP,
+				ConnType:    p.ConnType,
+				Cost:        p.Cost,
+				TunnelProto: p.TunnelProto,
+				LatencyMs:   p.LatencyMs,
+				LossRate:    p.LossRate,
+				NATType:     obsNAT,
+				Version:     obsVer,
+				PeerID:      obsPeerID,
+			})
+			if bucket.self == nil {
+				bucket.self = &protocol.MeshPeerInfo{
+					Hostname: targetID,
+					MeshIP:   strings.TrimSpace(strings.Split(p.MeshIP, "/")[0]),
+					ConnType: "local",
+					NATType:  p.NATType,
+					Version:  p.Version,
+					PeerID:   p.PeerID,
+				}
+			}
+		}
+	}
+
 	items := make([]item, 0, len(agentNodes))
 	for i, n := range agentNodes {
 		m := meshMap[n.ID]
@@ -106,19 +202,49 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 		if st == "" {
 			st = "stopped"
 		}
+		peers := m.Peers
+		peerObserved := false
 		var selfPeer *protocol.MeshPeerInfo
 		var fwdStatuses []protocol.MeshPortForwardStatus
 		var lastErr string
-		if rt := s.hub.NodeRuntime(n.ID); rt.Mesh != nil {
-			lastErr = rt.Mesh.LastErr
-			selfPeer = rt.Mesh.Self
-			fwdStatuses = rt.Mesh.Forwards
+		if n.Status == "online" {
+			if rt := s.hub.NodeRuntime(n.ID); rt.Mesh != nil {
+				lastErr = rt.Mesh.LastErr
+				selfPeer = rt.Mesh.Self
+				fwdStatuses = rt.Mesh.Forwards
+				if len(rt.Mesh.Peers) > 0 {
+					peers = rt.Mesh.Peers
+				}
+			}
+		} else {
+			// Node is offline from Master: never trust its stale pre-shutdown snapshot.
+			// Cross-check live EasyTier peer tables reported by currently online nodes.
+			peers = nil
+			selfPeer = nil
+			fwdStatuses = nil
+			lastErr = ""
+			if m.Enabled {
+				if obs := peerObsByTarget[n.ID]; obs != nil && len(obs.peers) > 0 {
+					st = "running"
+					peerObserved = true
+					peers = obs.peers
+					selfPeer = obs.self
+				} else {
+					st = "offline"
+					if m.Status == "running" || len(m.Peers) > 0 {
+						_ = s.store.UpdateMeshRuntime(n.ID, "offline", nil, "")
+					}
+				}
+			} else {
+				st = "stopped"
+			}
 		}
 		// Auto-reconcile stale mesh_nodes.enabled=true on platforms where mesh is unsupported (e.g. Termux)
 		if sup, ok := n.ModuleSupport["mesh"]; ok && !sup.Supported && m.Enabled && st != "running" {
 			m.Enabled = false
 			m.Status = "stopped"
 			m.Peers = nil
+			peers = nil
 			st = "stopped"
 			_ = s.store.UpsertMeshNode(m)
 		}
@@ -130,8 +256,8 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 			EntryEndpoint: ep.EntryAddr, RelayURI: ep.RelayURI, EntrySource: ep.EntrySource,
 			EntryReachable: ep.EntryReachable, EntryDiffEgress: ep.EntryDiffEgress,
 			Enabled: m.Enabled, IPMode: ipMode, MeshIP: m.MeshIP, Role: role,
-			ListenPort: m.ListenPort, StealthRelay: m.StealthRelay, StealthBlockedReason: stealthBlocked, Status: st, AgentVersion: n.AgentVersion,
-			SelfPeer: selfPeer, Peers: m.Peers,
+			ListenPort: m.ListenPort, StealthRelay: m.StealthRelay, StealthBlockedReason: stealthBlocked, Status: st, PeerObserved: peerObserved, AgentVersion: n.AgentVersion,
+			SelfPeer: selfPeer, Peers: peers,
 			PortForwards: m.PortForwards, ForwardStatuses: fwdStatuses,
 			PrivilegeTier: n.PrivilegeTier, Capabilities: n.Capabilities, NodeRole: n.NodeRole,
 			PlatformEnv: protocol.EffectivePlatformEnv(n.SysMetrics), ModuleSupport: n.ModuleSupport,

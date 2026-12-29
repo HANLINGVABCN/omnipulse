@@ -134,6 +134,13 @@ function summarizeMeshConn(n, allNodes) {
   if (!n.enabled) {
     return { state: 'off', badgeCls: '', label: '○ 未入网', sub: '未开启组网', peers, bestPeer, relays };
   }
+  if (n.status === 'offline' || (n.node_status && n.node_status !== 'online' && !n.peer_observed)) {
+    return { state: 'offline', badgeCls: 'danger', label: '○ 节点离线', sub: '探针与组网均已离线', peers: [], bestPeer: null, relays };
+  }
+  if (n.peer_observed && peers.length > 0) {
+    const latTxt = bestPeer ? `${bestPeer.conn_type || 'p2p'} · ${(bestPeer.latency_ms || 0).toFixed(1)} ms` : '在线';
+    return { state: 'connected', badgeCls: 'warn', label: `● 组网仍连 (${peers.length} 台)`, sub: `探针离线 · ${latTxt}`, peers, bestPeer, relays };
+  }
   if (n.status === 'degraded' || n.last_err) {
     return { state: 'err', badgeCls: 'danger', label: '✕ 运行异常', sub: n.last_err || '启动失败', peers, bestPeer, relays };
   }
@@ -234,10 +241,13 @@ function renderMeshOverview(container, data, allNodes) {
               const cs = summarizeMeshConn(n, nodes);
               const sp = n.self_peer || null;
               return `
-              <tr class="mesh-node-row" data-open-node="${esc(n.node_id)}" style="cursor:pointer">
+              <tr class="mesh-node-row" data-open-node="${esc(n.node_id)}" style="cursor:pointer${n.node_status && n.node_status !== 'online' && !n.peer_observed ? ';opacity:0.78' : ''}">
                 <td>
-                  <a class="row-link" data-nav href="/mesh/${encodeURIComponent(n.node_id)}">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.node_id)}</a>
-                  ${renderPlatformRoleBadges(n)}
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span class="status-dot ${n.node_status === 'online' ? 'online' : (n.node_status === 'pending' ? 'warn' : 'danger')}" title="${n.node_status === 'online' ? '节点在线' : '节点离线'}"></span>
+                    <a class="row-link" data-nav href="/mesh/${encodeURIComponent(n.node_id)}">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.node_id)}</a>
+                    ${renderPlatformRoleBadges(n)}
+                  </div>
                   <div class="muted mono" style="font-size:11px">
                     ${(() => {
                       const v4 = n.public_ipv4 || '';
@@ -410,7 +420,9 @@ function renderMeshNodeDetail(container, data, n) {
   const connectedSet = new Set(peers.map(p => p.hostname));
   const disconnected = eligibleNodes.filter(x => x.node_id !== n.node_id && x.enabled && !connectedSet.has(x.node_id));
   const selfPeer = n.self_peer || null;
-  const selfOnlineInMesh = !!(n.enabled && n.status === 'running');
+  const selfOnlineInMesh = !!(n.enabled && n.status === 'running' && (n.node_status === 'online' || n.peer_observed));
+  const statusBadgeCls = n.status === 'offline' ? 'danger' : (n.peer_observed ? 'warn' : (n.status === 'running' ? 'ok' : (n.status === 'degraded' ? 'warn' : '')));
+  const statusBadgeTxt = n.status === 'offline' ? '已离线' : (n.peer_observed ? '探针离线 · 组网仍连' : (n.status || 'stopped'));
   const forwards = Array.isArray(n.port_forwards) ? n.port_forwards : [];
   const fwdStatusByID = {};
   (Array.isArray(n.forward_statuses) ? n.forward_statuses : []).forEach(fs => { if (fs && fs.id) fwdStatusByID[fs.id] = fs; });
@@ -428,12 +440,14 @@ function renderMeshNodeDetail(container, data, n) {
         <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(n.node_id)}/overview">📊 节点详情</a>
       </div>
       <div class="btn-row">
-        <span class="badge ${n.status === 'running' ? 'ok' : n.status === 'degraded' ? 'warn' : ''}">状态: ${esc(n.status)}</span>
+        <span class="badge ${statusBadgeCls}">状态: ${esc(statusBadgeTxt)}</span>
         <label class="check-item" style="padding:4px 8px">
           <input type="checkbox" id="mdEnabled" ${n.enabled ? 'checked' : ''} ${locked ? 'disabled' : ''}> 启用组网
         </label>
       </div>
     </div>
+
+    ${n.peer_observed ? `<div class="callout-warn" style="margin-bottom:12px">ℹ️ 当前节点探针已离线，但其他在线组网机器仍可实时连通该节点；下方连通状态与延迟由在线对端节点实测提供。</div>` : ''}
 
     ${(() => {
       const cs = summarizeMeshConn(n, eligibleNodes);
@@ -450,7 +464,7 @@ function renderMeshNodeDetail(container, data, n) {
         ? `${cs.bestPeer.conn_type || 'p2p'}${cs.bestPeer.tunnel_proto ? '/' + cs.bestPeer.tunnel_proto : ''}`
         : '';
       const natPart = [protoPart, selfPeer?.nat_type || '', selfPeer?.version ? 'v' + selfPeer.version.split('-')[0] : ''].filter(Boolean).join(' · ') || '-';
-      const netColor = cs.state === 'connected' ? 'var(--ui-ok)' : (cs.state === 'err' ? 'var(--ui-danger)' : (cs.state === 'isolated' ? 'var(--ui-warn)' : 'var(--ui-text-2)'));
+      const netColor = cs.state === 'connected' ? (n.peer_observed ? 'var(--ui-warn)' : 'var(--ui-ok)') : (cs.state === 'err' || cs.state === 'offline' ? 'var(--ui-danger)' : (cs.state === 'isolated' ? 'var(--ui-warn)' : 'var(--ui-text-2)'));
       const cardValStyle = 'font-size:15px;font-weight:700;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
       const cardSubStyle = 'font-size:11.5px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
       return `
@@ -673,7 +687,7 @@ function renderMeshNodeDetail(container, data, n) {
                 <span class="badge" style="margin-top:2px">${ipModeLabel(n.ip_mode)}</span>
               </td>
               <td>
-                <span class="badge ${selfOnlineInMesh ? 'ok' : ''}">${selfOnlineInMesh ? '本机 (Local)' : esc(n.status || '未启动')}</span>
+                <span class="badge ${selfOnlineInMesh ? 'ok' : (n.status === 'offline' ? 'danger' : '')}">${selfOnlineInMesh ? '本机 (Local)' : (n.status === 'offline' ? '本机已离线' : esc(n.status || '未启动'))}</span>
               </td>
               <td class="mono">
                 ${selfOnlineInMesh ? `<div>0.0 ms</div><div class="muted" style="font-size:11px">丢包 0.0%</div>` : '<span class="muted">-</span>'}
