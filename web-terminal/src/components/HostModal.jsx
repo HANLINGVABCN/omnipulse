@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../api.js';
+import SecretRevealField from './SecretRevealControl.jsx';
 
 export default function HostModal({ host, hosts = [], onClose, onSaved }) {
   const editing = !!host;
@@ -92,16 +93,71 @@ export default function HostModal({ host, hosts = [], onClose, onSaved }) {
           {f.authType === 'password' ? (
             <>
               <label>密码</label>
-              <input type="text" className="masked-secret" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={f.password} onChange={set('password')} placeholder={editing ? '留空则不修改' : '服务器密码'} />
+              <SecretRevealField
+                canReveal={editing && !host?.managed && !!host?.hasPassword}
+                fetchValue={async () => {
+                  const r = await api('/hosts/' + host.id + '/reveal', 'POST', { field: 'password' });
+                  return r?.value || '';
+                }}
+              >
+                <input
+                  type="text"
+                  className="masked-secret"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  value={f.password}
+                  onChange={set('password')}
+                  placeholder={editing && host?.hasPassword ? '已配置（留空则不修改）' : (editing ? '留空则不修改' : '服务器密码')}
+                />
+              </SecretRevealField>
             </>
           ) : (
             <>
               <label>私钥文件路径 <span className="hint">比如 C:\Users\你\.ssh\id_ed25519，两种方式选一种</span></label>
               <input type="text" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={f.keyPath} onChange={set('keyPath')} placeholder={editing && host?.keyPath ? host.keyPath : ''} />
               <label>或直接粘贴私钥内容 <span className="hint">-----BEGIN OPENSSH PRIVATE KEY----- 开头那段</span></label>
-              <textarea rows={3} autoComplete="off" spellCheck={false} data-lpignore="true" value={f.keyContent} onChange={set('keyContent')} placeholder={editing ? '留空则不修改' : '粘贴私钥内容'} />
+              <SecretRevealField
+                canReveal={editing && !host?.managed && !!host?.hasKeyContent}
+                multiline
+                fetchValue={async () => {
+                  const r = await api('/hosts/' + host.id + '/reveal', 'POST', { field: 'keyContent' });
+                  return r?.value || '';
+                }}
+              >
+                <textarea
+                  rows={3}
+                  autoComplete="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  value={f.keyContent}
+                  onChange={set('keyContent')}
+                  placeholder={editing && host?.hasKeyContent ? '已配置私钥内容（留空则不修改）' : (editing ? '留空则不修改' : '粘贴私钥内容')}
+                />
+              </SecretRevealField>
               <label>密钥口令 <span className="hint">没设置过就留空</span></label>
-              <input type="text" className="masked-secret" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={f.passphrase} onChange={set('passphrase')} placeholder="留空 = 无口令" />
+              <SecretRevealField
+                canReveal={editing && !host?.managed && !!host?.hasPassphrase}
+                fetchValue={async () => {
+                  const r = await api('/hosts/' + host.id + '/reveal', 'POST', { field: 'passphrase' });
+                  return r?.value || '';
+                }}
+              >
+                <input
+                  type="text"
+                  className="masked-secret"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  value={f.passphrase}
+                  onChange={set('passphrase')}
+                  placeholder={editing && host?.hasPassphrase ? '已配置口令（留空则不修改）' : '留空 = 无口令'}
+                />
+              </SecretRevealField>
             </>
           )}
           {err && <div className="form-err">⚠️ {err}</div>}

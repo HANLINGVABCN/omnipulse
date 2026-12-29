@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js';
+import { api, bindSecretReveal, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js';
 import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js';
 import { bindHealthHoverPopover, renderAllSitesMonitorPage } from './health_popover.js';
 
@@ -1815,10 +1815,12 @@ function paintCertsPane(host, onReload) {
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <input id="cmTokInp" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" style="flex:1;min-width:260px" placeholder="${cachedCFTokenMeta.configured ? '已安全保存 Token；如需更换请粘贴新 Token' : '粘贴 Cloudflare API Token（权限：Zone:Zone:Read + Zone:DNS:Edit）'}">
+          ${cachedCFTokenMeta.configured ? `<button class="btn sm secret-eye-btn" id="cmTokReveal" type="button" title="查看已保存的 Token">👁 查看</button>` : ''}
           <button class="btn sm" id="cmTokTest" type="button">🧪 测试 Token</button>
           <button class="btn sm primary" id="cmTokSave" type="button">💾 验证并保存</button>
           ${cachedCFTokenMeta.configured ? `<button class="btn sm danger" id="cmTokClear" type="button">🗑 清除</button>` : ''}
         </div>
+        <div id="cmTokRevealBox" class="secret-reveal-box hidden"></div>
         <div id="cmTokOut" style="display:none;margin-top:8px;padding:8px 10px;border-radius:var(--ui-radius-sm);font-size:12px;white-space:pre-wrap"></div>
       </div>
 
@@ -1874,6 +1876,21 @@ function paintCertsPane(host, onReload) {
     tokOut.style.color = ok ? 'var(--ui-ok)' : 'var(--ui-danger)';
     tokOut.textContent = msg;
   };
+
+  const tokRevealBtn = host.querySelector('#cmTokReveal');
+  const tokRevealBox = host.querySelector('#cmTokRevealBox');
+  if (tokRevealBtn && tokRevealBox) {
+    bindSecretReveal({
+      button: tokRevealBtn,
+      panel: tokRevealBox,
+      idleLabel: '👁 查看',
+      activeLabel: '🙈 隐藏',
+      fetchValue: async () => {
+        const r = await api('/api/sites/cf-token/reveal', { method: 'POST' });
+        return r && r.token ? r.token : '';
+      },
+    });
+  }
 
   host.querySelector('#cmTokTest').onclick = async (e) => {
     const btn = e.currentTarget; btn.disabled = true;

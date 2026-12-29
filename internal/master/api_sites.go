@@ -43,7 +43,7 @@ func (s *Server) getSitesCFToken() string {
 	if !ok {
 		return ""
 	}
-	return strings.TrimSpace(v)
+	return strings.TrimSpace(s.decryptSecret(v))
 }
 
 func (s *Server) issueCertByDomains(ctx context.Context, domainsRaw, email string) (*sites.IssueCFDNSResult, error) {
@@ -284,7 +284,7 @@ func (s *Server) handleSitesCFToken(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Cloudflare Token 校验失败: " + err.Error()})
 			return
 		}
-		if err := s.store.SetKV(kvSitesCFToken, tok); err != nil {
+		if err := s.store.SetKV(kvSitesCFToken, s.encryptSecret(tok)); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -298,6 +298,21 @@ func (s *Server) handleSitesCFToken(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleSitesCFTokenReveal(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	tok := s.getSitesCFToken()
+	if tok == "" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "尚未保存 Cloudflare API Token"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "token": tok})
 }
 
 func (s *Server) handleSitesCFTokenTest(w http.ResponseWriter, r *http.Request) {

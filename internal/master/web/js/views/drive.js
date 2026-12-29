@@ -1,4 +1,4 @@
-import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js';
+import { api, bindSecretReveal, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncRoutePath, toast } from '../api.js';
 import { broadcastThemeToEmbeds } from '../themes.js';
 import { getWorkModeState, onWorkModeChange } from '../workmode.js';
 import {
@@ -1213,6 +1213,41 @@ function openExternalMountModal(existing) {
     }
   }
 
+  function secretRowHtml({ id, field, label, isSet, placeholder = '', mono = true }) {
+    const canReveal = isEdit && isSet;
+    const inputCls = mono ? 'input mono masked-secret' : 'input masked-secret';
+    return `
+      <div class="form-row">
+        <label>${esc(label)}</label>
+        <div class="secret-input-row">
+          <input id="${id}" type="text" class="${inputCls}" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${esc(isSet ? '已配置（留空不变）' : placeholder)}">
+          ${canReveal ? `<button type="button" class="btn sm secret-eye-btn" data-reveal-field="${esc(field)}" data-reveal-target="rev_${id}" title="查看已保存的密钥">👁</button>` : ''}
+        </div>
+        ${canReveal ? `<div id="rev_${id}" class="secret-reveal-box hidden"></div>` : ''}
+      </div>
+    `;
+  }
+
+  function bindSecretRevealFields() {
+    if (!isEdit || !existing) return;
+    fieldsHost.querySelectorAll('[data-reveal-field]').forEach((btn) => {
+      const field = btn.dataset.revealField;
+      const panel = fieldsHost.querySelector('#' + btn.dataset.revealTarget);
+      if (!field || !panel) return;
+      bindSecretReveal({
+        button: btn,
+        panel,
+        fetchValue: async () => {
+          const r = await api(`/api/drive/mounts/${encodeURIComponent(existing.id)}/reveal`, {
+            method: 'POST',
+            json: { field },
+          });
+          return r && r.value ? r.value : '';
+        },
+      });
+    });
+  }
+
   function renderFields() {
     const k = kindSel.value;
     if (k === 'node_dir') {
@@ -1252,30 +1287,30 @@ function openExternalMountModal(existing) {
         <div class="form-row"><label>远端 WebDAV URL</label><input id="fUrl" class="input mono" value="${esc(c.url || '')}" placeholder="https://dav.example.com/dav/"></div>
         <div class="form-grid">
           <div class="form-row"><label>账号</label><input id="fUser" class="input" value="${esc(c.username || '')}"></div>
-          <div class="form-row"><label>密码 ${c.password_set ? '（留空保持不变）' : ''}</label><input id="fPass" type="text" class="input masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.password_set ? '已配置' : ''}"></div>
+          ${secretRowHtml({ id: 'fPass', field: 'password', label: `密码${c.has_password ? '（留空保持不变）' : ''}`, isSet: !!c.has_password, mono: false })}
         </div>
         <div class="form-row"><label>子目录前缀（可选）</label><input id="fRoot" class="input mono" value="${esc(c.root_path || '')}" placeholder="例如：backup"></div>
       `;
     } else if (k === 'gdrive') {
       fieldsHost.innerHTML = `
-        <div class="form-row"><label>Access Token（直接测试用，或留空改用下方 OAuth2 自动续期）</label><input id="fAccess" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.access_token_set ? '已配置（留空不变）' : 'ya29....'}"></div>
+        ${secretRowHtml({ id: 'fAccess', field: 'access_token', label: 'Access Token（直接测试用，或留空改用下方 OAuth2 自动续期）', isSet: !!c.has_access_token, placeholder: 'ya29....' })}
         <div class="form-grid">
           <div class="form-row"><label>OAuth Client ID</label><input id="fCid" class="input mono" value="${esc(c.client_id || '')}"></div>
-          <div class="form-row"><label>OAuth Client Secret</label><input id="fCsec" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.client_secret_set ? '已配置（留空不变）' : ''}"></div>
+          ${secretRowHtml({ id: 'fCsec', field: 'client_secret', label: 'OAuth Client Secret', isSet: !!c.has_client_secret })}
         </div>
-        <div class="form-row"><label>Refresh Token（推荐，长期自动刷新）</label><input id="fRef" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.refresh_token_set ? '已配置（留空不变）' : '1//0...'}"></div>
+        ${secretRowHtml({ id: 'fRef', field: 'refresh_token', label: 'Refresh Token（推荐，长期自动刷新）', isSet: !!c.has_refresh_token, placeholder: '1//0...' })}
         <div class="form-row"><label>根目录 Folder ID（留空为我的云端硬盘 root）</label><input id="fRootId" class="input mono" value="${esc(c.root_folder_id || '')}" placeholder="root"></div>
       `;
     } else if (k === 'onedrive') {
       fieldsHost.innerHTML = `
-        <div class="form-row"><label>Access Token（直接测试用，或留空改用下方 OAuth2 自动续期）</label><input id="fAccess" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.access_token_set ? '已配置（留空不变）' : ''}"></div>
+        ${secretRowHtml({ id: 'fAccess', field: 'access_token', label: 'Access Token（直接测试用，或留空改用下方 OAuth2 自动续期）', isSet: !!c.has_access_token })}
         <div class="form-grid">
           <div class="form-row"><label>Azure App Client ID</label><input id="fCid" class="input mono" value="${esc(c.client_id || '')}"></div>
           <div class="form-row"><label>Tenant ID（默认 common）</label><input id="fTenant" class="input mono" value="${esc(c.tenant_id || 'common')}"></div>
         </div>
         <div class="form-grid">
-          <div class="form-row"><label>Client Secret（可选）</label><input id="fCsec" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.client_secret_set ? '已配置（留空不变）' : ''}"></div>
-          <div class="form-row"><label>Refresh Token</label><input id="fRef" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.refresh_token_set ? '已配置（留空不变）' : ''}"></div>
+          ${secretRowHtml({ id: 'fCsec', field: 'client_secret', label: 'Client Secret（可选）', isSet: !!c.has_client_secret })}
+          ${secretRowHtml({ id: 'fRef', field: 'refresh_token', label: 'Refresh Token', isSet: !!c.has_refresh_token })}
         </div>
         <div class="form-row"><label>根子目录（可选）</label><input id="fRoot" class="input mono" value="${esc(c.root_path || '')}" placeholder="例如：Documents"></div>
       `;
@@ -1287,7 +1322,7 @@ function openExternalMountModal(existing) {
         </div>
         <div class="form-grid">
           <div class="form-row"><label>Access Key ID</label><input id="fAk" class="input mono" value="${esc(c.access_key || '')}"></div>
-          <div class="form-row"><label>Secret Access Key</label><input id="fSk" type="text" class="input mono masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="${c.secret_key_set ? '已配置（留空不变）' : ''}"></div>
+          ${secretRowHtml({ id: 'fSk', field: 'secret_key', label: 'Secret Access Key', isSet: !!c.has_secret_key })}
         </div>
         <div class="form-grid">
           <div class="form-row"><label>Region（R2 填 auto）</label><input id="fRegion" class="input mono" value="${esc(c.region || 'auto')}"></div>
@@ -1295,6 +1330,7 @@ function openExternalMountModal(existing) {
         </div>
       `;
     }
+    bindSecretRevealFields();
   }
 
   renderFields();

@@ -193,6 +193,48 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(sub, "hosts/"):
 		rest := strings.TrimPrefix(sub, "hosts/")
+		if strings.HasSuffix(rest, "/reveal") {
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Pragma", "no-cache")
+			id := strings.TrimSuffix(rest, "/reveal")
+			h, ok := e.GetHost(id)
+			if !ok {
+				writeErr(w, http.StatusNotFound, "主机不存在")
+				return
+			}
+			if h.Managed {
+				writeErr(w, http.StatusBadRequest, "托管节点使用中枢免密密钥，没有手动保存的密码或私钥")
+				return
+			}
+			b, err := readJSONBody(r)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "无效 JSON")
+				return
+			}
+			field := strings.TrimSpace(stringVal(b["field"]))
+			var val string
+			switch field {
+			case "password":
+				val = h.Password
+			case "keyContent":
+				val = h.KeyContent
+			case "passphrase":
+				val = h.Passphrase
+			default:
+				writeErr(w, http.StatusBadRequest, "不支持查看该字段")
+				return
+			}
+			if val == "" {
+				writeErr(w, http.StatusNotFound, "该字段尚未配置")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "field": field, "value": val})
+			return
+		}
 		if strings.HasSuffix(rest, "/install-tmux") && r.Method == http.MethodPost {
 			id := strings.TrimSuffix(rest, "/install-tmux")
 			out, err := e.InstallTmuxOnHost(r.Context(), id)
@@ -255,6 +297,45 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 
 	case sub == "audit" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, e.store.readAuditTail(200))
+
+	case sub == "settings/provider-key/reveal":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		b, err := readJSONBody(r)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "无效 JSON")
+			return
+		}
+		pid := strings.TrimSpace(stringVal(b["providerId"]))
+		if pid == "" {
+			writeErr(w, http.StatusBadRequest, "缺少 providerId")
+			return
+		}
+		var found bool
+		var rawKey string
+		if provs, ok := e.GetSettingsRaw()["providers"].([]any); ok {
+			for _, raw := range provs {
+				if p, ok := raw.(map[string]any); ok && stringVal(p["id"]) == pid {
+					found = true
+					rawKey = stringVal(p["apiKey"])
+					break
+				}
+			}
+		}
+		if !found {
+			writeErr(w, http.StatusNotFound, "服务商不存在")
+			return
+		}
+		plain := strings.TrimSpace(e.store.decryptString(rawKey))
+		if plain == "" {
+			writeErr(w, http.StatusNotFound, "该服务商尚未配置 API Key")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "providerId": pid, "apiKey": plain})
 
 	case sub == "settings":
 		switch r.Method {
@@ -320,12 +401,25 @@ func (e *Engine) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 				modelName = stringVal(mod["name"])
 			}
 		} else if apiKey == "" {
-			// Match existing stored provider by baseURL when UI omitted unchanged masked key
+			// Match existing stored provider by providerId first, then baseURL when UI omitted unchanged masked key
+			pid := strings.TrimSpace(stringVal(b["providerId"]))
 			if provs, ok := e.GetSettingsRaw()["providers"].([]any); ok {
 				for _, raw := range provs {
-					if p, ok := raw.(map[string]any); ok && firstNonEmpty(stringVal(p["baseURL"]), stringVal(p["baseUrl"])) == baseURL {
+					p, ok := raw.(map[string]any)
+					if !ok {
+						continue
+					}
+					if pid != "" && stringVal(p["id"]) == pid {
 						apiKey = e.store.decryptString(stringVal(p["apiKey"]))
 						break
+					}
+				}
+				if apiKey == "" {
+					for _, raw := range provs {
+						if p, ok := raw.(map[string]any); ok && firstNonEmpty(stringVal(p["baseURL"]), stringVal(p["baseUrl"])) == baseURL {
+							apiKey = e.store.decryptString(stringVal(p["apiKey"]))
+							break
+						}
 					}
 				}
 			}

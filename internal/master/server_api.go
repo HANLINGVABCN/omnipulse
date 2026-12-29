@@ -69,6 +69,23 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleSettingsTelegramTokenReveal(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	s.rtMu.RLock()
+	tok := strings.TrimSpace(s.cfg.Telegram.BotToken)
+	s.rtMu.RUnlock()
+	if tok == "" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "尚未配置 Telegram Bot Token"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "token": tok})
+}
+
 // ProvisionNode creates a centrally-managed node of type "agent" (机器节点) or "proxy" (代理节点).
 // Supports state/city-level regionID (e.g. "US-CA-Los_Angeles") and independent multi-select feature toggles.
 func (s *Server) ProvisionNode(nodeID, nodeType, alias string, tags []string, regionIDOrCode, maintMode, proxyURL string, features *config.FeatureToggles, profiles []config.ProfileConfig, baseURL string) (*ProvisionResult, error) {

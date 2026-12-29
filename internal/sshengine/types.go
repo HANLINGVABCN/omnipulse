@@ -74,6 +74,7 @@ func (h HostConfig) PublicHost() map[string]any {
 		"managedNodeId": h.ManagedNodeID,
 		"hasPassword":   h.Password != "",
 		"hasKey":        h.KeyContent != "" || h.KeyPath != "",
+		"hasKeyContent": h.KeyContent != "",
 		"hasPassphrase": h.Passphrase != "",
 	}
 	if h.Managed {

@@ -518,6 +518,113 @@ export function cancelAllFollowUpRefreshes() {
   followUpTimers.clear();
 }
 
+export function bindSecretReveal({ button, panel, fetchValue, timeoutSec = 30, idleLabel = '👁', activeLabel = '🙈' }) {
+  if (!button || !panel || typeof fetchValue !== 'function') {
+    return { hide: () => {} };
+  }
+  let timer = null;
+  let open = false;
+  let currentValue = '';
+  let leftSec = timeoutSec;
+
+  const stopTimer = () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+
+  const hide = () => {
+    stopTimer();
+    open = false;
+    currentValue = '';
+    if (panel) {
+      panel.textContent = '';
+      panel.classList.add('hidden');
+    }
+    if (button) {
+      button.disabled = false;
+      button.textContent = idleLabel;
+      button.title = '查看已保存的密钥';
+      button.setAttribute('aria-pressed', 'false');
+    }
+  };
+
+  const renderOpen = (val) => {
+    currentValue = String(val ?? '');
+    leftSec = timeoutSec;
+    panel.textContent = '';
+
+    const code = document.createElement('code');
+    code.className = 'mono secret-reveal-value';
+    code.textContent = currentValue;
+
+    const meta = document.createElement('span');
+    meta.className = 'secret-reveal-meta';
+
+    const timerEl = document.createElement('span');
+    timerEl.className = 'secret-reveal-timer mono';
+    timerEl.textContent = `${leftSec}s 后隐藏`;
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn sm';
+    copyBtn.textContent = '📋 复制';
+    copyBtn.onclick = () => copyText(currentValue);
+
+    meta.appendChild(timerEl);
+    meta.appendChild(copyBtn);
+    panel.appendChild(code);
+    panel.appendChild(meta);
+    panel.classList.remove('hidden');
+
+    open = true;
+    button.textContent = activeLabel;
+    button.title = '隐藏密钥';
+    button.setAttribute('aria-pressed', 'true');
+
+    stopTimer();
+    timer = setInterval(() => {
+      if (!button.isConnected || !panel.isConnected) {
+        hide();
+        return;
+      }
+      leftSec -= 1;
+      if (leftSec <= 0) {
+        hide();
+        return;
+      }
+      timerEl.textContent = `${leftSec}s 后隐藏`;
+    }, 1000);
+  };
+
+  button.setAttribute('aria-pressed', 'false');
+  button.onclick = async () => {
+    if (open) {
+      hide();
+      return;
+    }
+    button.disabled = true;
+    try {
+      const val = await fetchValue();
+      if (!button.isConnected || !panel.isConnected) {
+        return;
+      }
+      if (!val) {
+        toast('未找到已保存的密钥', 'err');
+        return;
+      }
+      renderOpen(val);
+    } catch (err) {
+      toast((err && err.message) || '读取密钥失败', 'err');
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+  };
+
+  return { hide };
+}
+
 // scheduleFollowUpRefresh runs gentle staggered refreshes after async node actions
 // (OTA update, Caddy install/reload, EasyTier start, firewall apply) so the user never
 // has to manually press F5. Automatically pauses if modal is open or user is typing,

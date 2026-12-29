@@ -1,4 +1,4 @@
-import { getToken, markUnauthenticated, setToken, toast } from '../api.js';
+import { bindSecretReveal, getToken, markUnauthenticated, setToken, toast } from '../api.js';
 import { getWorkModeState, onWorkModeChange } from '../workmode.js';
 
 const IPCARE_TEMPLATE = `<header class="topbar">
@@ -432,7 +432,13 @@ const IPCARE_TEMPLATE = `<header class="topbar">
             <option value="true">已开启 (热启动，无需重启)</option>
           </select>
         </label>
-        <label>Telegram Bot Token (留空不改)<input id="setTgToken" type="text" class="masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="123456:AAH..." /></label>
+        <label>Telegram Bot Token (留空不改)
+          <div class="secret-input-row">
+            <input id="setTgToken" type="text" class="masked-secret" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" placeholder="123456:AAH..." />
+            <button id="btnRevealTgToken" type="button" class="btn sm secret-eye-btn hidden" title="查看已保存的 Token" aria-label="查看已保存的 Token">👁</button>
+          </div>
+          <div id="setTgTokenRevealBox" class="secret-reveal-box hidden"></div>
+        </label>
         <label>Admin Chat IDs (逗号分隔)<input id="setTgAdmins" type="text" placeholder="8748544183" /></label>
         <label>每日定时电报简报
           <select id="setDrEnabled">
@@ -472,6 +478,7 @@ function initIPCareInstance(container) {
   ];
 
   let allMasterNodes = [];
+  let tgRevealCtl = null;
   let cachedNodes = []; // IP-Care-enabled nodes only (proxy nodes + agent nodes with capabilities.ip_care)
   let unenrolledAgentNodes = []; // Existing agent nodes without capabilities.ip_care
   let typeFilter = ''; // '' | 'agent' | 'proxy'
@@ -615,6 +622,7 @@ function initIPCareInstance(container) {
     byId(id).classList.remove('hidden');
   }
   function closeModal(id) {
+    if (id === 'modalSettings' && tgRevealCtl) tgRevealCtl.hide();
     byId(id).classList.add('hidden');
   }
 
@@ -625,14 +633,20 @@ function initIPCareInstance(container) {
   // 点击背景遮罩或按 ESC 关闭弹窗
   qAll('.modal').forEach(m => {
     m.addEventListener('click', e => {
-      if (e.target === m) m.classList.add('hidden');
+      if (e.target === m) {
+        if (m.id === 'modalSettings' && tgRevealCtl) tgRevealCtl.hide();
+        m.classList.add('hidden');
+      }
     });
   });
   const onDocKeydown = (e) => {
     if (!isViewVisible()) return;
     if (e.key === 'Escape') {
       closeAllDropdowns();
-      qAll('.modal:not(.hidden)').forEach(m => m.classList.add('hidden'));
+      qAll('.modal:not(.hidden)').forEach(m => {
+        if (m.id === 'modalSettings' && tgRevealCtl) tgRevealCtl.hide();
+        m.classList.add('hidden');
+      });
     }
   };
   const onDocClick = (e) => {
@@ -1700,13 +1714,24 @@ function initIPCareInstance(container) {
   });
 
   // ===== IP 养护设置（Telegram Bot 与每日巡检日报） =====
+  tgRevealCtl = bindSecretReveal({
+    button: byId('btnRevealTgToken'),
+    panel: byId('setTgTokenRevealBox'),
+    fetchValue: async () => {
+      const r = await apiFetch('/api/settings/telegram-token/reveal', { method: 'POST' });
+      return r && r.token ? r.token : '';
+    },
+  });
+
   async function openIPCareSettings() {
     closeAllDropdowns();
     try {
       const st = await apiFetch('/api/settings');
+      tgRevealCtl.hide();
       byId('setTgEnabled').value = String(!!st.telegram_enabled);
       byId('setTgToken').value = '';
       byId('setTgToken').placeholder = st.bot_token_set ? '已配置 (留空保持原 Token)' : '123456:AAH...';
+      byId('btnRevealTgToken').classList.toggle('hidden', !st.bot_token_set);
       byId('setTgAdmins').value = (st.admin_chat_ids || []).join(',');
       byId('setDrEnabled').value = String(st.daily_report_enabled !== false);
       byId('setDrHour').value = st.daily_report_hour ?? 9;
@@ -1733,6 +1758,12 @@ function initIPCareInstance(container) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ telegram_enabled, bot_token, admin_chat_ids, daily_report_enabled, daily_report_hour })
       });
+      if (bot_token) {
+        tgRevealCtl.hide();
+        byId('setTgToken').value = '';
+        byId('setTgToken').placeholder = '已配置 (留空保持原 Token)';
+        byId('btnRevealTgToken').classList.remove('hidden');
+      }
       byId('setSaveTip').textContent = '✅ IP 养护（Bot 与巡检日报）设置已保存并实时热生效';
       showToast('✅ IP 养护设置已更新', 'ok', 3000);
     } catch (e) {

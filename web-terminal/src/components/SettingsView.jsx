@@ -4,6 +4,7 @@ import { ws } from '../ws.js';
 import DataBackup from './DataBackup.jsx';
 import MemorySettings from './MemorySettings.jsx';
 import McpSettings from './McpSettings.jsx';
+import SecretRevealField from './SecretRevealControl.jsx';
 
 const rand = (p) => p + '_' + Math.random().toString(36).slice(2, 10);
 
@@ -235,8 +236,8 @@ export default function SettingsView() {
   const save = async (next) => {
     setErr('');
     try {
-      await api('/settings', 'PUT', next);
-      setS(next);
+      const upd = await api('/settings', 'PUT', next);
+      setS(upd && typeof upd === 'object' ? upd : next);
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);
       return true;
@@ -277,7 +278,7 @@ export default function SettingsView() {
   const testProvider = async (p) => {
     setTestState((t) => ({ ...t, [p.id]: { loading: true } }));
     try {
-      const r = await api('/ai/test', 'POST', { baseURL: p.baseURL, apiKey: p.apiKey });
+      const r = await api('/ai/test', 'POST', { providerId: p.id, baseURL: p.baseURL, apiKey: p.apiKey });
       if (r.models.length) {
         setTestState((t) => ({ ...t, [p.id]: { ok: true, msg: `连接成功，拉到 ${r.count} 个模型` } }));
         setFetchBox({ providerId: p.id, models: r.models, picked: new Set(r.models.slice(0, 20)), filter: '' });
@@ -324,7 +325,7 @@ export default function SettingsView() {
   const runChatTest = async (p, m) => {
     setChatTest((t) => ({ ...t, [m.id]: { loading: true } }));
     try {
-      const r = await api('/ai/chat-test', 'POST', { baseURL: p.baseURL, apiKey: p.apiKey, model: m.name });
+      const r = await api('/ai/chat-test', 'POST', { providerId: p.id, baseURL: p.baseURL, apiKey: p.apiKey, model: m.name });
       setChatTest((t) => ({ ...t, [m.id]: { ok: true, msg: `通！${r.ms}ms · 回复：「${r.reply}」` } }));
     } catch (e) {
       setChatTest((t) => ({ ...t, [m.id]: { ok: false, msg: e.message } }));
@@ -406,7 +407,26 @@ export default function SettingsView() {
                   </div>
                 </div>
                 <label>API Key {preset && <span className="hint">{preset.keySite}</span>}</label>
-                <input type="text" className="masked-secret" autoComplete="off" autoCorrect="off" spellCheck={false} data-lpignore="true" data-1p-ignore="true" value={p.apiKey || ''} onChange={(e) => updProvider(p.id, { apiKey: e.target.value })} placeholder="sk-…" />
+                <SecretRevealField
+                  canReveal={!!p.hasApiKey}
+                  fetchValue={async () => {
+                    const r = await api('/settings/provider-key/reveal', 'POST', { providerId: p.id });
+                    return r?.apiKey || '';
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="masked-secret"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    value={p.apiKey || ''}
+                    onChange={(e) => updProvider(p.id, { apiKey: e.target.value })}
+                    placeholder={p.hasApiKey ? '已配置（留空保持不变）' : 'sk-…'}
+                  />
+                </SecretRevealField>
 
                 <div className="card-actions">
                   <button className="btn primary" disabled={t.loading} onClick={() => testProvider(p)}>{t.loading ? '测试中…' : '测试并拉取模型'}</button>

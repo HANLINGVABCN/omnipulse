@@ -346,6 +346,14 @@ func (s *Server) handleDriveMountItem(w http.ResponseWriter, r *http.Request) {
 		s.handleDriveMountTest(w, r, mount)
 		return
 	}
+	if len(parts) == 2 && parts[1] == "reveal" {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.handleDriveMountReveal(w, r, mount)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "webdav" {
 		s.handleDriveMountWebDAVConfig(w, r, mount)
 		return
@@ -433,6 +441,50 @@ func (s *Server) handleDriveMountItem(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleDriveMountReveal(w http.ResponseWriter, r *http.Request, mount *storage.DriveMountRecord) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	if mount.Kind == "node" || mount.Kind == "node_dir" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "该类型驱动器没有可查看的外部密钥"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	var req struct {
+		Field string `json:"field"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
+		return
+	}
+	var cfg drive.CloudMountConfig
+	if err := json.Unmarshal([]byte(s.decryptSecret(mount.ConfigJSON)), &cfg); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "读取挂载配置失败"})
+		return
+	}
+	field := strings.TrimSpace(req.Field)
+	var val string
+	switch field {
+	case "password":
+		val = cfg.Password
+	case "client_secret":
+		val = cfg.ClientSecret
+	case "refresh_token":
+		val = cfg.RefreshToken
+	case "access_token":
+		val = cfg.AccessToken
+	case "secret_key":
+		val = cfg.SecretKey
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持查看该字段"})
+		return
+	}
+	if val == "" {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "该字段尚未配置"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "field": field, "value": val})
 }
 
 // handleDriveMountWebDAVConfig configures independent per-drive WebDAV switch & credentials

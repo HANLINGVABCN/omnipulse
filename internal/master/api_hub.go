@@ -88,6 +88,7 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/sites/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesOverview)))
 	s.mux.HandleFunc("/api/sites/cf-token", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCFToken)))
 	s.mux.HandleFunc("/api/sites/cf-token/test", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCFTokenTest)))
+	s.mux.HandleFunc("/api/sites/cf-token/reveal", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCFTokenReveal)))
 	s.mux.HandleFunc("/api/sites/certs", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCerts)))
 	s.mux.HandleFunc("/api/sites/certs/renew", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCertRenew)))
 	s.mux.HandleFunc("/api/sites/render-block", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesRenderBlock)))

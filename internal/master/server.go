@@ -486,6 +486,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/logout", s.requireWebEnabled(s.handleLogout))
 	s.mux.HandleFunc("/api/auth/status", s.requireWebEnabled(s.handleAuthStatus))
 	s.mux.HandleFunc("/api/settings", s.requireWebEnabled(s.requireAPIAuth(s.handleSettings)))
+	s.mux.HandleFunc("/api/settings/telegram-token/reveal", s.requireWebEnabled(s.requireAPIAuth(s.handleSettingsTelegramTokenReveal)))
 	s.mux.HandleFunc("/api/settings/2fa/setup", s.requireWebEnabled(s.requireAPIAuth(s.handle2FASetup)))
 	s.mux.HandleFunc("/api/settings/2fa/confirm", s.requireWebEnabled(s.requireAPIAuth(s.handle2FAConfirm)))
 	s.mux.HandleFunc("/api/settings/2fa/disable", s.requireWebEnabled(s.requireAPIAuth(s.handle2FADisable)))
