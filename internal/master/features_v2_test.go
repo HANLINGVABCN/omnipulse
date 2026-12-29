@@ -167,25 +167,6 @@ func TestUptimeProbingHTTPAndTCP(t *testing.T) {
 	if !tcpRes.OK {
 		t.Fatalf("expected TCP probe OK, got %+v", tcpRes)
 	}
-
-	srv := newTestFeatureServer(t)
-	if err := srv.store.UpsertUptimeMonitor(storage.UptimeMonitorRecord{
-		ID:            "up_test1",
-		Name:          "Local Test",
-		Kind:          "http",
-		Target:        ts.URL,
-		ProbeNodes:    []string{"master"},
-		Enabled:       true,
-		IntervalSec:   60,
-		TimeoutSec:    5,
-		FailThreshold: 2,
-	}); err != nil {
-		t.Fatalf("UpsertUptimeMonitor: %v", err)
-	}
-	results, err := srv.uptimeEngine.CheckMonitorNow(context.Background(), "up_test1")
-	if err != nil || len(results) != 1 || !results[0].OK {
-		t.Fatalf("CheckMonitorNow failed: results=%+v err=%v", results, err)
-	}
 }
 
 func TestBackupMasterSnapshotAndSSRRoutes(t *testing.T) {
@@ -226,9 +207,10 @@ func TestBackupMasterSnapshotAndSSRRoutes(t *testing.T) {
 
 	// Verify new SSR routes render with matching active nav and title
 	for path, wantTitle := range map[string]string{
-		"/uptime":  "站点与端口监测",
-		"/alerts":  "告警与配额",
-		"/backups": "备份中心",
+		"/sites/monitor": "网站托管",
+		"/proxy/monitor": "代理协议",
+		"/alerts":        "告警与配额",
+		"/backups":       "备份中心",
 	} {
 		view, title := resolveInitialWebView(path)
 		if !strings.Contains(path, view) || title != wantTitle {
@@ -282,7 +264,7 @@ func TestProvisionAndDetailTrafficQuotaAutoPausePct(t *testing.T) {
 	}
 }
 
-func TestTsubasaVersionValidationAndUptimeDiscoverImport(t *testing.T) {
+func TestTsubasaVersionValidationAndIntegratedServiceHealth(t *testing.T) {
 	// 1. Tsubasa two-part & three-part versions must validate; path/URL injections must fail.
 	for _, good := range []string{"312.25", "313.43", "313.43.1", "313.43-rc1"} {
 		if !safeTsubasaVersionRe.MatchString(good) {
@@ -295,74 +277,89 @@ func TestTsubasaVersionValidationAndUptimeDiscoverImport(t *testing.T) {
 		}
 	}
 
-	// 2. Uptime discover & import should find managed sites + TCP proxy ports and deduplicate imports.
+	// 2. Integrated site & proxy health APIs check real HTTP sites (200/401 OK, 502 error) and TCP proxy ports.
+	okSiteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized) // Auth-protected site still counts as reachable!
+	}))
+	defer okSiteSrv.Close()
+	badSiteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer badSiteSrv.Close()
+
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp: %v", err)
+	}
+	defer func() { _ = tcpLn.Close() }()
+	go func() {
+		for {
+			c, err := tcpLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	tcpPort := tcpLn.Addr().(*net.TCPAddr).Port
+
 	srv, ts, tok := newTestMaster(t)
-	if err := srv.store.ProvisionNode(srv.cfg.TenantID, "node-disc", "agent", "香港节点", nil, "sec-d", "th-d", time.Now().Add(time.Hour), nil); err != nil {
+	if err := srv.store.ProvisionNode(srv.cfg.TenantID, "node-hlth", "agent", "香港节点", nil, "sec-h", "th-h", time.Now().Add(time.Hour), nil); err != nil {
 		t.Fatalf("ProvisionNode: %v", err)
 	}
 	_ = srv.store.UpsertHeartbeat(srv.cfg.TenantID, protocol.HeartbeatPayload{
-		NodeID:     "node-disc",
-		PublicIPv4: "203.0.113.10",
+		NodeID:     "node-hlth",
+		PublicIPv4: "127.0.0.1",
 	}, time.Now().UTC())
-	if err := srv.store.UpsertSite(protocol.SiteRecord{
-		ID:        "site-1",
-		NodeID:    "node-disc",
-		Domain:    "panel.example.com",
-		Type:      "reverse_proxy",
-		Upstream:  "127.0.0.1:8080",
-		Enabled:   true,
-		AutoHTTPS: true,
-		TLSMode:   "auto",
-	}); err != nil {
-		t.Fatalf("UpsertSite: %v", err)
-	}
-	if err := srv.store.UpsertProxyInbound(storage.ProxyInboundRecord{
-		NodeID:     "node-disc",
-		Protocol:   "vless_reality",
-		Enabled:    true,
-		ListenPort: 44443,
-	}); err != nil {
-		t.Fatalf("UpsertProxyInbound: %v", err)
-	}
+	srv.hub.mu.Lock()
+	srv.hub.conns["node-hlth"] = &agentConn{nodeID: "node-hlth", clientIP: "127.0.0.1"}
+	srv.hub.mu.Unlock()
+	defer func() {
+		srv.hub.mu.Lock()
+		delete(srv.hub.conns, "node-hlth")
+		srv.hub.mu.Unlock()
+	}()
 
-	code, raw := apiDo(t, ts, tok, http.MethodGet, "/api/uptime/discover", nil)
-	if code != http.StatusOK {
-		t.Fatalf("discover failed (%d): %s", code, raw)
-	}
-	var disc struct {
-		Items []uptimeDiscoverItem `json:"items"`
-	}
-	if err := json.Unmarshal(raw, &disc); err != nil {
-		t.Fatalf("decode discover: %v", err)
-	}
-	if len(disc.Items) != 2 {
-		t.Fatalf("expected 2 discovered items (1 site + 1 proxy), got %d: %+v", len(disc.Items), disc.Items)
-	}
-
-	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/uptime/import", map[string]any{
-		"items": disc.Items,
+	_ = srv.store.UpsertSite(protocol.SiteRecord{
+		ID: "site-ok", NodeID: "node-hlth", Domain: okSiteSrv.URL, Type: "proxy", Enabled: true, TLSMode: "off",
 	})
+	_ = srv.store.UpsertSite(protocol.SiteRecord{
+		ID: "site-bad", NodeID: "node-hlth", Domain: badSiteSrv.URL, Type: "proxy", Enabled: true, TLSMode: "off",
+	})
+	_ = srv.store.UpsertProxyInbound(storage.ProxyInboundRecord{
+		NodeID: "node-hlth", Protocol: "vless_reality", Enabled: true, ListenPort: tcpPort,
+	})
+
+	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/sites/health/check", map[string]any{})
 	if code != http.StatusOK {
-		t.Fatalf("import failed (%d): %s", code, raw)
+		t.Fatalf("sites health check failed (%d): %s", code, raw)
 	}
-	var imp struct {
-		Created int `json:"created"`
-		Skipped int `json:"skipped"`
+	var sResp struct {
+		Summary map[string]int   `json:"summary"`
+		Items   []SiteHealthItem `json:"items"`
 	}
-	_ = json.Unmarshal(raw, &imp)
-	if imp.Created != 2 || imp.Skipped != 0 {
-		t.Fatalf("expected created=2 skipped=0, got %+v", imp)
+	if err := json.Unmarshal(raw, &sResp); err != nil {
+		t.Fatalf("decode sites health: %v", err)
+	}
+	if sResp.Summary["ok"] != 1 || sResp.Summary["error"] != 1 || len(sResp.Items) != 2 {
+		t.Fatalf("expected 1 ok and 1 error site, got summary=%+v items=%+v", sResp.Summary, sResp.Items)
+	}
+	if sResp.Items[0].Status != "error" {
+		t.Fatalf("expected error sites sorted first for immediate visibility, got %+v", sResp.Items)
 	}
 
-	// Second import of same items should skip both cleanly.
-	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/uptime/import", map[string]any{
-		"items": disc.Items,
-	})
+	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/proxy/health/check", map[string]any{})
 	if code != http.StatusOK {
-		t.Fatalf("second import failed (%d): %s", code, raw)
+		t.Fatalf("proxy health check failed (%d): %s", code, raw)
 	}
-	_ = json.Unmarshal(raw, &imp)
-	if imp.Created != 0 || imp.Skipped != 2 {
-		t.Fatalf("expected second import created=0 skipped=2, got %+v", imp)
+	var pResp struct {
+		Summary map[string]int    `json:"summary"`
+		Items   []ProxyHealthItem `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &pResp); err != nil {
+		t.Fatalf("decode proxy health: %v", err)
+	}
+	if pResp.Summary["ok"] != 1 || pResp.Summary["error"] != 0 || len(pResp.Items) != 1 || pResp.Items[0].ProbeMode != "tcp" {
+		t.Fatalf("expected 1 ok TCP proxy, got summary=%+v items=%+v", pResp.Summary, pResp.Items)
 	}
 }

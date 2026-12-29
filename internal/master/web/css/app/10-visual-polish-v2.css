@@ -269,68 +269,229 @@ html.op-side-collapsed #sidebar .nav-btn.active::before {
   gap: 8px;
 }
 
-/* 5. Distributed Uptime & Block Matrix */
-.uptime-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: 12px;
-  margin-top: 10px;
+/* 5. Integrated Site & Proxy Health Entry Card + Hover/Hold Green-Red Dot Popover */
+.stat-health-entry {
+  position: relative;
+  cursor: pointer;
+  border-color: color-mix(in srgb, var(--ui-accent) 30%, var(--ui-border)) !important;
+  transition: border-color 0.18s ease, box-shadow 0.2s ease, transform 0.15s ease;
 }
-@media (max-width: 640px) {
-  .uptime-grid { grid-template-columns: 1fr; }
+.stat-health-entry:hover,
+.stat-health-entry:focus-visible {
+  border-color: var(--ui-accent) !important;
+  box-shadow: 0 8px 24px color-mix(in srgb, #000000 22%, transparent), 0 0 0 1px color-mix(in srgb, var(--ui-accent) 26%, transparent) !important;
+  transform: translateY(-1px);
 }
-.uptime-card.is-partial {
-  border-color: color-mix(in srgb, var(--ui-warn) 55%, var(--ui-border));
-}
-.uptime-card.is-down {
-  border-color: color-mix(in srgb, var(--ui-danger) 55%, var(--ui-border));
-}
-.uptime-summary-bar {
+.stat-health-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  font-size: 12px;
-  color: var(--ui-text-2);
-  padding: 7px 10px;
-  margin: 8px 0;
-  border-radius: 8px;
-  background: var(--ui-surface-2);
-  border: 1px solid var(--ui-border);
-}
-.uptime-summary-bar .tone-ok { color: var(--ui-ok); }
-.uptime-summary-bar .tone-warn { color: var(--ui-warn); }
-.uptime-summary-bar .tone-danger { color: var(--ui-danger); }
-
-.uptime-matrix-cells {
-  display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px;
 }
-.uptime-cell {
+.stat-health-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.stat-entry-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 28%, transparent);
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.stat-peek-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-2);
+  color: var(--ui-text-2);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+.stat-peek-btn:hover {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+}
+.stat-health-foot {
+  margin-top: 6px;
+  font-size: 11.2px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.health-popover {
+  position: fixed;
+  z-index: 9990;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  background: var(--ui-surface);
+  border: 1px solid color-mix(in srgb, var(--ui-accent) 32%, var(--ui-border-hi));
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42), 0 0 0 1px color-mix(in srgb, #ffffff 5%, transparent);
+  overflow: hidden;
+  animation: hpFadeIn 0.14s ease-out;
+}
+@keyframes hpFadeIn {
+  from { opacity: 0; transform: translateY(-4px) scale(0.985); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.hp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  background: var(--ui-surface-2);
+  border-bottom: 1px solid var(--ui-border);
+  flex-shrink: 0;
+}
+.hp-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.hp-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ui-text);
+  white-space: nowrap;
+}
+.hp-counts {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 9px;
-  border-radius: 8px;
   font-size: 11.5px;
-  border: 1px solid var(--ui-border);
-  background: var(--ui-surface-2);
 }
-.uptime-cell.is-ok {
-  border-color: color-mix(in srgb, var(--ui-ok) 32%, var(--ui-border));
-  background: color-mix(in srgb, var(--ui-ok) 9%, var(--ui-surface-2));
+.hp-cnt-ok { color: var(--ui-ok); font-weight: 600; }
+.hp-cnt-err { color: var(--ui-danger); font-weight: 600; }
+.hp-recheck-btn {
+  padding: 2px 8px !important;
+  font-size: 11px !important;
+  height: auto !important;
 }
-.uptime-cell.is-fail {
-  border-color: color-mix(in srgb, var(--ui-danger) 42%, var(--ui-border));
-  background: color-mix(in srgb, var(--ui-danger) 11%, var(--ui-surface-2));
+.hp-list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
-.uptime-cell .uc-name {
+.hp-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+}
+.hp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.hp-row:hover {
+  background: var(--ui-hover);
+}
+.hp-row.is-error {
+  background: color-mix(in srgb, var(--ui-danger) 7%, transparent);
+}
+.hp-row.is-error:hover {
+  background: color-mix(in srgb, var(--ui-danger) 13%, transparent);
+}
+.hp-row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.hp-row-name {
+  font-size: 12px;
   font-weight: 550;
   color: var(--ui-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.uptime-cell .uc-val {
-  color: var(--ui-text-2);
+.hp-row-sub {
+  font-size: 10.8px;
+  color: var(--ui-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hp-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.hp-row-meta {
   font-size: 11px;
+  color: var(--ui-text-2);
+  white-space: nowrap;
+}
+.hp-row-meta.is-err {
+  color: var(--ui-danger);
+  font-weight: 600;
+}
+.hp-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.hp-dot.is-green {
+  background: var(--ui-ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-ok) 24%, transparent);
+}
+.hp-dot.is-red {
+  background: var(--ui-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-danger) 28%, transparent);
+}
+.hp-dot.is-amber {
+  background: var(--ui-warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-warn) 24%, transparent);
+}
+.hp-dot.is-muted {
+  background: var(--ui-muted);
+  opacity: 0.55;
+}
+.hp-foot {
+  padding: 6px 10px;
+  border-top: 1px solid var(--ui-border);
+  background: var(--ui-surface-2);
+  flex-shrink: 0;
+}
+.hp-foot-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ui-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 3px 4px;
+  text-align: center;
+  border-radius: 6px;
+}
+.hp-foot-btn:hover {
+  background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
 }
 
 /* 6. Multi-Select Check Chips (Alerts & Uptime Modals) */

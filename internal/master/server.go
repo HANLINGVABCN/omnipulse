@@ -70,7 +70,7 @@ type Server struct {
 	sshEngine          *sshengine.Engine
 	guard              *security.AccessGuard
 	metricsAlertEngine *MetricsAlertEngine
-	uptimeEngine       *UptimeMonitorEngine
+	serviceHealth      *ServiceHealthMonitor
 	backupCenter       *BackupCenter
 
 	usedTOTPMu sync.Mutex
@@ -174,7 +174,7 @@ func NewServer(cfg *config.MasterConfig, store *storage.Store, logger *slog.Logg
 	}
 	s.sshEngine = s.newNativeSSHEngine()
 	s.metricsAlertEngine = NewMetricsAlertEngine(s)
-	s.uptimeEngine = NewUptimeMonitorEngine(s)
+	s.serviceHealth = NewServiceHealthMonitor(s)
 	s.backupCenter = NewBackupCenter(s)
 	hub.SetOnMetricsSample(s.metricsAlertEngine.OnMetricsSample)
 	hub.SetPublicBaseURLProvider(s.DefaultInstallBaseURL)
@@ -557,7 +557,7 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	go s.RunSiteCertAutoRenewLoop(ctx)
 	go s.RunDynamicWhitelistLoop(ctx)
 	go s.metricsAlertEngine.RunLoop(ctx)
-	go s.uptimeEngine.RunLoop(ctx)
+	go s.serviceHealth.RunLoop(ctx)
 	go s.backupCenter.RunLoop(ctx)
 
 	s.rtMu.Lock()

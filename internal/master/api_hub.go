@@ -71,12 +71,11 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/alerts/rules", s.requireWebEnabled(s.requireAPIAuth(s.handleAlertRules)))
 	s.mux.HandleFunc("/api/alerts/rules/", s.requireWebEnabled(s.requireAPIAuth(s.handleAlertRuleByID)))
 
-	// Distributed Uptime & Block/Reachability Probing
-	s.mux.HandleFunc("/api/uptime/matrix", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMatrix)))
-	s.mux.HandleFunc("/api/uptime/discover", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeDiscover)))
-	s.mux.HandleFunc("/api/uptime/import", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeImport)))
-	s.mux.HandleFunc("/api/uptime/monitors", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMonitors)))
-	s.mux.HandleFunc("/api/uptime/monitors/", s.requireWebEnabled(s.requireAPIAuth(s.handleUptimeMonitorByID)))
+	// Lightweight Automatic Site & Proxy Availability Health Probing
+	s.mux.HandleFunc("/api/sites/health", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesHealth)))
+	s.mux.HandleFunc("/api/sites/health/check", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesHealthCheck)))
+	s.mux.HandleFunc("/api/proxy/health", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyHealth)))
+	s.mux.HandleFunc("/api/proxy/health/check", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyHealthCheck)))
 
 	// Scheduled Backup Center (reusing Drive/Cloud mounts)
 	s.mux.HandleFunc("/api/backups/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleBackupsOverview)))

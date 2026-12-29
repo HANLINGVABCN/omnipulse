@@ -1,7 +1,9 @@
 import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js';
 import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js';
+import { bindHealthHoverPopover, renderAllSitesMonitorPage } from './health_popover.js';
 
 let sitesNodeID = '';
+let sitesMonitorMode = false;
 let sitesViewTab = 'list'; // 'list' | 'caddyfile' | 'certs' | 'settings' | 'logs'
 let editingSiteState = null; // null | { isNew, nodeId, tab: 'form'|'config', draft: {...}, blockText: '' }
 let pendingSitePrefill = null;
@@ -9,11 +11,20 @@ let cachedCFTokenMeta = { configured: false, masked: '' };
 let cachedCerts = [];
 
 export function setSitesSelectedNode(id, prefill = null) {
+  sitesMonitorMode = false;
   if (sitesNodeID !== (id || '')) {
     editingSiteState = null;
   }
   sitesNodeID = id || '';
   if (prefill) pendingSitePrefill = prefill;
+}
+
+export function setSitesMonitorMode(enabled) {
+  sitesMonitorMode = !!enabled;
+  if (sitesMonitorMode) {
+    sitesNodeID = '';
+    editingSiteState = null;
+  }
 }
 
 function fmtSiteType(t) {
@@ -493,6 +504,16 @@ function openCreateCertModal(onCreated) {
 }
 
 export async function renderSitesView(container) {
+  if (sitesMonitorMode) {
+    syncHashRoute('sites/monitor');
+    await renderAllSitesMonitorPage(container, {
+      onBack: () => {
+        sitesMonitorMode = false;
+        navigateTo('sites');
+      },
+    });
+    return;
+  }
   const ov = await api('/api/sites/overview');
   const nodes = Array.isArray(ov.nodes) ? ov.nodes : [];
   cachedCFTokenMeta = {
@@ -566,7 +587,21 @@ function renderSitesNodeList(container, rawNodes) {
       <div class="stat-card"><div class="stat-label">可建站机器</div><div class="stat-val">${nodes.length}</div></div>
       <div class="stat-card"><div class="stat-label">已安装 Caddy 节点</div><div class="stat-val" style="color:var(--ui-accent)">${installedNodes}</div></div>
       <div class="stat-card"><div class="stat-label">运行中引擎</div><div class="stat-val" style="color:var(--ui-ok)">${runningNodes}</div></div>
-      <div class="stat-card"><div class="stat-label">全网托管站点</div><div class="stat-val">${activeSites} <span class="muted" style="font-size:12px">/ 共 ${totalSites}</span>${abnormalSites > 0 ? ` <span class="badge danger" style="margin-left:6px;vertical-align:middle">⚠ ${abnormalSites} 异常</span>` : ''}</div></div>
+      <div class="stat-card stat-health-entry" id="sitesAllHealthCard" role="button" tabindex="0" title="悬停预览全网站点绿/红点状态，点击查看完整可用性监控">
+        <div class="stat-health-head">
+          <div class="stat-label">全网托管站点</div>
+          <div class="stat-health-actions">
+            <button type="button" class="stat-peek-btn" data-hp-peek title="预览全网站点状态">👁</button>
+            <span class="stat-entry-pill">监控详情 ↗</span>
+          </div>
+        </div>
+        <div class="stat-val">${activeSites} <span class="muted" style="font-size:12px">/ 共 ${totalSites}</span></div>
+        <div class="stat-health-foot mono" id="sitesAllHealthSummary">
+          ${abnormalSites > 0
+            ? `<span class="hp-cnt-err">● ${abnormalSites} 异常</span> <span class="muted">· 检测中…</span>`
+            : `<span class="muted">⏳ 正在获取可用性状态…</span>`}
+        </div>
+      </div>
     </div>
 
     ${nodes.length === 0 ? `<div class="card muted">暂无服务器节点，请先在「📊 节点」中添加机器。</div>` : `
@@ -616,6 +651,83 @@ function renderSitesNodeList(container, rawNodes) {
   `;
   bindModuleNodesDrawer(container, 'sites', () => renderSitesView(container));
   container.querySelector('#btnSitesListRef').onclick = () => renderSitesView(container);
+
+  // Wire hover/touch-hold green/red dot popover + click-through to all-sites availability monitor
+  const healthCard = container.querySelector('#sitesAllHealthCard');
+  const sumEl = container.querySelector('#sitesAllHealthSummary');
+  if (healthCard) {
+    let healthState = { items: [], summary: {}, refreshing: false };
+    // Pre-populate rows from overview immediately so hover works before /api/sites/health responds
+    healthState.items = rawNodes.flatMap(n => (Array.isArray(n.sites) ? n.sites : []).map(st => {
+      const rtSt = getSiteRuntimeStatus(n, st);
+      return {
+        site_id: st.id,
+        node_id: n.node_id,
+        node_alias: n.alias || n.node_id,
+        domain: st.domain,
+        enabled: !!st.enabled,
+        status: !st.enabled ? 'disabled' : (rtSt.state === 'error' ? 'error' : 'pending'),
+        latency_ms: 0,
+        status_code: 0,
+        error_msg: rtSt.reason || '',
+      };
+    }));
+
+    const paintSummary = () => {
+      if (!sumEl || !document.body.contains(sumEl)) return;
+      const s = healthState.summary || {};
+      const okCnt = Number(s.ok || 0);
+      const errCnt = Number(s.error || 0);
+      const pendCnt = Number(s.pending || 0);
+      if (healthState.items.length === 0) {
+        sumEl.innerHTML = `<span class="muted">暂无托管站点</span>`;
+      } else if (pendCnt > 0 && okCnt === 0 && errCnt === 0) {
+        sumEl.innerHTML = `<span class="muted">⏳ 正在检测 ${pendCnt} 个站点…</span>`;
+      } else {
+        sumEl.innerHTML = `<span class="hp-cnt-ok">● ${okCnt} 正常</span>${errCnt > 0 ? ` <span class="hp-cnt-err">● ${errCnt} 异常</span>` : ''}${pendCnt > 0 ? ` <span class="muted">· ${pendCnt} 检测中</span>` : ''}`;
+      }
+    };
+
+    const popCtrl = bindHealthHoverPopover(healthCard, {
+      title: '全网托管站点可用性',
+      getItems: () => healthState.items,
+      getSummary: () => healthState.summary,
+      getRefreshing: () => healthState.refreshing,
+      renderRow: (it) => ({
+        name: it.domain || '(未命名)',
+        sub: it.node_alias || it.node_id,
+        meta: it.status === 'disabled'
+          ? '停用'
+          : it.status === 'pending'
+            ? '检测中'
+            : it.status === 'error'
+              ? (it.status_code >= 500 ? `HTTP ${it.status_code}` : '异常')
+              : (it.latency_ms > 0 ? `${it.latency_ms}ms` : '正常'),
+        href: `/sites/${encodeURIComponent(it.node_id)}`,
+        tip: it.status === 'error' ? (it.error_msg || '站点不可达') : `${it.domain} (${it.node_alias || it.node_id})${it.ssl_days_left >= 0 ? ` · SSL 剩 ${it.ssl_days_left} 天` : ''}`,
+      }),
+      onRecheckAll: async () => {
+        healthState.refreshing = true;
+        const res = await api('/api/sites/health/check', { method: 'POST', json: {}, timeoutMs: 60000 });
+        healthState = { items: res.items || [], summary: res.summary || {}, refreshing: false };
+        paintSummary();
+      },
+      onOpenFull: () => navigateTo('sites/monitor'),
+    });
+
+    const loadHealth = async (retryIfWarming = true) => {
+      try {
+        const res = await api('/api/sites/health', { skipNavAbort: true });
+        healthState = { items: res.items || [], summary: res.summary || {}, refreshing: !!res.refreshing };
+        paintSummary();
+        popCtrl.refreshIfOpen();
+        if (retryIfWarming && (res.refreshing || (res.summary && res.summary.pending > 0))) {
+          setTimeout(() => { if (document.body.contains(healthCard)) loadHealth(false); }, 3500);
+        }
+      } catch {}
+    };
+    loadHealth(true);
+  }
 }
 
 function renderSitesNodeDetail(container, nv) {

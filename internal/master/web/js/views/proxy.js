@@ -1,7 +1,8 @@
-import { api, closeModal, copyText, esc, fmtBytes, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js';
+import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js';
 import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js';
 import { renderQRSvg } from '../qrcode.js';
 import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js';
+import { bindHealthHoverPopover, renderAllProxiesMonitorPage } from './health_popover.js';
 import {
   formatNatBadgeSummary,
   formatNatEntryBadge,
@@ -16,6 +17,7 @@ import {
 let selectedNodeID = '';
 let proxyCustomMode = false;
 let proxyCustomSubID = '';
+let proxyMonitorMode = false;
 
 function getProxyViewMode() {
   try {
@@ -51,13 +53,26 @@ function showQRModal(title, port, uri) {
 export function setProxySelectedNode(nodeID) {
   proxyCustomMode = false;
   proxyCustomSubID = '';
+  proxyMonitorMode = false;
   selectedNodeID = nodeID || '';
 }
 
 export function setProxyCustomRoute(enabled, subID = '') {
   proxyCustomMode = !!enabled;
   proxyCustomSubID = subID || '';
-  if (proxyCustomMode) selectedNodeID = '';
+  if (proxyCustomMode) {
+    selectedNodeID = '';
+    proxyMonitorMode = false;
+  }
+}
+
+export function setProxyMonitorMode(enabled) {
+  proxyMonitorMode = !!enabled;
+  if (proxyMonitorMode) {
+    selectedNodeID = '';
+    proxyCustomMode = false;
+    proxyCustomSubID = '';
+  }
 }
 
 function fmtTransport(tr) {
@@ -840,6 +855,16 @@ export async function renderProxyView(container, ctx = {}) {
       renderProxyView(container, ctx);
     },
   };
+  if (proxyMonitorMode) {
+    syncHashRoute('proxy/monitor');
+    await renderAllProxiesMonitorPage(container, {
+      onBack: () => {
+        proxyMonitorMode = false;
+        customNav.goProxyOverview();
+      },
+    });
+    return;
+  }
   if (proxyCustomMode) {
     if (proxyCustomSubID) {
       await renderCustomProxyEditorView(container, proxyCustomSubID, customNav);
@@ -895,7 +920,19 @@ async function renderProxyNodeList(container, ctx, customNav) {
 
     <div class="grid-stats">
       <div class="stat-card"><div class="stat-label">可部署机器</div><div class="stat-val">${nodes.length}</div></div>
-      <div class="stat-card"><div class="stat-label">已开启协议实例</div><div class="stat-val" style="color:var(--ui-accent)">${totalActive}</div></div>
+      <div class="stat-card stat-health-entry" id="proxyAllHealthCard" role="button" tabindex="0" title="悬停预览全网代理协议绿/红点状态，点击查看完整可用性监控">
+        <div class="stat-health-head">
+          <div class="stat-label">已开启协议实例</div>
+          <div class="stat-health-actions">
+            <button type="button" class="stat-peek-btn" data-hp-peek title="预览全网代理状态">👁</button>
+            <span class="stat-entry-pill">监控详情 ↗</span>
+          </div>
+        </div>
+        <div class="stat-val" style="color:var(--ui-accent)">${totalActive}</div>
+        <div class="stat-health-foot mono" id="proxyAllHealthSummary">
+          <span class="muted">${totalActive > 0 ? '⏳ 正在获取可用性状态…' : '暂未开启代理协议'}</span>
+        </div>
+      </div>
       <div class="stat-card"><div class="stat-label">送中 / 异常节点</div><div class="stat-val" style="color:${cnLockedCount ? 'var(--ui-danger)' : 'var(--ui-ok)'}">${cnLockedCount}</div></div>
       <div class="stat-card"><div class="stat-label">高敏保护锁</div><div class="stat-val">${nodes.filter(n => n.protected_lock).length}</div></div>
     </div>
@@ -951,6 +988,65 @@ async function renderProxyNodeList(container, ctx, customNav) {
   document.getElementById('btnSubB64').onclick = () => copyText(sub.base64 || '');
   document.getElementById('btnSubClash').onclick = () => copyText(sub.clash || '');
   document.getElementById('btnSubRaw').onclick = () => copyText(sub.raw || '');
+
+  // Wire hover/touch-hold green/red dot popover + click-through to all-proxies availability monitor
+  const proxyHealthCard = container.querySelector('#proxyAllHealthCard');
+  const proxySumEl = container.querySelector('#proxyAllHealthSummary');
+  if (proxyHealthCard) {
+    let healthState = { items: [], summary: {}, refreshing: false };
+    const paintSummary = () => {
+      if (!proxySumEl || !document.body.contains(proxySumEl)) return;
+      const s = healthState.summary || {};
+      const okCnt = Number(s.ok || 0);
+      const errCnt = Number(s.error || 0);
+      const pendCnt = Number(s.pending || 0);
+      if (healthState.items.length === 0) {
+        proxySumEl.innerHTML = `<span class="muted">暂未开启代理协议</span>`;
+      } else if (pendCnt > 0 && okCnt === 0 && errCnt === 0) {
+        proxySumEl.innerHTML = `<span class="muted">⏳ 正在检测 ${pendCnt} 个代理…</span>`;
+      } else {
+        proxySumEl.innerHTML = `<span class="hp-cnt-ok">● ${okCnt} 可用</span>${errCnt > 0 ? ` <span class="hp-cnt-err">● ${errCnt} 异常</span>` : ''}${pendCnt > 0 ? ` <span class="muted">· ${pendCnt} 检测中</span>` : ''}`;
+      }
+    };
+
+    const popCtrl = bindHealthHoverPopover(proxyHealthCard, {
+      title: '全网代理协议可用性',
+      getItems: () => healthState.items,
+      getSummary: () => healthState.summary,
+      getRefreshing: () => healthState.refreshing,
+      renderRow: (it) => ({
+        name: `${it.node_alias || it.node_id} · ${it.protocol_label || it.protocol}`,
+        sub: it.listen_port ? `:${it.listen_port}` : (it.target || ''),
+        meta: it.status === 'pending'
+          ? '检测中'
+          : it.status === 'error'
+            ? (it.node_online ? '异常' : '离线')
+            : (it.latency_ms > 0 ? `${it.latency_ms}ms` : (it.probe_mode === 'udp_runtime' ? 'UDP' : '可用')),
+        href: `/proxy/${encodeURIComponent(it.node_id)}`,
+        tip: it.status === 'error' ? `${it.node_alias} · ${it.protocol_label}: ${it.error_msg || '不可达'}` : `${it.node_alias} · ${it.protocol_label} (${it.target || ''})`,
+      }),
+      onRecheckAll: async () => {
+        healthState.refreshing = true;
+        const res = await api('/api/proxy/health/check', { method: 'POST', json: {}, timeoutMs: 60000 });
+        healthState = { items: res.items || [], summary: res.summary || {}, refreshing: false };
+        paintSummary();
+      },
+      onOpenFull: () => navigateTo('proxy/monitor'),
+    });
+
+    const loadHealth = async (retryIfWarming = true) => {
+      try {
+        const res = await api('/api/proxy/health', { skipNavAbort: true });
+        healthState = { items: res.items || [], summary: res.summary || {}, refreshing: !!res.refreshing };
+        paintSummary();
+        popCtrl.refreshIfOpen();
+        if (retryIfWarming && (res.refreshing || (res.summary && res.summary.pending > 0))) {
+          setTimeout(() => { if (document.body.contains(proxyHealthCard)) loadHealth(false); }, 3500);
+        }
+      } catch {}
+    };
+    loadHealth(true);
+  }
 }
 
 async function renderProxyNodeDetail(container, nodeID, ctx) {

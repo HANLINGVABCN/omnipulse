@@ -876,7 +876,6 @@ async function renderNodeDetailPage(container, nodeID, ctx) {
             <div><span class="muted">月流量配额：</span>${d.quota && d.quota.enabled
               ? `<span class="mono"><strong>${fmtBytes(d.quota.used_bytes)}</strong> / ${fmtBytes(d.quota.limit_bytes)} (${Number(d.quota.usage_pct || 0).toFixed(1)}%)</span> <span class="badge">${esc(QUOTA_DIR_SHORT[d.quota.direction] || '双向')}</span> ${d.quota.auto_pause_proxy ? `<span class="badge warn">达 ${Number(d.quota.auto_pause_pct) || 100}% 停代理</span>` : ''}`
               : `<span class="muted">未启用</span>`} <a class="btn sm" data-nav href="/nodes/${encodeURIComponent(nodeID)}/config" style="padding:1px 7px;font-size:11px;margin-left:4px">配置</a></div>
-            <div><span class="muted">站点与端口监测：</span><span class="muted">已自动作为多地域监测节点参与探测</span> <a class="btn sm" data-nav href="/uptime" style="padding:1px 7px;font-size:11px;margin-left:4px">查看 / 一键导入</a></div>
           </div>
         </div>
       </div>

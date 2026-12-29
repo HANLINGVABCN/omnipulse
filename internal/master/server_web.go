@@ -594,7 +594,6 @@ func resolveInitialWebView(urlPath string) (view string, title string) {
 		"proxy":     "代理协议",
 		"drive":     "多机网盘",
 		"ipcare":    "IP 养护",
-		"uptime":    "站点与端口监测",
 		"alerts":    "告警与配额",
 		"backups":   "备份中心",
 		"terminal":  "SSH 终端",

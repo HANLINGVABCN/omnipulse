@@ -339,7 +339,6 @@ def test_desktop_login_spa_routes_firewall_modules_and_theme(browser, master_ser
             ("mesh", "私有组网"),
             ("firewall", "防火墙联防"),
             ("proxy", "代理协议"),
-            ("uptime", "站点与端口监测"),
             ("alerts", "告警规则"),
             ("backups", "自动定时备份"),
             ("settings", "系统设置"),
@@ -355,6 +354,25 @@ def test_desktop_login_spa_routes_firewall_modules_and_theme(browser, master_ser
                     return pane.innerText.includes(expectedTitle);
                 }""",
                 arg=[view, expected_heading],
+                timeout=15000,
+            )
+
+        # Exercise integrated site & proxy availability monitor sub-views + hover popovers
+        for route, card_sel, monitor_heading in [
+            ("/sites", "#sitesAllHealthCard", "全网站点可用性监控"),
+            ("/proxy", "#proxyAllHealthCard", "全网代理可用性监控"),
+        ]:
+            page.goto(base_url + route, wait_until="domcontentloaded")
+            page.wait_for_selector(card_sel, state="visible", timeout=15000)
+            page.hover(card_sel)
+            page.wait_for_selector(".health-popover", state="visible", timeout=5000)
+            page.click(card_sel)
+            page.wait_for_function(
+                """(txt) => {
+                    const pane = document.getElementById('paneDynamic');
+                    return !!(pane && !pane.classList.contains('hidden') && pane.innerText.includes(txt));
+                }""",
+                arg=monitor_heading,
                 timeout=15000,
             )
 

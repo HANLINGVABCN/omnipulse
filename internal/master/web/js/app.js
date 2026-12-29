@@ -6,13 +6,13 @@ import { renderProcessesView, setProcessesSelectedNode, stopProcessesAutoRefresh
 import { openMeshNodeDetail, renderMeshView } from './views/mesh.js';
 import { openFirewallNodeDetail, openFirewallSubView, renderFirewallView } from './views/firewall.js';
 import { setSecurityTab } from './views/security.js';
-import { renderProxyView, setProxyCustomRoute, setProxySelectedNode } from './views/proxy.js';
+import { renderProxyView, setProxyCustomRoute, setProxyMonitorMode, setProxySelectedNode } from './views/proxy.js';
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js';
-import { renderSitesView, setSitesSelectedNode } from './views/sites.js';
+import { renderSitesView, setSitesMonitorMode, setSitesSelectedNode } from './views/sites.js';
+import { closeHealthPopover } from './views/health_popover.js';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js';
 import { setDriveShelfVisible } from './drive-shelf.js';
 import { renderSettingsView, setSettingsSection } from './views/settings.js';
-import { renderUptimeView } from './views/uptime.js';
 import { renderAlertsView } from './views/alerts.js';
 import { renderBackupsView } from './views/backups.js';
 import { mountIPCareView, refreshIPCareView, syncIPCareFocus, unmountIPCareView } from './views/ipcare.js';
@@ -28,7 +28,6 @@ const VIEW_TITLES = {
   proxy: '代理协议',
   drive: '多机网盘',
   ipcare: 'IP 养护',
-  uptime: '站点与端口监测',
   alerts: '告警与配额',
   backups: '备份中心',
   terminal: 'SSH 终端',
@@ -282,11 +281,17 @@ function parseRouteURL(rawInput) {
     }
   } else if (parts[0] === 'security') {
     return { view: 'settings', opts: { section: 'security', secTab: parts[1] || 'policy' } };
-  } else if (view === 'docker' || view === 'sites') {
+  } else if (view === 'docker') {
     if (parts[1]) opts.nodeId = parts[1];
     else opts.resetSub = true;
+  } else if (view === 'sites') {
+    if (parts[1] === 'monitor') opts.monitorView = true;
+    else if (parts[1]) opts.nodeId = parts[1];
+    else opts.resetSub = true;
   } else if (view === 'proxy') {
-    if (parts[1] === 'custom') {
+    if (parts[1] === 'monitor') {
+      opts.monitorView = true;
+    } else if (parts[1] === 'custom') {
       opts.customView = true;
       if (parts[2]) opts.subId = parts[2];
     } else if (parts[1]) {
@@ -347,10 +352,15 @@ function buildRoutePath(view, opts = null) {
   if (view === 'security' && opts && opts.tab && opts.tab !== 'policy') {
     return `security/${encodeURIComponent(opts.tab)}`;
   }
-  if ((view === 'docker' || view === 'sites') && opts && opts.nodeId) {
-    return `${view}/${encodeURIComponent(opts.nodeId)}`;
+  if (view === 'docker' && opts && opts.nodeId) {
+    return `docker/${encodeURIComponent(opts.nodeId)}`;
+  }
+  if (view === 'sites') {
+    if (opts && opts.monitorView) return 'sites/monitor';
+    if (opts && opts.nodeId) return `sites/${encodeURIComponent(opts.nodeId)}`;
   }
   if (view === 'proxy') {
+    if (opts && opts.monitorView) return 'proxy/monitor';
     if (opts && opts.customView) {
       return opts.subId ? `proxy/custom/${encodeURIComponent(opts.subId)}` : 'proxy/custom';
     }
@@ -659,7 +669,7 @@ export async function switchView(view, opts = null) {
 
   const wmState = getWorkModeState();
   if (wmState.workMode === 'single' && FOCUS_LINKED_VIEWS.has(view)) {
-    const hasExplicitTarget = !!(effOpts.nodeId || effOpts.subView || effOpts.customView || effOpts.bypassFocus);
+    const hasExplicitTarget = !!(effOpts.nodeId || effOpts.subView || effOpts.customView || effOpts.monitorView || effOpts.bypassFocus);
     if (!hasExplicitTarget) {
       const targetId = await ensureValidFocusNodeId();
       if (targetId) {
@@ -705,10 +715,12 @@ export async function switchView(view, opts = null) {
     if (effOpts.nodeId) setDockerSelectedNode(effOpts.nodeId);
     else if (effOpts.resetSub) setDockerSelectedNode('');
   } else if (view === 'sites') {
-    if (effOpts.nodeId || effOpts.prefillUpstream) setSitesSelectedNode(effOpts.nodeId || '', effOpts.prefillUpstream ? effOpts : null);
+    if (effOpts.monitorView) setSitesMonitorMode(true);
+    else if (effOpts.nodeId || effOpts.prefillUpstream) setSitesSelectedNode(effOpts.nodeId || '', effOpts.prefillUpstream ? effOpts : null);
     else if (effOpts.resetSub) setSitesSelectedNode('');
   } else if (view === 'proxy') {
-    if (effOpts.customView) setProxyCustomRoute(true, effOpts.subId || '');
+    if (effOpts.monitorView) setProxyMonitorMode(true);
+    else if (effOpts.customView) setProxyCustomRoute(true, effOpts.subId || '');
     else if (effOpts.nodeId) setProxySelectedNode(effOpts.nodeId);
     else if (effOpts.resetSub) setProxySelectedNode('');
   } else if (view === 'drive') {
@@ -739,6 +751,7 @@ export async function switchView(view, opts = null) {
   document.title = `OmniPulse — ${VIEW_TITLES[view]}`;
   closeMobileSidebar();
   closeFocusDropdown();
+  closeHealthPopover();
   renderFocusSwitcherChrome();
 
   const isEmbed = view === 'drive' || view === 'ipcare' || view === 'terminal';
@@ -815,9 +828,6 @@ export async function renderCurrentView(expectedSeq = navSeq) {
         break;
       case 'ipcare':
         await mountIPCareView(paneIPCare);
-        break;
-      case 'uptime':
-        await renderUptimeView(paneDynamic);
         break;
       case 'alerts':
         await renderAlertsView(paneDynamic);
@@ -936,7 +946,8 @@ function buildCommandItems(nodes) {
     { group: '导航页面', title: '防火墙 · 联防策略', sub: '/firewall/policy', kw: 'policy 策略 扫描 诱饵', run: () => navigatePath('/firewall/policy', true) },
     { group: '导航页面', title: '代理协议 (sing-box)', sub: '/proxy', kw: 'proxy singbox 代理 订阅 节点', run: () => navigatePath('/proxy', true) },
     { group: '导航页面', title: 'IP 养护', sub: '/ipcare', kw: 'ipcare ip 养护 送中 风险', run: () => navigatePath('/ipcare', true) },
-    { group: '导航页面', title: '站点与端口监测', sub: '/uptime', kw: 'uptime probe ssl tcp http 站点 端口 监测 证书 连通性 监控', run: () => navigatePath('/uptime', true) },
+    { group: '导航页面', title: '网站托管 · 全网站点可用性监控', sub: '/sites/monitor', kw: 'sites monitor health ssl 网站 监控 可用性 证书', run: () => navigatePath('/sites/monitor', true) },
+    { group: '导航页面', title: '代理协议 · 全网梯子可用性监控', sub: '/proxy/monitor', kw: 'proxy monitor health tcp 代理 梯子 监控 可用性', run: () => navigatePath('/proxy/monitor', true) },
     { group: '导航页面', title: '告警规则 & 月流量配额', sub: '/alerts', kw: 'alerts quota traffic 告警 规则 流量 配额 预警', run: () => navigatePath('/alerts', true) },
     { group: '导航页面', title: '多机网盘 (WebDAV)', sub: '/drive', kw: 'drive webdav 网盘 文件', run: () => navigatePath('/drive', true) },
     { group: '导航页面', title: '自动定时备份中心', sub: '/backups', kw: 'backup snapshot tar 备份 灾备 快照 定时', run: () => navigatePath('/backups', true) },
