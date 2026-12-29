@@ -331,13 +331,13 @@ func TestCloudS3ProviderUnicodeNoDoubleEncodeAndHelpers(t *testing.T) {
 	if got, err := ValidateNodeDirPath("/data/files/"); err != nil || got != "/data/files" {
 		t.Fatalf("ValidateNodeDirPath valid failed: %q %v", got, err)
 	}
-	cfg := CloudMountConfig{URL: "https://dav.example.com", Password: "p1", SecretKey: "sk1", RefreshToken: "rt1"}
+	cfg := CloudMountConfig{URL: "https://dav.example.com", Password: "p1", SecretKey: "sk1", RefreshToken: "rt1", CFApiToken: "cftok1"}
 	red := cfg.Redacted()
-	if red["has_password"] != true || red["has_secret_key"] != true || red["has_refresh_token"] != true {
+	if red["has_password"] != true || red["has_secret_key"] != true || red["has_refresh_token"] != true || red["has_cf_api_token"] != true {
 		t.Fatalf("unexpected Redacted: %+v", red)
 	}
 	merged := (CloudMountConfig{URL: "https://new.example.com"}).MergeSecrets(cfg)
-	if merged.Password != "p1" || merged.SecretKey != "sk1" || merged.RefreshToken != "rt1" {
+	if merged.Password != "p1" || merged.SecretKey != "sk1" || merged.RefreshToken != "rt1" || merged.CFApiToken != "cftok1" {
 		t.Fatalf("MergeSecrets lost secrets: %+v", merged)
 	}
 	if _, err := NewCloudProvider("ftp", CloudMountConfig{}); err == nil {

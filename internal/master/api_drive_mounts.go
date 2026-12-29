@@ -476,6 +476,8 @@ func (s *Server) handleDriveMountReveal(w http.ResponseWriter, r *http.Request, 
 		val = cfg.AccessToken
 	case "secret_key":
 		val = cfg.SecretKey
+	case "cf_api_token":
+		val = cfg.CFApiToken
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持查看该字段"})
 		return

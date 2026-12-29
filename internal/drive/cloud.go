@@ -45,12 +45,13 @@ type CloudMountConfig struct {
 	RootFolderID  string `json:"root_folder_id,omitempty"` // Google Drive root folder ID, default "root"
 
 	// S3 / R2 / MinIO / OSS
-	Endpoint  string `json:"endpoint,omitempty"`
-	Region    string `json:"region,omitempty"`
-	Bucket    string `json:"bucket,omitempty"`
-	AccessKey string `json:"access_key,omitempty"`
-	SecretKey string `json:"secret_key,omitempty"`
-	PathStyle bool   `json:"path_style,omitempty"`
+	Endpoint   string `json:"endpoint,omitempty"`
+	Region     string `json:"region,omitempty"`
+	Bucket     string `json:"bucket,omitempty"`
+	AccessKey  string `json:"access_key,omitempty"`
+	SecretKey  string `json:"secret_key,omitempty"`
+	PathStyle  bool   `json:"path_style,omitempty"`
+	CFApiToken string `json:"cf_api_token,omitempty"` // Optional Cloudflare API Token (Account:Workers R2 Storage:Read) for R2 usage/quota display
 
 	// Node Local Disk / Directory (kind = "node_dir")
 	NodeID string `json:"node_id,omitempty"`
@@ -100,6 +101,7 @@ func (c CloudMountConfig) Redacted() map[string]any {
 		"bucket":            c.Bucket,
 		"access_key":        c.AccessKey,
 		"has_secret_key":    c.SecretKey != "",
+		"has_cf_api_token":  c.CFApiToken != "",
 		"path_style":        c.PathStyle,
 		"node_id":           c.NodeID,
 	}
@@ -121,6 +123,9 @@ func (c CloudMountConfig) MergeSecrets(prev CloudMountConfig) CloudMountConfig {
 	}
 	if c.SecretKey == "" {
 		c.SecretKey = prev.SecretKey
+	}
+	if c.CFApiToken == "" {
+		c.CFApiToken = prev.CFApiToken
 	}
 	return c
 }
@@ -1815,7 +1820,120 @@ func (s *s3Provider) Rename(ctx context.Context, oldRel, newRel string) error {
 	return s.Delete(ctx, oldRel)
 }
 
+const cloudflareR2FreeTierBytes uint64 = 10 << 30 // 10 GB monthly free tier display quota
+
+var cloudflareAPIBaseURL = "https://api.cloudflare.com/client/v4"
+
+func parseCloudflareR2Endpoint(endpoint string) (accountID string, jurisdiction string, ok bool) {
+	ep := strings.TrimSpace(endpoint)
+	if ep == "" {
+		return "", "", false
+	}
+	if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
+		ep = "https://" + ep
+	}
+	u, err := url.Parse(ep)
+	if err != nil {
+		return "", "", false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	const suffix = ".r2.cloudflarestorage.com"
+	if !strings.HasSuffix(host, suffix) {
+		return "", "", false
+	}
+	sub := strings.TrimSuffix(host, suffix)
+	parts := strings.Split(sub, ".")
+	if len(parts) == 1 && parts[0] != "" {
+		return parts[0], "", true
+	}
+	if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+		switch parts[1] {
+		case "eu", "us", "fedramp", "fedramp-high", "default":
+			return parts[0], parts[1], true
+		}
+	}
+	return "", "", false
+}
+
+func parseCFUint64(raw json.RawMessage) uint64 {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return 0
+	}
+	s = strings.Trim(s, `"`)
+	if s == "" {
+		return 0
+	}
+	if v, err := strconv.ParseUint(s, 10, 64); err == nil {
+		return v
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
+		return uint64(f)
+	}
+	return 0
+}
+
+func (s *s3Provider) fetchCloudflareR2Quota(ctx context.Context) (CloudQuota, error) {
+	tok := strings.TrimSpace(s.cfg.CFApiToken)
+	accountID, jurisdiction, ok := parseCloudflareR2Endpoint(s.cfg.Endpoint)
+	if !ok {
+		return CloudQuota{}, errors.New("无法从 Endpoint 提取 Cloudflare Account ID（标准格式为 https://<account_id>.r2.cloudflarestorage.com）")
+	}
+	bucket := strings.TrimSpace(s.cfg.Bucket)
+	base := strings.TrimRight(cloudflareAPIBaseURL, "/")
+	reqURL := fmt.Sprintf("%s/accounts/%s/r2/buckets/%s/usage", base, url.PathEscape(accountID), url.PathEscape(bucket))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return CloudQuota{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", "application/json")
+	if jurisdiction != "" && jurisdiction != "default" {
+		req.Header.Set("cf-r2-jurisdiction", jurisdiction)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return CloudQuota{}, fmt.Errorf("请求 Cloudflare R2 额度 API 失败: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return CloudQuota{}, err
+	}
+	var payload struct {
+		Success bool `json:"success"`
+		Errors  []struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"errors"`
+		Result struct {
+			PayloadSize                 json.RawMessage `json:"payloadSize"`
+			MetadataSize                json.RawMessage `json:"metadataSize"`
+			InfrequentAccessPayloadSize json.RawMessage `json:"infrequentAccessPayloadSize"`
+			InfrequentAccessMetaSize    json.RawMessage `json:"infrequentAccessMetadataSize"`
+		} `json:"result"`
+	}
+	_ = json.Unmarshal(rawBody, &payload)
+	if resp.StatusCode >= 300 || !payload.Success {
+		if len(payload.Errors) > 0 && strings.TrimSpace(payload.Errors[0].Message) != "" {
+			return CloudQuota{}, fmt.Errorf("Cloudflare R2 额度查询失败 (%d): %s", resp.StatusCode, payload.Errors[0].Message)
+		}
+		return CloudQuota{}, fmt.Errorf("Cloudflare R2 额度查询失败 (%d)", resp.StatusCode)
+	}
+	used := parseCFUint64(payload.Result.PayloadSize) +
+		parseCFUint64(payload.Result.MetadataSize) +
+		parseCFUint64(payload.Result.InfrequentAccessPayloadSize) +
+		parseCFUint64(payload.Result.InfrequentAccessMetaSize)
+	return CloudQuota{
+		Used:  used,
+		Total: cloudflareR2FreeTierBytes,
+	}, nil
+}
+
 func (s *s3Provider) Quota(ctx context.Context) (CloudQuota, error) {
+	if strings.TrimSpace(s.cfg.CFApiToken) != "" {
+		return s.fetchCloudflareR2Quota(ctx)
+	}
 	_, err := s.List(ctx, "")
 	return CloudQuota{}, err
 }

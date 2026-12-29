@@ -402,7 +402,11 @@ function renderDriveTileHTML(m) {
   let footLeft = '';
   let footRight = '';
   if (hasQuota) {
-    footLeft = `${fmtBytes(avail)} 可用，共 ${fmtBytes(m.disk_total)}`;
+    if (m.disk_used > m.disk_total) {
+      footLeft = `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（已超额）`;
+    } else {
+      footLeft = `${fmtBytes(avail)} 可用，共 ${fmtBytes(m.disk_total)}`;
+    }
     footRight = `${pct}%`;
   } else if (isNode) {
     footLeft = m.enabled
@@ -464,7 +468,7 @@ function renderDriveListHTML(list) {
         const isFocused = isFocusedDriveMount(m);
         const avail = m.disk_total > m.disk_used ? (m.disk_total - m.disk_used) : 0;
         const spaceText = m.disk_total > 0
-          ? `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`
+          ? (m.disk_used > m.disk_total ? `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（超额）` : `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`)
           : (m.kind === 'node' ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-') : (m.kind === 'node_dir' ? (m.root_dir || '-') : '云端动态容量'));
         return `
           <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''} ${isFocused ? 'op-drive-focused' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
@@ -764,7 +768,12 @@ function openDriveContextMenu(m, x, y) {
       try {
         toast('正在测试网盘连通性...', 'info');
         const r = await api(`/api/drive/mounts/${encodeURIComponent(m.id)}/test`, { method: 'POST' });
-        toast(`连接正常：共 ${r.item_count ?? 0} 项${r.disk_total ? `（已用 ${fmtBytes(r.disk_used)} / ${fmtBytes(r.disk_total)}）` : ''}`, 'ok');
+        if (r.quota_error) {
+          toast(`连接正常（共 ${r.item_count ?? 0} 项），但额度查询失败：${r.quota_error}`, 'warn');
+        } else {
+          toast(`连接正常：共 ${r.item_count ?? 0} 项${r.disk_total ? `（已用 ${fmtBytes(r.disk_used)} / ${fmtBytes(r.disk_total)}）` : ''}`, 'ok');
+        }
+        if (r.disk_total > 0) await refreshDriveView(true);
       } catch (err) {
         toast(err.message, 'err');
       }
@@ -1328,6 +1337,7 @@ function openExternalMountModal(existing) {
           <div class="form-row"><label>Region（R2 填 auto）</label><input id="fRegion" class="input mono" value="${esc(c.region || 'auto')}"></div>
           <div class="form-row"><label>前缀目录（可选）</label><input id="fRoot" class="input mono" value="${esc(c.root_path || '')}"></div>
         </div>
+        ${secretRowHtml({ id: 'fCfToken', field: 'cf_api_token', label: 'Cloudflare API Token（可选 · 用于在外层显示 R2 10GB 免费额度）', isSet: !!c.has_cf_api_token, placeholder: '仅 CF R2 需填，权限：Account → Workers R2 Storage: Read' })}
       `;
     }
     bindSecretRevealFields();
@@ -1376,6 +1386,7 @@ function openExternalMountModal(existing) {
       cfg.secret_key = val('fSk');
       cfg.region = val('fRegion') || 'auto';
       cfg.root_path = val('fRoot');
+      cfg.cf_api_token = val('fCfToken');
     }
 
     try {

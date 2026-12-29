@@ -97,15 +97,17 @@ func TestSecretRevealAndCFTokenEncryption(t *testing.T) {
 	defer func() { drive.AllowPrivateEndpointsForTest = false }()
 
 	r2Secret := "r2_super_secret_key_987654"
+	r2CFToken := "cf_r2_usage_token_555666"
 	code, raw = apiDo(t, ts, tok, http.MethodPost, "/api/drive/mounts", map[string]any{
 		"kind":       "s3",
 		"mount_name": "R2测试",
 		"config": map[string]any{
-			"endpoint":   "http://127.0.0.1:1",
-			"bucket":     "my-bucket",
-			"access_key": "AKID123",
-			"secret_key": r2Secret,
-			"region":     "auto",
+			"endpoint":     "http://127.0.0.1:1",
+			"bucket":       "my-bucket",
+			"access_key":   "AKID123",
+			"secret_key":   r2Secret,
+			"region":       "auto",
+			"cf_api_token": r2CFToken,
 		},
 	})
 	if code != http.StatusOK {
@@ -120,11 +122,11 @@ func TestSecretRevealAndCFTokenEncryption(t *testing.T) {
 	if err := json.Unmarshal(raw, &created); err != nil || created.Mount.ID == "" {
 		t.Fatalf("unexpected create mount response: %s", raw)
 	}
-	if strings.Contains(string(raw), r2Secret) {
-		t.Fatalf("create mount response leaked secret_key: %s", raw)
+	if strings.Contains(string(raw), r2Secret) || strings.Contains(string(raw), r2CFToken) {
+		t.Fatalf("create mount response leaked secrets: %s", raw)
 	}
-	if created.Mount.Config["has_secret_key"] != true {
-		t.Fatalf("expected has_secret_key=true, got %+v", created.Mount.Config)
+	if created.Mount.Config["has_secret_key"] != true || created.Mount.Config["has_cf_api_token"] != true {
+		t.Fatalf("expected has_secret_key and has_cf_api_token true, got %+v", created.Mount.Config)
 	}
 	stored, err := srv.store.GetDriveMountByID(created.Mount.ID)
 	if err != nil || stored == nil || !strings.HasPrefix(stored.ConfigJSON, "enc:v1:") {
@@ -162,6 +164,13 @@ func TestSecretRevealAndCFTokenEncryption(t *testing.T) {
 	}
 	if err := json.Unmarshal(raw, &drvOut); err != nil || !drvOut.OK || drvOut.Field != "secret_key" || drvOut.Value != r2Secret {
 		t.Fatalf("unexpected drive reveal response: %s", raw)
+	}
+	resp, raw = apiDoWithResp(t, ts.URL, tok, http.MethodPost, revealPath, map[string]any{"field": "cf_api_token"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST drive cf_api_token reveal failed (%d): %s", resp.StatusCode, raw)
+	}
+	if err := json.Unmarshal(raw, &drvOut); err != nil || !drvOut.OK || drvOut.Field != "cf_api_token" || drvOut.Value != r2CFToken {
+		t.Fatalf("unexpected drive cf_api_token reveal response: %s", raw)
 	}
 
 	// 5. Telegram Bot Token reveal
