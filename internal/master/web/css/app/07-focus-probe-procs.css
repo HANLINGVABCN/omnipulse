@@ -305,6 +305,46 @@
   font-weight: 700;
   color: var(--ui-text);
 }
+.probe-stat-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.probe-title-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.probe-mini-btn {
+  padding: 1px 7px !important;
+  font-size: 11px !important;
+  line-height: 1.45 !important;
+  height: auto !important;
+}
+.probe-gauge-clickable {
+  cursor: pointer;
+  border-radius: 50%;
+  transition: transform 0.14s ease, filter 0.14s ease;
+  flex-shrink: 0;
+}
+.probe-gauge-clickable:hover {
+  transform: scale(1.03);
+  filter: brightness(1.06);
+}
+.probe-inline-cta {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--ui-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.probe-inline-cta:hover {
+  text-decoration: underline;
+}
 .probe-kv-line {
   display: flex;
   align-items: center;

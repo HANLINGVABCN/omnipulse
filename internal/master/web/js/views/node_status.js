@@ -1,5 +1,5 @@
 import { api, copyText, esc, fmtBytes, navigateTo, toast } from '../api.js';
-import { openQuotaConfigModal } from './alerts.js';
+import { openQuotaConfigModal, QUOTA_DIR_SHORT } from './alerts.js';
 import { bindProcessRowHoverPopover, closeProcessPopover } from './process_popover.js';
 
 let statusPollTimer = null;
@@ -71,15 +71,15 @@ function fmtProcStateBadge(st) {
   }
 }
 
-function renderGaugeSVG(pct, label, colorVar = '') {
+function renderGaugeSVG(pct, label, colorVar = '', displayText = '') {
   const clamped = Math.max(0, Math.min(100, Number(pct || 0)));
   const r = 34;
   const c = 2 * Math.PI * r;
   const offset = c * (1 - clamped / 100);
   const tone = colorVar || (clamped >= 90 ? 'var(--ui-danger)' : clamped >= 75 ? 'var(--ui-warn)' : 'var(--ui-accent)');
-  const pctStr = clamped >= 10 || clamped === 0 ? `${Math.round(clamped)}%` : `${clamped.toFixed(1)}%`;
+  const pctStr = displayText || (clamped >= 10 || clamped === 0 ? `${Math.round(clamped)}%` : `${clamped.toFixed(1)}%`);
   return `
-    <div class="probe-gauge" aria-label="${esc(label)} ${pctStr}">
+    <div class="probe-gauge" aria-label="${esc(label)} ${esc(pctStr)}">
       <svg viewBox="0 0 88 88" width="84" height="84">
         <circle class="probe-gauge-track" cx="44" cy="44" r="${r}" fill="none" stroke-width="7.5" />
         <circle class="probe-gauge-arc" cx="44" cy="44" r="${r}" fill="none" stroke="${tone}" stroke-width="7.5"
@@ -89,7 +89,7 @@ function renderGaugeSVG(pct, label, colorVar = '') {
           transform="rotate(-90 44 44)" />
       </svg>
       <div class="probe-gauge-center">
-        <span class="probe-gauge-val mono">${pctStr}</span>
+        <span class="probe-gauge-val mono">${esc(pctStr)}</span>
         <span class="probe-gauge-lbl">${esc(label)}</span>
       </div>
     </div>
@@ -224,6 +224,13 @@ function buildStatusBodyHTML(nodeID, data) {
   const swapPct = sm.swap_total ? (sm.swap_used / sm.swap_total) * 100 : 0;
   const diskPct = sm.disk_total ? (sm.disk_used / sm.disk_total) * 100 : 0;
   const diskAvail = sm.disk_total >= sm.disk_used ? (sm.disk_total - sm.disk_used) : 0;
+  const quotaOn = !!(quota && quota.enabled);
+  const qPct = quotaOn ? Number(quota.usage_pct || 0) : 0;
+  const qWarn = quotaOn ? Number(quota.warn_pct || 80) : 80;
+  const qCrit = quotaOn ? Number(quota.crit_pct || 95) : 95;
+  const qGaugeColor = qPct >= qCrit ? 'var(--ui-danger)' : qPct >= qWarn ? 'var(--ui-warn)' : 'var(--ui-accent)';
+  const qRem = quotaOn && quota.limit_bytes > quota.used_bytes ? (quota.limit_bytes - quota.used_bytes) : 0;
+  const qPausePct = quotaOn && Number(quota.auto_pause_pct) > 0 ? Number(quota.auto_pause_pct) : 100;
 
   const procsRunning = sm.procs_running || procSum.running || 0;
   const procsTotal = sm.procs_total || procSum.total || 0;
@@ -333,28 +340,6 @@ function buildStatusBodyHTML(nodeID, data) {
         </div>
       </div>
 
-      <!-- 网络吞吐 -->
-      <div class="card probe-stat-card">
-        <div class="probe-stat-title" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center">
-          <span>网络实时吞吐</span>
-          <span class="badge mono">${fmtNum(sm.tcp_conns)} TCP · ${fmtNum(sm.udp_conns)} UDP</span>
-        </div>
-        <div class="probe-net-rates">
-          <div class="probe-rate-box is-rx">
-            <span class="probe-rate-lbl">↓ 实时下行</span>
-            <span class="probe-rate-val mono">${fmtRate(sm.net_rx_rate)}</span>
-          </div>
-          <div class="probe-rate-box is-tx">
-            <span class="probe-rate-lbl">↑ 实时上行</span>
-            <span class="probe-rate-val mono">${fmtRate(sm.net_tx_rate)}</span>
-          </div>
-        </div>
-        <div class="probe-sub-strip" style="margin-top:auto">
-          <div class="probe-kv-line"><span class="muted">开机累计下行</span><strong class="mono">${fmtBytes(sm.net_rx_bytes)}</strong></div>
-          <div class="probe-kv-line"><span class="muted">开机累计上行</span><strong class="mono">${fmtBytes(sm.net_tx_bytes)}</strong></div>
-        </div>
-      </div>
-
       <!-- 存储与磁盘 I/O -->
       <div class="card probe-stat-card">
         <div class="probe-stat-top">
@@ -373,38 +358,78 @@ function buildStatusBodyHTML(nodeID, data) {
           </div>
         </div>
       </div>
-    </div>
 
-    <!-- 月流量配额条 + 历史时间范围选择 -->
-    <div class="probe-history-toolbar">
-      <div class="probe-quota-banner">
-        ${quota && quota.enabled ? `
-          <div class="pqb-left">
-            <span class="badge ${quota.usage_pct >= (quota.crit_pct || 95) ? 'danger' : quota.usage_pct >= (quota.warn_pct || 80) ? 'warn' : 'ok'}">📶 本月配额</span>
-            <span class="mono" style="font-size:12.5px"><strong>${fmtBytes(quota.used_bytes)}</strong> / ${fmtBytes(quota.limit_bytes)} (${Number(quota.usage_pct || 0).toFixed(1)}%)</span>
-            <div class="bar-track" style="width:120px;height:6px"><div class="bar-fill${barTone(quota.usage_pct)}" style="width:${Math.min(100, quota.usage_pct || 0)}%"></div></div>
-            <span class="muted" style="font-size:11.5px">每月 ${quota.reset_day} 日重置${quota.auto_pause_proxy ? ` · 达 ${Number(quota.auto_pause_pct) || 100}% 停代理` : ''}</span>
-            ${quota.auto_paused ? `<button type="button" class="btn sm primary" id="btnProbeQuotaResume">▶ 恢复代理</button>` : ''}
+      <!-- 流量配额与网络实时吞吐 -->
+      <div class="card probe-stat-card">
+        <div class="probe-stat-top">
+          <div class="probe-gauge-clickable" data-probe-quota-cfg title="点击${quotaOn ? '调整' : '配置'}月流量配额">
+            ${quotaOn
+              ? renderGaugeSVG(qPct, '月流量', qGaugeColor)
+              : renderGaugeSVG(0, '月流量', 'var(--ui-muted)', '未设')}
           </div>
-        ` : `<div class="pqb-left muted" style="font-size:12px">📶 尚未设置该节点的月流量计费限额</div>`}
-        <div class="btn-row" style="gap:6px">
-          <button type="button" class="btn sm" id="btnProbeQuotaConfig">⚙️ ${quota && quota.enabled ? '调整配额' : '设置月配额'}</button>
-          <a class="btn sm" data-nav href="/processes/${encodeURIComponent(nodeID)}">🧩 进程 / Systemd</a>
+          <div class="probe-stat-info">
+            <div class="probe-stat-title probe-stat-title-row">
+              <span>流量与网络吞吐</span>
+              <span class="probe-title-acts">
+                ${quotaOn && quota.auto_paused ? `<button type="button" class="btn sm primary probe-mini-btn" id="btnProbeQuotaResume">▶ 恢复</button>` : ''}
+                <button type="button" class="btn sm probe-mini-btn" data-probe-quota-cfg title="设置月流量配额与超限自动停代理">⚙️ 配额</button>
+              </span>
+            </div>
+            <div class="probe-kv-line">
+              <span class="muted">${quotaOn ? '已用 / 限额' : '月流量配额'}</span>
+              ${quotaOn
+                ? `<strong class="mono">${fmtBytes(quota.used_bytes)} / ${fmtBytes(quota.limit_bytes)}</strong>`
+                : `<button type="button" class="probe-inline-cta mono" data-probe-quota-cfg>未设 · 点击配置 →</button>`}
+            </div>
+            <div class="probe-kv-line">
+              <span class="muted">实时吞吐</span>
+              <strong class="mono"><span style="color:var(--ui-ok)">↓ ${fmtRate(sm.net_rx_rate)}</span> · <span style="color:var(--ui-accent)">↑ ${fmtRate(sm.net_tx_rate)}</span></strong>
+            </div>
+            <div class="probe-kv-line">
+              <span class="muted">累计上下行</span>
+              <span class="mono">↓ ${fmtBytes(sm.net_rx_bytes)} · ↑ ${fmtBytes(sm.net_tx_bytes)}</span>
+            </div>
+          </div>
+        </div>
+        <div class="probe-sub-strip">
+          <div class="probe-kv-line">
+            <span class="muted">网络连接</span>
+            <span class="mono">${fmtNum(sm.tcp_conns)} TCP · ${fmtNum(sm.udp_conns)} UDP</span>
+          </div>
+          <div class="probe-micro-legend mono">
+            ${quotaOn ? `
+              <span>${esc(QUOTA_DIR_SHORT[quota.direction] || '双向')} · 每月 ${quota.reset_day} 日重置</span>
+              <span>${quota.auto_paused
+                ? `<span style="color:var(--ui-danger);font-weight:600">已停代理</span>`
+                : (quota.auto_pause_proxy
+                  ? `达 ${qPausePct}% 停代理`
+                  : `剩余 ${fmtBytes(qRem)}`)}</span>
+            ` : `
+              <span>支持双向/单向计费</span>
+              <span>超限自动停代理</span>
+            `}
+          </div>
         </div>
       </div>
+    </div>
 
+    <!-- 历史时间范围选择 -->
+    <div class="probe-history-toolbar">
       <div class="probe-range-bar">
-        <span class="muted" style="font-size:12px">趋势时间跨度：</span>
-        <div class="view-seg" role="group" aria-label="历史趋势范围">
-          ${[
-            ['realtime', '实时'],
-            ['1h', '1小时'],
-            ['6h', '6小时'],
-            ['24h', '24小时'],
-            ['7d', '7天'],
-            ['30d', '30天'],
-          ].map(([k, lbl]) => `<button type="button" class="view-seg-btn ${statusChartRange === k ? 'active' : ''}" data-chart-range="${k}">${lbl}</button>`).join('')}
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px">
+          <span class="muted" style="font-size:12px">趋势时间跨度：</span>
+          <div class="view-seg" role="group" aria-label="历史趋势范围">
+            ${[
+              ['realtime', '实时'],
+              ['1h', '1小时'],
+              ['6h', '6小时'],
+              ['24h', '24小时'],
+              ['7d', '7天'],
+              ['30d', '30天'],
+            ].map(([k, lbl]) => `<button type="button" class="view-seg-btn ${statusChartRange === k ? 'active' : ''}" data-chart-range="${k}">${lbl}</button>`).join('')}
+          </div>
         </div>
+        <a class="btn sm" data-nav href="/processes/${encodeURIComponent(nodeID)}">🧩 进程 / Systemd</a>
       </div>
     </div>
 
@@ -700,13 +725,12 @@ export async function mountNodeStatusTab(hostEl, nodeID, initialData = null) {
         await fetchAndPaint(false);
       };
     }
-    const btnQuotaCfg = hostEl.querySelector('#btnProbeQuotaConfig');
-    if (btnQuotaCfg) {
-      btnQuotaCfg.onclick = () => {
+    hostEl.querySelectorAll('[data-probe-quota-cfg]').forEach(el => {
+      el.onclick = () => {
         const alias = currentData?.node?.alias || nodeID;
         openQuotaConfigModal(nodeID, alias, currentData?.quota || null, () => fetchAndPaint(false));
       };
-    }
+    });
     const btnQuotaRes = hostEl.querySelector('#btnProbeQuotaResume');
     if (btnQuotaRes) {
       btnQuotaRes.onclick = async () => {
