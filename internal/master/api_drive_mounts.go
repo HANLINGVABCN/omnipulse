@@ -254,8 +254,11 @@ func (s *Server) buildDriveMountDTOs(r *http.Request) ([]driveMountDTO, error) {
 	// so Google Drive / OneDrive / WebDAV cards display real used/free/total capacity bars on Root.
 	var qwg sync.WaitGroup
 	qctx := context.Background()
+	forceQuota := false
 	if r != nil {
 		qctx = r.Context()
+		ref := strings.TrimSpace(r.URL.Query().Get("refresh"))
+		forceQuota = ref == "1" || strings.EqualFold(ref, "true") || strings.EqualFold(ref, "yes")
 	}
 	qctx, cancelQ := context.WithTimeout(qctx, 2500*time.Millisecond)
 	defer cancelQ()
@@ -274,7 +277,7 @@ func (s *Server) buildDriveMountDTOs(r *http.Request) ([]driveMountDTO, error) {
 		qwg.Add(1)
 		go func(idx int, rec storage.DriveMountRecord) {
 			defer qwg.Done()
-			if q, ok := s.getCloudMountQuotaCached(qctx, &rec, false); ok {
+			if q, ok := s.getCloudMountQuotaCached(qctx, &rec, forceQuota); ok {
 				out[idx].DiskUsed = q.Used
 				out[idx].DiskTotal = q.Total
 			}

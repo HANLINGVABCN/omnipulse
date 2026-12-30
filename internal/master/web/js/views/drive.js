@@ -124,7 +124,7 @@ export async function refreshDriveView(forceFetch = false) {
       return;
     }
   }
-  const res = await api('/api/drive/mounts');
+  const res = await api(forceFetch ? '/api/drive/mounts?refresh=1' : '/api/drive/mounts');
   driveMounts = Array.isArray(res?.mounts) ? res.mounts : [];
   updateDriveDockMounts(driveMounts);
   renderDriveView();
@@ -403,7 +403,11 @@ function renderDriveTileHTML(m) {
   let footRight = '';
   if (hasQuota) {
     if (m.disk_used > m.disk_total) {
-      footLeft = `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（已超额）`;
+      footLeft = m.kind === 's3'
+        ? `共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used)}（已超额）`
+        : `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（已超额）`;
+    } else if (m.kind === 's3') {
+      footLeft = `${fmtBytes(avail)} 可用，共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used || 0)}`;
     } else {
       footLeft = `${fmtBytes(avail)} 可用，共 ${fmtBytes(m.disk_total)}`;
     }
@@ -444,7 +448,7 @@ function renderDriveTileHTML(m) {
           <div class="drive-meter-fill ${barCls}" style="width:${barWidth}%"></div>
         </div>
         <div class="drive-tile-foot">
-          <span>${esc(footLeft)}</span>
+          <span title="${esc(footLeft)}">${esc(footLeft)}</span>
           ${footRight ? `<span class="mono">${esc(footRight)}</span>` : ''}
         </div>
       </div>
@@ -468,7 +472,11 @@ function renderDriveListHTML(list) {
         const isFocused = isFocusedDriveMount(m);
         const avail = m.disk_total > m.disk_used ? (m.disk_total - m.disk_used) : 0;
         const spaceText = m.disk_total > 0
-          ? (m.disk_used > m.disk_total ? `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（超额）` : `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`)
+          ? (m.disk_used > m.disk_total
+            ? `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（超额）`
+            : (m.kind === 's3'
+              ? `${fmtBytes(avail)} 可用 / 共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used || 0)}`
+              : `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`))
           : (m.kind === 'node' ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-') : (m.kind === 'node_dir' ? (m.root_dir || '-') : '云端动态容量'));
         return `
           <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''} ${isFocused ? 'op-drive-focused' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
