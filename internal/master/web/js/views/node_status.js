@@ -1,5 +1,6 @@
 import { api, copyText, esc, fmtBytes, navigateTo, toast } from '../api.js';
 import { openQuotaConfigModal } from './alerts.js';
+import { bindProcessRowHoverPopover, closeProcessPopover } from './process_popover.js';
 
 let statusPollTimer = null;
 let statusPollInFlight = false;
@@ -8,12 +9,18 @@ let statusRankBy = 'cpu'; // 'cpu' | 'mem'
 let statusChartRange = 'realtime'; // 'realtime' | '1h' | '6h' | '24h' | '7d' | '30d'
 let statusRangeCache = {}; // { [nodeID + '|' + range]: { points, summary } }
 let statusActiveNodeID = '';
+let statusProcHoverCtrl = null;
 
 export function stopNodeStatusAutoRefresh() {
   if (statusPollTimer) {
     clearInterval(statusPollTimer);
     statusPollTimer = null;
   }
+  if (statusProcHoverCtrl) {
+    try { statusProcHoverCtrl.destroy(); } catch {}
+    statusProcHoverCtrl = null;
+  }
+  closeProcessPopover();
   statusPollInFlight = false;
   statusActiveNodeID = '';
 }
@@ -578,7 +585,7 @@ function buildStatusBodyHTML(nodeID, data) {
                 const rankCls = idx === 0 ? 'rank-1' : idx === 1 ? 'rank-2' : idx === 2 ? 'rank-3' : '';
                 const cmdSub = p.cmdline && p.cmdline !== p.name ? p.cmdline : '';
                 return `
-                  <tr class="probe-proc-row" data-open-proc-pid="${p.pid}" title="点击前往进程管理查看 PID ${p.pid} 详情">
+                  <tr class="probe-proc-row" data-open-proc-pid="${p.pid}">
                     <td><span class="rank-pill ${rankCls}">${idx + 1}</span></td>
                     <td class="mono muted">${p.pid}</td>
                     <td>
@@ -619,11 +626,40 @@ export async function mountNodeStatusTab(hostEl, nodeID, initialData = null) {
   statusActiveNodeID = nodeID;
   let currentData = initialData;
 
+  const collectStatusProcs = (data) => {
+    const live = (data && data.live) || {};
+    const merged = [];
+    const seen = new Set();
+    for (const arr of [live.top_cpu, live.top_mem]) {
+      if (!Array.isArray(arr)) continue;
+      for (const p of arr) {
+        if (p && p.pid && !seen.has(p.pid)) {
+          seen.add(p.pid);
+          merged.push(p);
+        }
+      }
+    }
+    return merged;
+  };
+
+  statusProcHoverCtrl = bindProcessRowHoverPopover(hostEl, {
+    nodeId: nodeID,
+    rowSelector: 'tr.probe-proc-row',
+    ignoreSelector: 'button, a',
+    getPidFromRow: (row) => Number(row.dataset.openProcPid),
+    getProcessByPid: (pid) => collectStatusProcs(currentData).find(x => x.pid === pid) || null,
+    onOpenDetail: (pid) => navigateTo(`/processes/${encodeURIComponent(nodeID)}?pid=${encodeURIComponent(pid)}`),
+    fetchDetailEnabled: true,
+  });
+
   const paint = (data) => {
     if (!hostEl || !document.body.contains(hostEl) || statusActiveNodeID !== nodeID) return;
     currentData = data;
     hostEl.innerHTML = buildStatusBodyHTML(nodeID, data);
     bindEvents();
+    if (statusProcHoverCtrl) {
+      statusProcHoverCtrl.syncItems(collectStatusProcs(data));
+    }
   };
 
   const fetchAndPaint = async (silent = false) => {
@@ -697,6 +733,7 @@ export async function mountNodeStatusTab(hostEl, nodeID, initialData = null) {
     });
     hostEl.querySelectorAll('[data-open-proc-pid]').forEach(tr => {
       tr.onclick = () => {
+        closeProcessPopover();
         const pid = tr.dataset.openProcPid;
         navigateTo(`/processes/${encodeURIComponent(nodeID)}?pid=${encodeURIComponent(pid)}`);
       };

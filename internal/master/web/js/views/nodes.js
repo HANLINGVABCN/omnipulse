@@ -3,6 +3,7 @@ import { renderPlatformRoleBadges } from '../capabilities.js';
 import { mountNodeStatusTab, stopNodeStatusAutoRefresh } from './node_status.js';
 import { openQuotaConfigModal, QUOTA_DIR_SHORT } from './alerts.js';
 import { formatNatBadgeSummary, formatNatEntryBadge, normalizeNatConfig, openNatConfigModal } from './nat_config.js';
+import { bindNodeProcsHoverPopover, closeProcessPopover } from './process_popover.js';
 
 function fmtHWSpec(sm) {
   if (!sm) return '';
@@ -321,9 +322,21 @@ async function renderNodeListPage(container, ctx) {
 
     listBody.querySelectorAll('.node-open-card').forEach(card => {
       card.onclick = (e) => {
-        if (e.target.closest('a, button, input, select, label, [data-copy-ip]')) return;
+        if (e.target.closest('a, button, input, select, label, [data-copy-ip], [data-act="quota"]')) return;
         navigateTo(`nodes/${encodeURIComponent(card.dataset.nodeCard)}/status`);
       };
+    });
+
+    listBody.querySelectorAll('[data-procs-node]').forEach(btn => {
+      bindNodeProcsHoverPopover(btn, {
+        nodeId: btn.dataset.procsNode,
+        alias: btn.dataset.procsAlias || btn.dataset.procsNode,
+        online: btn.dataset.procsOnline === '1',
+        procsTotal: Number(btn.dataset.procsTotal) || 0,
+        procsRunning: Number(btn.dataset.procsRunning) || 0,
+        onOpenAll: () => navigateTo(`/processes/${encodeURIComponent(btn.dataset.procsNode)}`),
+        onOpenPid: (pid) => navigateTo(`/processes/${encodeURIComponent(btn.dataset.procsNode)}?pid=${encodeURIComponent(pid)}`),
+      });
     });
 
     const btnReset = listBody.querySelector('#btnResetNodeFilter');
@@ -386,6 +399,7 @@ async function renderNodeListPage(container, ctx) {
   };
 
   const paintNodesBody = () => {
+    closeProcessPopover();
     if (nodes.length === 0) {
       listBody.innerHTML = `<div class="card empty-state"><div>暂无节点，点击右上角「+ 添加机器」即可生成带功能开关的一键安装脚本。</div></div>`;
       return;
@@ -622,16 +636,6 @@ async function renderNodeListPage(container, ctx) {
                   <div class="node-metric-row"><span>磁盘${(sm.disk_read_rate || sm.disk_write_rate) ? ` <span class="muted mono" style="font-size:10.5px">R ${fmtBytes(sm.disk_read_rate || 0)}/s · W ${fmtBytes(sm.disk_write_rate || 0)}/s</span>` : ''}</span><span class="mono">${fmtBytes(sm.disk_used)} / ${fmtBytes(sm.disk_total)} (<strong>${diskPct}%</strong>)</span></div>
                   <div class="bar-track"><div class="bar-fill${barTone(diskPct)}" style="width:${Math.min(100, diskPct)}%"></div></div>
                 </div>
-                <div class="probe-net-box mono">
-                  <div class="probe-net-line">
-                    <span><span style="color:var(--ui-ok)">↓ ${fmtBytes(sm.net_rx_rate)}/s</span> · <span style="color:var(--ui-accent)">↑ ${fmtBytes(sm.net_tx_rate)}/s</span></span>
-                    <span class="muted">TCP ${sm.tcp_conns || 0} · UDP ${sm.udp_conns || 0}</span>
-                  </div>
-                  <div class="probe-net-line muted" style="font-size:10.8px">
-                    <span>累计 ↓ ${fmtBytes(sm.net_rx_bytes)} · ↑ ${fmtBytes(sm.net_tx_bytes)}</span>
-                    ${sm.procs_total ? `<span>进程 ${sm.procs_total}</span>` : ''}
-                  </div>
-                </div>
                 ${quota && quota.enabled ? (() => {
                   const qPct = Number(quota.usage_pct || 0);
                   const qWarn = Number(quota.warn_pct || 80);
@@ -639,25 +643,35 @@ async function renderNodeListPage(container, ctx) {
                   const qTone = qPct >= qCrit ? ' is-danger' : qPct >= qWarn ? ' is-warn' : '';
                   const qRem = quota.limit_bytes > quota.used_bytes ? (quota.limit_bytes - quota.used_bytes) : 0;
                   const pPct = Number(quota.auto_pause_pct) > 0 ? Number(quota.auto_pause_pct) : 100;
+                  const qPctStr = qPct === 0 ? '0' : (qPct < 10 ? qPct.toFixed(1) : String(Math.round(qPct)));
                   return `
-                    <div class="probe-quota-mini" data-act="quota" data-id="${esc(n.id)}" title="点击调整月流量配额、方向或自动暂停百分比">
-                      <div class="node-metric-row" style="font-size:11px;margin-bottom:3px">
-                        <span>📶 月配额 <span class="badge" style="font-size:9.5px;padding:0 5px">${esc(QUOTA_DIR_SHORT[quota.direction] || '双向')}</span>${quota.auto_paused ? ' <span class="badge danger" style="font-size:9.5px;padding:0 5px">已停代理</span>' : (quota.auto_pause_proxy ? ` <span class="badge warn" style="font-size:9.5px;padding:0 5px">≥${pPct}%停代理</span>` : '')}</span>
-                        <span class="mono">${fmtBytes(quota.used_bytes)} / ${fmtBytes(quota.limit_bytes)} (<strong>${qPct.toFixed(1)}%</strong>)</span>
+                    <div class="probe-quota-row" data-act="quota" data-id="${esc(n.id)}" title="点击调整月流量配额 · 剩余 ${fmtBytes(qRem)} · 每月 ${quota.reset_day} 日重置">
+                      <div class="node-metric-row">
+                        <span>流量 <span class="muted mono" style="font-size:10.5px">${esc(QUOTA_DIR_SHORT[quota.direction] || '双向')} · ${quota.reset_day}日重置</span>${quota.auto_paused ? ' <span class="badge danger" style="font-size:9.5px;padding:0 4px">已停代理</span>' : (quota.auto_pause_proxy ? ` <span class="badge warn" style="font-size:9.5px;padding:0 4px">≥${pPct}%停代理</span>` : '')}</span>
+                        <span class="mono">${fmtBytes(quota.used_bytes)} / ${fmtBytes(quota.limit_bytes)} (<strong>${qPctStr}%</strong>)</span>
                       </div>
-                      <div class="bar-track" style="height:5px"><div class="bar-fill${qTone}" style="width:${Math.min(100, qPct)}%"></div></div>
-                      <div class="muted mono" style="font-size:10.5px;display:flex;justify-content:space-between;margin-top:3px">
-                        <span>剩余 ${fmtBytes(qRem)}</span>
-                        <span>每月 ${quota.reset_day} 日重置</span>
-                      </div>
+                      <div class="bar-track"><div class="bar-fill${qTone}" style="width:${Math.min(100, qPct)}%"></div></div>
                     </div>
                   `;
                 })() : `
-                  <div class="probe-quota-empty" data-act="quota" data-id="${esc(n.id)}" title="点击配置该节点的月流量限额（支持双向/单向及超限自动停代理）">
-                    <span>📶 未设月流量配额</span>
-                    <span style="font-weight:600">+ 设置流量上限 →</span>
+                  <div class="probe-quota-row is-unset" data-act="quota" data-id="${esc(n.id)}" title="点击配置该节点的月流量限额（支持双向/单向及超限自动停代理）">
+                    <div class="node-metric-row">
+                      <span>流量 <span class="muted mono" style="font-size:10.5px">未设限额</span></span>
+                      <span class="mono probe-quota-setup-cta">+ 设置上限 →</span>
+                    </div>
+                    <div class="bar-track"><div class="bar-fill" style="width:0%"></div></div>
                   </div>
                 `}
+                <div class="probe-net-box mono">
+                  <div class="probe-net-line">
+                    <span><span style="color:var(--ui-ok)">↓ ${fmtBytes(sm.net_rx_rate)}/s</span> · <span style="color:var(--ui-accent)">↑ ${fmtBytes(sm.net_tx_rate)}/s</span></span>
+                    <span class="muted">TCP ${sm.tcp_conns || 0} · UDP ${sm.udp_conns || 0}</span>
+                  </div>
+                  <div class="probe-net-line muted" style="font-size:10.8px">
+                    <span>累计 ↓ ${fmtBytes(sm.net_rx_bytes)} · ↑ ${fmtBytes(sm.net_tx_bytes)}</span>
+                    ${sm.procs_total ? `<button type="button" class="probe-procs-trigger mono" data-procs-node="${esc(n.id)}" data-procs-alias="${esc(n.alias || n.id)}" data-procs-online="${n.status === 'online' ? '1' : '0'}" data-procs-total="${sm.procs_total}" data-procs-running="${sm.procs_running || 0}" aria-label="悬停查看进程占用排行，点击进入进程管理">进程 ${sm.procs_total}</button>` : ''}
+                  </div>
+                </div>
                 <div class="node-ssh-strip">
                   ${sshStrip}
                 </div>

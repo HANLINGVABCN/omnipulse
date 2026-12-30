@@ -216,17 +216,54 @@ html.op-side-collapsed #sidebar .nav-btn.active::before {
   background: color-mix(in srgb, var(--ui-surface-2) 72%, transparent);
   border: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
 }
-.probe-quota-mini {
-  padding: 6px 8px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-surface-2));
-  border: 1px solid color-mix(in srgb, var(--ui-accent) 20%, var(--ui-border));
+.probe-quota-row {
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  border-radius: 6px;
+  padding: 2px 5px;
+  margin: -2px -5px;
+  transition: background 0.14s ease;
 }
-.probe-quota-mini:hover {
+.probe-quota-row:hover {
+  background: var(--ui-hover);
+}
+.probe-quota-row.is-unset .probe-quota-setup-cta {
+  color: var(--ui-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.probe-quota-row.is-unset .bar-track {
+  opacity: 0.45;
+}
+.probe-procs-trigger {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ui-text-2);
+  font-size: inherit;
+  line-height: 1.25;
+  padding: 1px 6px;
+  margin: -1px -4px -1px 0;
+  border-radius: 5px;
+  cursor: pointer;
+  text-decoration: underline dotted color-mix(in srgb, var(--ui-accent) 55%, transparent);
+  text-underline-offset: 2px;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+.probe-procs-trigger:hover,
+.probe-procs-trigger:focus-visible {
+  color: var(--ui-accent);
+  background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ui-accent) 32%, transparent);
+  text-decoration: none;
+  outline: none;
+}
+.probe-procs-badge {
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.12s ease;
+}
+.probe-procs-badge:hover {
   border-color: var(--ui-accent);
-  background: color-mix(in srgb, var(--ui-accent) 12%, var(--ui-surface-2));
+  transform: translateY(-0.5px);
 }
 .node-probe-card .node-card-actions {
   margin-top: auto;
@@ -785,28 +822,267 @@ html.op-side-collapsed #sidebar .nav-btn.active::before {
   gap: 8px;
   flex-wrap: wrap;
 }
-.probe-quota-empty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 9px;
-  border-radius: 8px;
-  border: 1px dashed color-mix(in srgb, var(--ui-border-hi) 85%, transparent);
-  background: color-mix(in srgb, var(--ui-surface-2) 45%, transparent);
-  font-size: 11.5px;
-  color: var(--ui-text-2);
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
-}
-.probe-quota-empty:hover {
-  border-color: var(--ui-accent);
-  color: var(--ui-accent);
-  background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-surface-2));
-}
 .kpi-cell-clickable {
   cursor: pointer;
 }
 .kpi-cell-clickable:hover {
   background: color-mix(in srgb, var(--ui-accent) 9%, transparent) !important;
+}
+
+/* 9. Rich Process Hover Popovers (Node Card Top Procs & Single Process Detail) */
+.proc-popover {
+  z-index: 9991;
+}
+.pp-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.pp-sort-seg {
+  display: inline-flex;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--ui-surface);
+}
+.pp-sort-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ui-muted);
+  font-size: 10.8px;
+  font-weight: 600;
+  padding: 2px 7px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.pp-sort-btn:hover {
+  color: var(--ui-text);
+}
+.pp-sort-btn.active {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+}
+.pp-node-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.pp-node-row:hover {
+  background: var(--ui-hover);
+}
+.pp-rank {
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-family: var(--ui-mono);
+  background: var(--ui-surface-2);
+  color: var(--ui-muted);
+  border: 1px solid var(--ui-border);
+  flex-shrink: 0;
+}
+.pp-rank.is-top-1 {
+  background: color-mix(in srgb, var(--ui-danger) 18%, transparent);
+  color: var(--ui-danger);
+  border-color: color-mix(in srgb, var(--ui-danger) 40%, transparent);
+}
+.pp-rank.is-top-2 {
+  background: color-mix(in srgb, var(--ui-warn) 18%, transparent);
+  color: var(--ui-warn);
+  border-color: color-mix(in srgb, var(--ui-warn) 40%, transparent);
+}
+.pp-rank.is-top-3 {
+  background: var(--ui-accent-soft);
+  color: var(--ui-accent);
+  border-color: var(--ui-border-hi);
+}
+.pp-node-main {
+  min-width: 0;
+  flex: 1;
+}
+.pp-node-top {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+.pp-node-name {
+  font-size: 12px;
+  color: var(--ui-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp-node-pid,
+.pp-node-user {
+  font-size: 10.5px;
+  flex-shrink: 0;
+}
+.pp-node-cmd {
+  font-size: 10.5px;
+  margin-top: 1px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp-node-metrics {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  font-size: 10.8px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.pp-metric-hi {
+  color: var(--ui-text);
+  font-weight: 650;
+}
+.pp-proc-head {
+  align-items: flex-start;
+}
+.pp-proc-title-block {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pp-proc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pp-proc-name {
+  font-size: 13px;
+  color: var(--ui-text);
+  word-break: break-all;
+}
+.pp-proc-sub-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+}
+.pp-cgroup-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.2px;
+  color: var(--ui-accent);
+  background: var(--ui-accent-soft);
+}
+.pp-proc-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+.pp-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.pp-kv-cell {
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--ui-surface-2);
+  border: 1px solid var(--ui-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.pp-kv-k {
+  font-size: 10.5px;
+  color: var(--ui-muted);
+  font-family: var(--ui-sans);
+}
+.pp-kv-v {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--ui-text);
+  font-variant-numeric: tabular-nums;
+}
+.pp-cmd-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pp-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+}
+.pp-copy-btn {
+  padding: 1px 7px !important;
+  font-size: 10.8px !important;
+  height: auto !important;
+}
+.pp-cmd-box {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--ui-surface-2);
+  border: 1px solid var(--ui-border);
+  font-size: 11.2px;
+  line-height: 1.48;
+  color: var(--ui-text);
+  word-break: break-all;
+  white-space: pre-wrap;
+  max-height: 105px;
+  overflow-y: auto;
+  user-select: text;
+}
+.pp-meta-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ui-text-2);
+}
+.pp-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pp-ports-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pp-ports-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pp-proc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pp-foot-link {
+  border: 0;
+  background: transparent;
+  color: var(--ui-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+.pp-foot-link:hover {
+  background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
 }

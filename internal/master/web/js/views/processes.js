@@ -1,4 +1,5 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, showModal, syncHashRoute, toast } from '../api.js';
+import { bindNodeProcsHoverPopover, bindProcessRowHoverPopover, closeProcessPopover } from './process_popover.js';
 
 let procNodeID = '';
 let pendingOpenPID = 0;
@@ -15,6 +16,7 @@ let procAutoRefresh = true;
 let procPollTimer = null;
 let procPollInFlight = false;
 let procActiveNodeID = '';
+let activeProcHoverCtrl = null;
 
 export function setProcessesSelectedNode(id, openPid = 0, subTab = '') {
   if (!id || id !== procNodeID) {
@@ -32,6 +34,11 @@ export function stopProcessesAutoRefresh() {
     clearInterval(procPollTimer);
     procPollTimer = null;
   }
+  if (activeProcHoverCtrl) {
+    try { activeProcHoverCtrl.destroy(); } catch {}
+    activeProcHoverCtrl = null;
+  }
+  closeProcessPopover();
   procPollInFlight = false;
   procActiveNodeID = '';
 }
@@ -153,7 +160,7 @@ async function renderProcessNodeList(container) {
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
                 <span class="badge mono">Load ${(sm.load1 || 0).toFixed(2)}</span>
-                ${sm.procs_total ? `<span class="badge accent mono">进程 ${sm.procs_running || 0} 运行 / ${sm.procs_total} 总</span>` : `<span class="badge">进程待采样</span>`}
+                ${sm.procs_total ? `<span class="badge accent mono probe-procs-badge" data-procs-node="${esc(n.node_id)}" data-procs-alias="${esc(n.alias || n.node_id)}" data-procs-online="${n.online ? '1' : '0'}" data-procs-total="${sm.procs_total}" data-procs-running="${sm.procs_running || 0}">进程 ${sm.procs_running || 0} 运行 / ${sm.procs_total} 总</span>` : `<span class="badge">进程待采样</span>`}
                 ${n.protected_lock ? `<span class="badge warn">🔒 仅只读</span>` : ''}
               </div>
               <div style="display:grid;gap:6px;font-size:12px;margin-bottom:10px">
@@ -177,6 +184,16 @@ async function renderProcessNodeList(container) {
     `}
   `;
   container.querySelector('#btnProcListRef').onclick = () => renderProcessesView(container);
+  container.querySelectorAll('[data-procs-node]').forEach(el => {
+    bindNodeProcsHoverPopover(el, {
+      nodeId: el.dataset.procsNode,
+      alias: el.dataset.procsAlias || el.dataset.procsNode,
+      online: el.dataset.procsOnline === '1',
+      procsTotal: Number(el.dataset.procsTotal) || 0,
+      procsRunning: Number(el.dataset.procsRunning) || 0,
+      onOpenPid: (pid) => navigateTo(`/processes/${encodeURIComponent(el.dataset.procsNode)}?pid=${encodeURIComponent(pid)}`),
+    });
+  });
 }
 
 function buildProcessTreeRows(items) {
@@ -589,7 +606,7 @@ async function renderProcessNodeDetail(container, nodeID, ctx) {
                         ${p.is_kernel ? `<span class="badge" style="font-size:10px;padding:0 5px">内核</span>` : ''}
                         ${p.cgroup ? `<span class="badge accent mono" style="font-size:10px;padding:0 5px">${esc(p.cgroup)}</span>` : ''}
                       </div>
-                      ${cmdSub ? `<div class="muted mono proc-cmd-sub" title="${esc(cmdSub)}">${esc(cmdSub)}</div>` : ''}
+                      ${cmdSub ? `<div class="muted mono proc-cmd-sub">${esc(cmdSub)}</div>` : ''}
                     </td>
                     <td class="mono muted" style="font-size:12px">${esc(p.user || '-')}</td>
                     <td>${stateBadgeHTML(p.state)}</td>
@@ -650,9 +667,13 @@ async function renderProcessNodeDetail(container, nodeID, ctx) {
     tableHost.querySelectorAll('.proc-row').forEach(tr => {
       tr.onclick = (e) => {
         if (e.target.closest('button, a')) return;
+        closeProcessPopover();
         openProcessDetailModal(Number(tr.dataset.pid));
       };
     });
+    if (activeProcHoverCtrl) {
+      activeProcHoverCtrl.syncItems(allItems);
+    }
   };
 
   const fetchAndPaint = async (silent = false) => {
@@ -679,6 +700,20 @@ async function renderProcessNodeDetail(container, nodeID, ctx) {
       procPollInFlight = false;
     }
   };
+
+  activeProcHoverCtrl = bindProcessRowHoverPopover(tableHost, {
+    nodeId: nodeID,
+    rowSelector: 'tr.proc-row',
+    ignoreSelector: 'button, a, td:last-child',
+    getPidFromRow: (row) => Number(row.dataset.pid),
+    getProcessByPid: (pid) => {
+      const items = latestData && Array.isArray(latestData.items) ? latestData.items : [];
+      return items.find(x => x.pid === pid) || null;
+    },
+    getSelfPid: () => (latestData && latestData.self_pid) || 0,
+    onOpenDetail: (pid) => openProcessDetailModal(pid),
+    fetchDetailEnabled: true,
+  });
 
   paintData();
 
@@ -896,6 +931,7 @@ async function renderProcessNodeDetail(container, nodeID, ctx) {
 
   container.querySelectorAll('[data-ptab]').forEach(btn => {
     btn.onclick = async () => {
+      closeProcessPopover();
       procSubTab = btn.dataset.ptab === 'systemd' ? 'systemd' : 'procs';
       container.querySelectorAll('[data-ptab]').forEach(b => b.classList.toggle('active', b.dataset.ptab === procSubTab));
       procMainWrap.classList.toggle('hidden', procSubTab === 'systemd');

@@ -10,6 +10,7 @@ import { renderProxyView, setProxyCustomRoute, setProxyMonitorMode, setProxySele
 import { renderDockerView, setDockerSelectedNode } from './views/docker.js';
 import { renderSitesView, setSitesMonitorMode, setSitesSelectedNode } from './views/sites.js';
 import { closeHealthPopover } from './views/health_popover.js';
+import { closeProcessPopover, isProcessPopoverOpen } from './views/process_popover.js';
 import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriveNode } from './views/drive.js';
 import { setDriveShelfVisible } from './drive-shelf.js';
 import { renderSettingsView, setSettingsSection } from './views/settings.js';
@@ -752,6 +753,7 @@ export async function switchView(view, opts = null) {
   closeMobileSidebar();
   closeFocusDropdown();
   closeHealthPopover();
+  closeProcessPopover();
   renderFocusSwitcherChrome();
 
   const isEmbed = view === 'drive' || view === 'ipcare' || view === 'terminal';
@@ -1204,7 +1206,7 @@ async function bootAfterAuth() {
       const cmdOpen = !document.getElementById('cmdPaletteRoot')?.classList.contains('hidden');
       const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
       const onNodesOverview = activeView === 'nodes' && !isNodeDetailOpen();
-      if (!modalOpen && !cmdOpen && !typing && onNodesOverview) {
+      if (!modalOpen && !cmdOpen && !typing && !isProcessPopoverOpen() && onNodesOverview) {
         await renderCurrentView(navSeq);
       }
       const now = Date.now();
