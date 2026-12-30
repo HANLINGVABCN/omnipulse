@@ -33,7 +33,8 @@ func TestIndexHTMLSSRThemeAndActiveNav(t *testing.T) {
 		{"/sites/monitor", "sites", "网站托管"},
 		{"/proxy/monitor", "proxy", "代理协议"},
 		{"/alerts", "alerts", "告警与配额"},
-		{"/backups", "backups", "备份中心"},
+		{"/backups", "settings", "系统设置"},
+		{"/settings/backups", "settings", "系统设置"},
 		{"/settings/ssh", "terminal", "SSH 终端"},
 		{"/security/bans", "settings", "系统设置"},
 	}

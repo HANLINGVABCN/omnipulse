@@ -15,7 +15,6 @@ import { initDriveView, openDriveSettingsFromEmbed, refreshDriveView, selectDriv
 import { setDriveShelfVisible } from './drive-shelf.js';
 import { renderSettingsView, setSettingsSection } from './views/settings.js';
 import { renderAlertsView } from './views/alerts.js';
-import { renderBackupsView } from './views/backups.js';
 import { mountIPCareView, refreshIPCareView, syncIPCareFocus, unmountIPCareView } from './views/ipcare.js';
 import { dispatchOpenSSHToFrame, refreshTerminalPane, renderTerminalPane, resetTerminalPane, setPendingSSHOpen, setTerminalSubTab } from './views/terminal.js';
 
@@ -30,7 +29,6 @@ const VIEW_TITLES = {
   drive: '多机网盘',
   ipcare: 'IP 养护',
   alerts: '告警与配额',
-  backups: '备份中心',
   terminal: 'SSH 终端',
   settings: '系统设置',
 };
@@ -248,6 +246,7 @@ function parseRouteURL(rawInput) {
     try { return decodeURIComponent(p); } catch { return p; }
   }).filter(Boolean);
   if (parts[0] === 'security') return { view: 'settings', opts: { section: 'security', secTab: parts[1] || 'policy' } };
+  if (parts[0] === 'backups') return { view: 'settings', opts: { section: 'backups' } };
   const view = VIEW_TITLES[parts[0]] ? parts[0] : 'nodes';
   const opts = {};
   if (bypassFocus) opts.bypassFocus = true;
@@ -834,9 +833,6 @@ export async function renderCurrentView(expectedSeq = navSeq) {
       case 'alerts':
         await renderAlertsView(paneDynamic);
         break;
-      case 'backups':
-        await renderBackupsView(paneDynamic);
-        break;
       case 'terminal':
         await renderTerminalPane(paneTerminal);
         break;
@@ -952,7 +948,7 @@ function buildCommandItems(nodes) {
     { group: '导航页面', title: '代理协议 · 全网梯子可用性监控', sub: '/proxy/monitor', kw: 'proxy monitor health tcp 代理 梯子 监控 可用性', run: () => navigatePath('/proxy/monitor', true) },
     { group: '导航页面', title: '告警规则 & 月流量配额', sub: '/alerts', kw: 'alerts quota traffic 告警 规则 流量 配额 预警', run: () => navigatePath('/alerts', true) },
     { group: '导航页面', title: '多机网盘 (WebDAV)', sub: '/drive', kw: 'drive webdav 网盘 文件', run: () => navigatePath('/drive', true) },
-    { group: '导航页面', title: '自动定时备份中心', sub: '/backups', kw: 'backup snapshot tar 备份 灾备 快照 定时', run: () => navigatePath('/backups', true) },
+    { group: '导航页面', title: '系统设置 · 自动定时备份中心', sub: '/settings/backups', kw: 'backup snapshot tar 备份 灾备 快照 定时', run: () => navigatePath('/settings/backups', true) },
     { group: '导航页面', title: 'SSH 终端', sub: '/terminal', kw: 'ssh terminal 终端 控制台 文件管理', run: () => navigatePath('/terminal', true) },
     { group: '导航页面', title: 'SSH 引擎与密钥设置', sub: '/terminal/settings', kw: 'ssh key 密钥 设置', run: () => navigatePath('/terminal/settings', true) },
     { group: '导航页面', title: '系统设置 · 外观与 OTA', sub: '/settings', kw: 'settings theme ota 主题 更新', run: () => navigatePath('/settings', true) },

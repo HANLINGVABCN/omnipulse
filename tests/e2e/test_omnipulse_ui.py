@@ -340,7 +340,6 @@ def test_desktop_login_spa_routes_firewall_modules_and_theme(browser, master_ser
             ("firewall", "防火墙联防"),
             ("proxy", "代理协议"),
             ("alerts", "告警规则"),
-            ("backups", "自动定时备份"),
             ("settings", "系统设置"),
         ]
         for view, expected_heading in dynamic_views:
@@ -405,15 +404,21 @@ def test_desktop_login_spa_routes_firewall_modules_and_theme(browser, master_ser
         page.click("#tabBLEvents")
         page.wait_for_selector("#tabBLEvents.active", timeout=10000)
 
-        # Navigate to Settings -> Security sub-route
-        page.goto(base_url + "/settings/security", wait_until="domcontentloaded")
-        page.wait_for_function(
-            """() => {
-                const pane = document.getElementById('paneDynamic');
-                return pane && !pane.classList.contains('hidden') && !pane.querySelector('[data-view-skeleton="1"]') && pane.innerText.includes('安全');
-            }""",
-            timeout=15000,
-        )
+        # Navigate to Settings -> Security & Backups sub-routes (plus legacy /backups redirect)
+        for route, expected_text in [
+            ("/settings/security", "安全"),
+            ("/settings/backups", "定时备份计划"),
+            ("/backups", "定时备份计划"),
+        ]:
+            page.goto(base_url + route, wait_until="domcontentloaded")
+            page.wait_for_function(
+                """(txt) => {
+                    const pane = document.getElementById('paneDynamic');
+                    return pane && !pane.classList.contains('hidden') && !pane.querySelector('[data-view-skeleton="1"]') && pane.innerText.includes(txt);
+                }""",
+                arg=expected_text,
+                timeout=15000,
+            )
 
         # Navigate to Drive pane (embed-pane)
         page.click('#sideNav a.nav-btn[data-view="drive"]')

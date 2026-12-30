@@ -18,9 +18,24 @@ function runStatusBadge(st) {
   return '<span class="badge">未执行</span>';
 }
 
-export async function renderBackupsView(container) {
-  syncHashRoute('backups');
-  const data = await api('/api/backups/overview');
+export async function renderBackupsView(container, opts = null) {
+  const embedded = !!(opts && opts.embedded);
+  syncHashRoute(embedded ? 'settings/backups' : 'backups');
+  if (embedded) {
+    container.innerHTML = `<div class="muted" style="padding:12px">正在加载自动定时备份中心...</div>`;
+  }
+  let data;
+  try {
+    data = await api('/api/backups/overview');
+  } catch (err) {
+    if (!document.body.contains(container)) return;
+    if (embedded) {
+      container.innerHTML = `<div style="color:var(--ui-danger);padding:12px">加载失败：${esc(err?.message || '网络请求失败')}</div>`;
+      return;
+    }
+    throw err;
+  }
+  if (!document.body.contains(container)) return;
   const jobs = Array.isArray(data.jobs) ? data.jobs : [];
   const runs = Array.isArray(data.runs) ? data.runs : [];
   const mounts = Array.isArray(data.mounts) ? data.mounts : [];
@@ -33,16 +48,26 @@ export async function renderBackupsView(container) {
   const totalBytes = runs.filter(r => r.status === 'ok').reduce((s, r) => s + Number(r.size_bytes || 0), 0);
 
   container.innerHTML = `
-    <div class="page-head">
-      <div>
-        <div class="page-title">自动定时备份与灾备中心</div>
-        <div class="page-desc">复用「多机网盘」已挂载的 WebDAV / 云存储 / 远程节点，定时对中枢数据库或任意节点目录做热快照归档并自动滚动清理旧备份</div>
+    ${embedded ? `
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <div class="muted" style="font-size:12.5px">复用「多机网盘」已挂载的 WebDAV / 云存储 / 远程节点，定时对中枢数据库或任意节点目录做热快照归档并自动滚动清理旧备份</div>
+        <div class="btn-row">
+          <button id="btnBkRef" class="btn sm">↻ 刷新</button>
+          <button id="btnBkAdd" class="btn sm primary">+ 新建备份任务</button>
+        </div>
       </div>
-      <div class="btn-row">
-        <button id="btnBkRef" class="btn sm">↻ 刷新</button>
-        <button id="btnBkAdd" class="btn primary">+ 新建备份任务</button>
+    ` : `
+      <div class="page-head">
+        <div>
+          <div class="page-title">自动定时备份与灾备中心</div>
+          <div class="page-desc">复用「多机网盘」已挂载的 WebDAV / 云存储 / 远程节点，定时对中枢数据库或任意节点目录做热快照归档并自动滚动清理旧备份</div>
+        </div>
+        <div class="btn-row">
+          <button id="btnBkRef" class="btn sm">↻ 刷新</button>
+          <button id="btnBkAdd" class="btn primary">+ 新建备份任务</button>
+        </div>
       </div>
-    </div>
+    `}
 
     <div class="kpi-strip">
       <div class="kpi-cell"><span class="kpi-k">备份任务</span><span class="kpi-v">${jobs.length}</span></div>
@@ -276,14 +301,14 @@ export async function renderBackupsView(container) {
           toast('备份任务已创建', 'ok');
         }
         closeModal();
-        await renderBackupsView(container);
+        await renderBackupsView(container, opts);
       } catch (err) {
         toast(err.message || '保存失败', 'err');
       }
     };
   };
 
-  container.querySelector('#btnBkRef').onclick = () => renderBackupsView(container);
+  container.querySelector('#btnBkRef').onclick = () => renderBackupsView(container, opts);
   container.querySelector('#btnBkAdd').onclick = () => openJobModal(null);
 
   container.querySelectorAll('[data-bkact]').forEach(btn => {
@@ -299,10 +324,10 @@ export async function renderBackupsView(container) {
           const res = await api(`/api/backups/jobs/${encodeURIComponent(id)}/run`, { method: 'POST', timeoutMs: 120000 });
           if (res.ok) toast('备份完成并已上传至目标存储', 'ok');
           else toast(res.error || '备份失败', 'err');
-          await renderBackupsView(container);
+          await renderBackupsView(container, opts);
         } catch (err) {
           toast(err.message || '备份失败', 'err');
-          await renderBackupsView(container);
+          await renderBackupsView(container, opts);
         }
       } else if (act === 'edit') {
         openJobModal(job);
@@ -310,7 +335,7 @@ export async function renderBackupsView(container) {
         if (!confirm(`确定删除备份任务「${job.name}」？（已上传到网盘的历史文件不会被删除）`)) return;
         await api(`/api/backups/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
         toast('备份任务已删除', 'ok');
-        await renderBackupsView(container);
+        await renderBackupsView(container, opts);
       }
     };
   });
@@ -321,7 +346,7 @@ export async function renderBackupsView(container) {
       const alsoFile = confirm('是否同时删除网盘/云存储中的远程归档文件？（点击“确定”连同远端文件删除，点击“取消”仅删记录）');
       await api(`/api/backups/runs/${encodeURIComponent(id)}?delete_file=${alsoFile ? '1' : '0'}`, { method: 'DELETE' });
       toast('备份记录已删除', 'ok');
-      await renderBackupsView(container);
+      await renderBackupsView(container, opts);
     };
   });
 }

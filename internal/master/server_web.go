@@ -595,7 +595,6 @@ func resolveInitialWebView(urlPath string) (view string, title string) {
 		"drive":     "多机网盘",
 		"ipcare":    "IP 养护",
 		"alerts":    "告警与配额",
-		"backups":   "备份中心",
 		"terminal":  "SSH 终端",
 		"settings":  "系统设置",
 	}
@@ -610,7 +609,7 @@ func resolveInitialWebView(urlPath string) (view string, title string) {
 		p1 = parts[1]
 	}
 	switch p0 {
-	case "security":
+	case "security", "backups":
 		return "settings", titles["settings"]
 	case "settings":
 		switch p1 {

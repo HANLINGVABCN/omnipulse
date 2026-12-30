@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -206,15 +205,20 @@ func TestBackupMasterSnapshotAndSSRRoutes(t *testing.T) {
 	}
 
 	// Verify new SSR routes render with matching active nav and title
-	for path, wantTitle := range map[string]string{
-		"/sites/monitor": "网站托管",
-		"/proxy/monitor": "代理协议",
-		"/alerts":        "告警与配额",
-		"/backups":       "备份中心",
+	for _, tc := range []struct {
+		path      string
+		wantView  string
+		wantTitle string
+	}{
+		{"/sites/monitor", "sites", "网站托管"},
+		{"/proxy/monitor", "proxy", "代理协议"},
+		{"/alerts", "alerts", "告警与配额"},
+		{"/backups", "settings", "系统设置"},
+		{"/settings/backups", "settings", "系统设置"},
 	} {
-		view, title := resolveInitialWebView(path)
-		if !strings.Contains(path, view) || title != wantTitle {
-			t.Fatalf("resolveInitialWebView(%s) = (%q, %q), want title %q", path, view, title, wantTitle)
+		view, title := resolveInitialWebView(tc.path)
+		if view != tc.wantView || title != tc.wantTitle {
+			t.Fatalf("resolveInitialWebView(%s) = (%q, %q), want (%q, %q)", tc.path, view, title, tc.wantView, tc.wantTitle)
 		}
 	}
 }

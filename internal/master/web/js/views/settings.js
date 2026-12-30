@@ -3,8 +3,9 @@ import { renderQRSvg } from '../qrcode.js';
 import { applyTheme, getThemeState, MODES, THEMES } from '../themes.js';
 import { getWorkModeState, pickDefaultFocusNode, setFocusNode, setWorkMode, WORK_MODES } from '../workmode.js';
 import { renderSecurityView } from './security.js';
+import { renderBackupsView } from './backups.js';
 
-const VALID_TABS = ['theme', 'account', 'access', 'security'];
+const VALID_TABS = ['theme', 'account', 'access', 'security', 'backups'];
 let activeTab = 'theme';
 let cachedOTA = null;
 
@@ -31,7 +32,7 @@ function paintSettingsView(container, settings, authSt) {
     <div class="page-head" style="margin-bottom:10px">
       <div>
         <div class="page-title">系统设置</div>
-        <div class="page-desc">外观与传输通道策略、版本更新、管理员账号与 2FA、公网访问入口与网站自身安全防护</div>
+        <div class="page-desc">外观与传输通道策略、版本更新、管理员账号与 2FA、公网访问入口、网站安全防护与自动定时备份</div>
       </div>
     </div>
     <div class="sub-tabs" style="margin-bottom:12px" role="tablist">
@@ -39,6 +40,7 @@ function paintSettingsView(container, settings, authSt) {
       <button class="tab-btn ${activeTab === 'account' ? 'active' : ''}" data-set-tab="account">🔐 账号与 2FA</button>
       <button class="tab-btn ${activeTab === 'access' ? 'active' : ''}" data-set-tab="access">🌐 公网入口</button>
       <button class="tab-btn ${activeTab === 'security' ? 'active' : ''}" data-set-tab="security">🔒 网站安全防护</button>
+      <button class="tab-btn ${activeTab === 'backups' ? 'active' : ''}" data-set-tab="backups">💾 备份中心</button>
     </div>
     <div id="settingsTabBody"></div>
   `;
@@ -54,6 +56,7 @@ function paintSettingsView(container, settings, authSt) {
   else if (activeTab === 'account') renderAccountTab(body, container, settings, authSt);
   else if (activeTab === 'access') renderAccessTab(body, container, settings);
   else if (activeTab === 'security') renderSecurityView(body, { embedded: true });
+  else if (activeTab === 'backups') renderBackupsView(body, { embedded: true });
 }
 
 const TRANSPORT_MODES = [
