@@ -1060,7 +1060,7 @@ func TestDriveTransferSameDirMoveAndRepeatedCopyDedup(t *testing.T) {
 func TestCloudDiskPayloadModes(t *testing.T) {
 	const gib = uint64(1 << 30)
 
-	// 1. Google Drive where all used bytes are in Drive (no double-counted "其他")
+	// 1. Google Drive where all used bytes are in Drive (merged clean text, no "其他")
 	gdMount := &storage.DriveMountRecord{Kind: "gdrive", MountName: "GoogleDrive"}
 	gdAll := cloudDiskPayload(gdMount, drive.CloudQuota{
 		Used:         7 * gib,
@@ -1075,11 +1075,12 @@ func TestCloudDiskPayloadModes(t *testing.T) {
 		t.Fatalf("expected other=0 when usageInDrive==usage, got %v", gdAll["other"])
 	}
 	gdAllSummary := gdAll["summaryText"].(string)
-	if strings.Contains(gdAllSummary, "其他") || !strings.Contains(gdAllSummary, "网盘文件 7.0 GB") || !strings.Contains(gdAllSummary, "可用 8.0 GB") || !strings.Contains(gdAllSummary, "总 15.0 GB") {
+	if strings.Contains(gdAllSummary, "其他") || gdAllSummary != "已用 7.0 GB / 可用 8.0 GB / 总 15.0 GB" {
 		t.Fatalf("unexpected Google Drive summaryText (no other): %q", gdAllSummary)
 	}
 
-	// 2. Google Drive with Drive + Gmail/Photos split
+	// 2. Google Drive with Drive + Gmail/Photos split: top bar stays merged ("已用 / 可用 / 总"),
+	// while breakdown remains available in rootSize/other/summaryTitle
 	gdMixed := cloudDiskPayload(gdMount, drive.CloudQuota{
 		Used:         7 * gib,
 		DriveUsed:    2 * gib,
@@ -1090,8 +1091,12 @@ func TestCloudDiskPayloadModes(t *testing.T) {
 		t.Fatalf("unexpected Google Drive split: root=%v other=%v free=%v", gdMixed["rootSize"], gdMixed["other"], gdMixed["free"])
 	}
 	gdMixedSummary := gdMixed["summaryText"].(string)
-	if !strings.Contains(gdMixedSummary, "网盘文件 2.0 GB") || !strings.Contains(gdMixedSummary, "其他 5.0 GB") || !strings.Contains(gdMixedSummary, "可用 8.0 GB") {
+	if strings.Contains(gdMixedSummary, "其他") || gdMixedSummary != "已用 7.0 GB / 可用 8.0 GB / 总 15.0 GB" {
 		t.Fatalf("unexpected Google Drive mixed summaryText: %q", gdMixedSummary)
+	}
+	gdMixedTitle := gdMixed["summaryTitle"].(string)
+	if !strings.Contains(gdMixedTitle, "邮箱/相册等 5.0 GB") {
+		t.Fatalf("expected Gmail/Photos breakdown in summaryTitle, got %q", gdMixedTitle)
 	}
 
 	// 3. Cloudflare R2 monthly free tier (within 10 GB)
@@ -1105,7 +1110,7 @@ func TestCloudDiskPayloadModes(t *testing.T) {
 		t.Fatalf("expected free_tier mode for R2, got %+v", r2Under)
 	}
 	r2UnderSummary := r2Under["summaryText"].(string)
-	if !strings.Contains(r2UnderSummary, "已存 0 B") || !strings.Contains(r2UnderSummary, "免费额度剩 10.0 GB") || strings.Contains(r2UnderSummary, "其他") || strings.Contains(r2UnderSummary, "总 10.0 GB") {
+	if !strings.Contains(r2UnderSummary, "已存 0 B") || !strings.Contains(r2UnderSummary, "月免费额度 10.0 GB") || strings.Contains(r2UnderSummary, "其他") || strings.Contains(r2UnderSummary, "总 10.0 GB") {
 		t.Fatalf("unexpected R2 under-quota summaryText: %q", r2UnderSummary)
 	}
 
@@ -1116,7 +1121,7 @@ func TestCloudDiskPayloadModes(t *testing.T) {
 		IsFreeTier: true,
 	})
 	r2OverSummary := r2Over["summaryText"].(string)
-	if !strings.Contains(r2OverSummary, "已存 12.0 GB") || !strings.Contains(r2OverSummary, "超出月免费额度 10.0 GB") {
+	if !strings.Contains(r2OverSummary, "已存 12.0 GB") || !strings.Contains(r2OverSummary, "超月免费额度 10.0 GB") {
 		t.Fatalf("unexpected R2 over-quota summaryText: %q", r2OverSummary)
 	}
 
@@ -1127,7 +1132,37 @@ func TestCloudDiskPayloadModes(t *testing.T) {
 		t.Fatalf("expected elastic mode for generic S3, got %v", s3Elastic["storageMode"])
 	}
 	s3Summary := s3Elastic["summaryText"].(string)
-	if !strings.Contains(s3Summary, "无固定总容量") || strings.Contains(s3Summary, "总 0") {
+	if !strings.Contains(s3Summary, "无固定容量") || strings.Contains(s3Summary, "总 0") {
 		t.Fatalf("unexpected generic S3 summaryText: %q", s3Summary)
+	}
+
+	// 6. Attached server disk (node_dir) with upgraded Agent RootSize=0, partition other=3.2GB
+	ndMount := &storage.DriveMountRecord{Kind: "node_dir", MountName: "Azure东京-data"}
+	ndEmpty := cloudDiskPayload(ndMount, drive.CloudQuota{
+		Used:         3452669952, // ~3.2 GB (ext4 reserved)
+		DriveUsed:    0,
+		HasDriveUsed: true,
+		Total:        67316002816, // ~62.7 GB
+	})
+	if ndEmpty["storageMode"] != "node_disk" || ndEmpty["hasDriveUsed"] != true {
+		t.Fatalf("expected node_disk mode with hasDriveUsed=true, got %+v", ndEmpty)
+	}
+	ndEmptySummary := ndEmpty["summaryText"].(string)
+	if !strings.Contains(ndEmptySummary, "网盘文件 0 B") || !strings.Contains(ndEmptySummary, "其他 3.2 GB") || !strings.Contains(ndEmptySummary, "可用 59.5 GB") || !strings.Contains(ndEmptySummary, "总 62.7 GB") {
+		t.Fatalf("unexpected node_dir empty summaryText: %q", ndEmptySummary)
+	}
+
+	// 7. Attached server disk (node_dir) with older Agent lacking HasRootSize -> graceful fallback
+	ndLegacy := cloudDiskPayload(ndMount, drive.CloudQuota{
+		Used:         3452669952,
+		HasDriveUsed: false,
+		Total:        67316002816,
+	})
+	if ndLegacy["storageMode"] != "node_disk" || ndLegacy["hasDriveUsed"] != false {
+		t.Fatalf("expected node_disk legacy fallback, got %+v", ndLegacy)
+	}
+	ndLegacySummary := ndLegacy["summaryText"].(string)
+	if strings.Contains(ndLegacySummary, "其他") || !strings.Contains(ndLegacySummary, "已用 3.2 GB") {
+		t.Fatalf("unexpected node_dir legacy summaryText: %q", ndLegacySummary)
 	}
 }

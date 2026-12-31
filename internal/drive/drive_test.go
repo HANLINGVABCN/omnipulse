@@ -1051,4 +1051,62 @@ func TestServiceHandleRPCExtraRootDir(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(extraDir, "hello_copy.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected hello_copy.txt to be deleted")
 	}
+
+	// 5. Verify stats RPC reports accurate RootSize and refreshes after mutations
+	rStatsAfter := svc.HandleRPC(protocol.RPCRequestPayload{
+		RequestID: "req-stats-after",
+		Service:   "drive",
+		Method:    "stats",
+		Params:    map[string]string{"root_dir": extraDir},
+	})
+	if !rStatsAfter.OK {
+		t.Fatalf("stats after mutation failed: %s", rStatsAfter.Error)
+	}
+	rawStatsAfter, _ := base64.StdEncoding.DecodeString(rStatsAfter.BodyBase64)
+	var stAfter struct {
+		Stats DiskStats `json:"stats"`
+	}
+	if err := json.Unmarshal(rawStatsAfter, &stAfter); err != nil {
+		t.Fatalf("unmarshal stats after failed: %v", err)
+	}
+	if !stAfter.Stats.HasRootSize || stAfter.Stats.RootSize != 16 {
+		t.Fatalf("expected HasRootSize=true RootSize=16 (hello.txt), got %+v", stAfter.Stats)
+	}
+}
+
+func TestFSStatsWithRootSize(t *testing.T) {
+	dir := t.TempDir()
+	f, err := NewFS(dir)
+	if err != nil {
+		t.Fatalf("NewFS failed: %v", err)
+	}
+
+	// Hidden/system dirs (.trash, lost+found) and .part files must be excluded from RootSize
+	_ = os.MkdirAll(filepath.Join(dir, "lost+found"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, "lost+found", "orphan.bin"), make([]byte, 4096), 0644)
+	_ = os.MkdirAll(filepath.Join(dir, ".trash"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, ".trash", "del.bin"), make([]byte, 2048), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "uploading.part"), make([]byte, 1024), 0644)
+
+	ds, err := f.StatsWithRootSize(true)
+	if err != nil {
+		t.Fatalf("StatsWithRootSize empty failed: %v", err)
+	}
+	if !ds.HasRootSize || ds.RootSize != 0 {
+		t.Fatalf("expected HasRootSize=true RootSize=0 on empty data disk, got %+v", ds)
+	}
+
+	// Write visible nested files and verify exact sum after cache invalidation
+	_ = os.MkdirAll(filepath.Join(dir, "movies"), 0755)
+	_ = os.WriteFile(filepath.Join(dir, "a.txt"), make([]byte, 100), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "movies", "b.bin"), make([]byte, 250), 0644)
+	f.InvalidateRootSize()
+
+	ds, err = f.StatsWithRootSize(false)
+	if err != nil {
+		t.Fatalf("StatsWithRootSize populated failed: %v", err)
+	}
+	if !ds.HasRootSize || ds.RootSize != 350 {
+		t.Fatalf("expected HasRootSize=true RootSize=350, got %+v", ds)
+	}
 }

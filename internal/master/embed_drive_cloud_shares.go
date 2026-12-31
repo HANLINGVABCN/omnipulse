@@ -68,7 +68,18 @@ func (s *Server) getCloudMountQuotaCached(ctx context.Context, mount *storage.Dr
 	if err != nil {
 		return drive.CloudQuota{}, false
 	}
-	q, err := prov.Quota(ctx)
+	var q drive.CloudQuota
+	if forceRefresh {
+		if rf, ok := prov.(interface {
+			QuotaFresh(context.Context) (drive.CloudQuota, error)
+		}); ok {
+			q, err = rf.QuotaFresh(ctx)
+		} else {
+			q, err = prov.Quota(ctx)
+		}
+	} else {
+		q, err = prov.Quota(ctx)
+	}
 	if err != nil {
 		// Fall back to stale cached value if available
 		s.cloudQuotaMu.RLock()

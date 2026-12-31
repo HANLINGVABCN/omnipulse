@@ -552,6 +552,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.drive-tile-foot .mono {
+  flex-shrink: 0;
+}
 
 /* List / Details view matching webdav-filemanager */
 .opfm-list-head {

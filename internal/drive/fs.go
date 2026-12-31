@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -34,9 +35,11 @@ type TrashMeta struct {
 }
 
 type DiskStats struct {
-	DiskUsed  uint64 `json:"disk_used"`
-	DiskTotal uint64 `json:"disk_total"`
-	FileCount int    `json:"file_count"`
+	DiskUsed    uint64 `json:"disk_used"`
+	DiskTotal   uint64 `json:"disk_total"`
+	RootSize    uint64 `json:"root_size,omitempty"`
+	HasRootSize bool   `json:"has_root_size,omitempty"`
+	FileCount   int    `json:"file_count"`
 }
 
 type speedExpiry struct {
@@ -47,10 +50,14 @@ type speedExpiry struct {
 // FS provides safe, path-jailed file management operations inside rootDir.
 // Its recycle bin lives strictly outside rootDir so users never see or accidentally delete it.
 type FS struct {
-	mu       sync.Mutex
-	rootDir  string
-	trashDir string
-	speeds   map[string]time.Time
+	mu            sync.Mutex
+	rootDir       string
+	trashDir      string
+	speeds        map[string]time.Time
+	rootSizeMu    sync.Mutex
+	rootSizeBytes uint64
+	rootSizeReady bool
+	rootSizeAt    time.Time
 }
 
 func isPathWithin(target, base string) bool {
@@ -179,6 +186,70 @@ func (f *FS) Resolve(relPath string) (string, string, error) {
 	return joined, rel, nil
 }
 
+const fsRootSizeCacheTTL = 15 * time.Second
+
+func (f *FS) InvalidateRootSize() {
+	f.rootSizeMu.Lock()
+	f.rootSizeAt = time.Time{}
+	f.rootSizeMu.Unlock()
+}
+
+func (f *FS) computeRootSize(force bool) (uint64, bool) {
+	f.rootSizeMu.Lock()
+	if !force && f.rootSizeReady && time.Since(f.rootSizeAt) < fsRootSizeCacheTTL {
+		v := f.rootSizeBytes
+		f.rootSizeMu.Unlock()
+		return v, true
+	}
+	prevVal := f.rootSizeBytes
+	prevOK := f.rootSizeReady
+	f.rootSizeMu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	var sum uint64
+	var steps int
+	errTimedOut := errors.New("root size walk timed out")
+	lostFoundPath := filepath.Join(f.rootDir, "lost+found")
+
+	walkErr := filepath.WalkDir(f.rootDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if p != f.rootDir {
+			name := d.Name()
+			if isHiddenDriveArtifact(name) || (d.IsDir() && p == lostFoundPath) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+		}
+		steps++
+		if steps&511 == 0 && time.Now().After(deadline) {
+			return errTimedOut
+		}
+		if d.Type().IsRegular() {
+			if info, iErr := d.Info(); iErr == nil && info.Size() > 0 {
+				sum += uint64(info.Size())
+			}
+		}
+		return nil
+	})
+	if errors.Is(walkErr, errTimedOut) {
+		return prevVal, prevOK
+	}
+
+	f.rootSizeMu.Lock()
+	f.rootSizeBytes = sum
+	f.rootSizeReady = true
+	f.rootSizeAt = time.Now()
+	f.rootSizeMu.Unlock()
+	return sum, true
+}
+
 func (f *FS) Stats() (DiskStats, error) {
 	var st syscall.Statfs_t
 	var ds DiskStats
@@ -194,6 +265,24 @@ func (f *FS) Stats() (DiskStats, error) {
 		for range entries {
 			ds.FileCount++
 		}
+	}
+	f.rootSizeMu.Lock()
+	if f.rootSizeReady && time.Since(f.rootSizeAt) < fsRootSizeCacheTTL {
+		ds.RootSize = f.rootSizeBytes
+		ds.HasRootSize = true
+	}
+	f.rootSizeMu.Unlock()
+	return ds, nil
+}
+
+func (f *FS) StatsWithRootSize(forceRefresh bool) (DiskStats, error) {
+	ds, err := f.Stats()
+	if err != nil {
+		return ds, err
+	}
+	if rs, ok := f.computeRootSize(forceRefresh); ok {
+		ds.RootSize = rs
+		ds.HasRootSize = true
 	}
 	return ds, nil
 }

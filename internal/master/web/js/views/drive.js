@@ -405,10 +405,10 @@ function renderDriveTileHTML(m) {
   if (hasQuota) {
     if (m.disk_used > m.disk_total) {
       footLeft = isFreeTier
-        ? `月免费额度 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used)}（超额按量）`
+        ? `已存 ${fmtBytes(m.disk_used)} / 免费 ${fmtBytes(m.disk_total)}（超额）`
         : `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（已超额）`;
     } else if (isFreeTier) {
-      footLeft = `免费额度剩 ${fmtBytes(avail)}，共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used || 0)}`;
+      footLeft = `已存 ${fmtBytes(m.disk_used || 0)} / 免费 ${fmtBytes(m.disk_total)}`;
     } else {
       footLeft = `${fmtBytes(avail)} 可用，共 ${fmtBytes(m.disk_total)}`;
     }
@@ -424,7 +424,7 @@ function renderDriveTileHTML(m) {
       : `${km.label} · 已停用`;
     footRight = m.root_dir || '';
   } else if (m.kind === 's3') {
-    footLeft = m.enabled ? '对象存储 · 按量计费（无固定容量）' : `${km.label} · 已停用`;
+    footLeft = m.enabled ? '按量计费 · 无固定容量' : `${km.label} · 已停用`;
   } else {
     footLeft = m.enabled ? `${km.label} · 已挂载` : `${km.label} · 已停用`;
   }
@@ -478,16 +478,16 @@ function renderDriveListHTML(list) {
         const spaceText = m.disk_total > 0
           ? (m.disk_used > m.disk_total
             ? (isFreeTier
-              ? `月免费额度 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used)}（超额按量）`
+              ? `已存 ${fmtBytes(m.disk_used)} / 免费 ${fmtBytes(m.disk_total)}（超额）`
               : `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（超额）`)
             : (isFreeTier
-              ? `免费额度剩 ${fmtBytes(avail)} / 共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used || 0)}`
+              ? `已存 ${fmtBytes(m.disk_used || 0)} / 免费 ${fmtBytes(m.disk_total)}`
               : `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`))
           : (m.kind === 'node'
             ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-')
             : (m.kind === 'node_dir'
               ? (m.root_dir || '-')
-              : (m.kind === 's3' ? '按量计费（无固定容量）' : '云端动态容量')));
+              : (m.kind === 's3' ? '按量计费（无上限）' : '云端动态容量')));
         return `
           <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''} ${isFocused ? 'op-drive-focused' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
             <div class="opfm-list-name">

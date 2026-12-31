@@ -430,7 +430,8 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 
 	switch req.Method {
 	case "stats":
-		stats, err := f.Stats()
+		ref := req.Params["refresh"] == "1" || req.Params["refresh"] == "true"
+		stats, err := f.StatsWithRootSize(ref)
 		if err != nil {
 			return fail(err)
 		}
@@ -446,6 +447,7 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 		if err := f.Mkdir(req.Params["path"]); err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"ok": true})
 	case "create_text", "save_text":
 		raw, err := base64.StdEncoding.DecodeString(req.BodyBase64)
@@ -455,6 +457,7 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 		if err := f.SaveText(req.Params["path"], string(raw)); err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"ok": true})
 	case "read_text":
 		txt, err := f.ReadText(req.Params["path"], 2*1024*1024)
@@ -469,6 +472,7 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 		if err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"rel_path": rel})
 	case "upload_chunk":
 		raw, err := base64.StdEncoding.DecodeString(req.BodyBase64)
@@ -481,6 +485,7 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 		if err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"rel_path": rel})
 	case "download_chunk":
 		off, _ := strconv.ParseInt(req.Params["offset"], 10, 64)
@@ -497,30 +502,35 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 		if err := f.Rename(req.Params["src"], req.Params["dst"]); err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"ok": true})
 	case "copy":
 		rel, err := f.Copy(req.Params["src"], req.Params["dst"])
 		if err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"rel_path": rel})
 	case "move":
 		rel, err := f.Move(req.Params["src"], req.Params["dst"])
 		if err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"rel_path": rel})
 	case "delete":
 		if req.Params["hard"] == "1" || req.Params["hard"] == "true" {
 			if err := f.HardDelete(req.Params["path"]); err != nil {
 				return fail(err)
 			}
+			f.InvalidateRootSize()
 			return okJSON(map[string]any{"ok": true, "hard": true})
 		}
 		meta, err := f.DeleteToTrash(req.Params["path"])
 		if err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(meta)
 	case "trash_list":
 		items, err := f.ListTrash()
@@ -533,6 +543,7 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 		if err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"rel_path": rel})
 	case "trash_purge":
 		if err := f.PurgeTrash(req.Params["id"]); err != nil {
@@ -551,11 +562,13 @@ func (s *Service) HandleRPC(req protocol.RPCRequestPayload) protocol.RPCResponse
 		if err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"rel_path": rel})
 	case "extract":
 		if err := f.ExtractZip(req.Params["src"], req.Params["dst"]); err != nil {
 			return fail(err)
 		}
+		f.InvalidateRootSize()
 		return okJSON(map[string]any{"ok": true})
 	default:
 		return fail(fmt.Errorf("unknown drive rpc method: %s", req.Method))

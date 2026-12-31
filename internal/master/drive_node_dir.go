@@ -373,8 +373,12 @@ func (p *nodeDirCloudProvider) CopyFile(ctx context.Context, srcRel, dstRel stri
 	return err
 }
 
-func (p *nodeDirCloudProvider) Quota(ctx context.Context) (drive.CloudQuota, error) {
-	resp, err := p.sendDriveRPC(ctx, "stats", nil, nil)
+func (p *nodeDirCloudProvider) quotaWithRefresh(ctx context.Context, refresh bool) (drive.CloudQuota, error) {
+	var params map[string]string
+	if refresh {
+		params = map[string]string{"refresh": "1"}
+	}
+	resp, err := p.sendDriveRPC(ctx, "stats", params, nil)
 	if err != nil {
 		return drive.CloudQuota{}, err
 	}
@@ -389,9 +393,19 @@ func (p *nodeDirCloudProvider) Quota(ctx context.Context) (drive.CloudQuota, err
 		return drive.CloudQuota{}, err
 	}
 	return drive.CloudQuota{
-		Used:  payload.Stats.DiskUsed,
-		Total: payload.Stats.DiskTotal,
+		Used:         payload.Stats.DiskUsed,
+		Total:        payload.Stats.DiskTotal,
+		DriveUsed:    payload.Stats.RootSize,
+		HasDriveUsed: payload.Stats.HasRootSize,
 	}, nil
+}
+
+func (p *nodeDirCloudProvider) Quota(ctx context.Context) (drive.CloudQuota, error) {
+	return p.quotaWithRefresh(ctx, false)
+}
+
+func (p *nodeDirCloudProvider) QuotaFresh(ctx context.Context) (drive.CloudQuota, error) {
+	return p.quotaWithRefresh(ctx, true)
 }
 
 // validateDriveMountConfig validates and normalizes config for any non-primary drive mount
