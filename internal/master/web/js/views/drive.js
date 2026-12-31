@@ -396,6 +396,7 @@ function renderDriveTileHTML(m) {
   const isNode = m.kind === 'node';
   const isFocused = isFocusedDriveMount(m);
   const hasQuota = m.disk_total > 0;
+  const isFreeTier = !!(m.quota_is_free_tier || (m.kind === 's3' && hasQuota));
   const pct = hasQuota ? Math.min(100, Math.round((m.disk_used / m.disk_total) * 100)) : 0;
   const avail = hasQuota && m.disk_total > m.disk_used ? (m.disk_total - m.disk_used) : 0;
 
@@ -403,11 +404,11 @@ function renderDriveTileHTML(m) {
   let footRight = '';
   if (hasQuota) {
     if (m.disk_used > m.disk_total) {
-      footLeft = m.kind === 's3'
-        ? `共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used)}（已超额）`
+      footLeft = isFreeTier
+        ? `月免费额度 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used)}（超额按量）`
         : `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（已超额）`;
-    } else if (m.kind === 's3') {
-      footLeft = `${fmtBytes(avail)} 可用，共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used || 0)}`;
+    } else if (isFreeTier) {
+      footLeft = `免费额度剩 ${fmtBytes(avail)}，共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used || 0)}`;
     } else {
       footLeft = `${fmtBytes(avail)} 可用，共 ${fmtBytes(m.disk_total)}`;
     }
@@ -422,6 +423,8 @@ function renderDriveTileHTML(m) {
       ? ((m.node_status === 'online' || m.mesh_fallback_reachable) ? `${m.node_alias || m.node_id || '节点'}:${m.root_dir || ''}` : '节点离线')
       : `${km.label} · 已停用`;
     footRight = m.root_dir || '';
+  } else if (m.kind === 's3') {
+    footLeft = m.enabled ? '对象存储 · 按量计费（无固定容量）' : `${km.label} · 已停用`;
   } else {
     footLeft = m.enabled ? `${km.label} · 已挂载` : `${km.label} · 已停用`;
   }
@@ -470,14 +473,21 @@ function renderDriveListHTML(list) {
         const km = kindMeta(m.kind);
         const st = driveStatusInfo(m);
         const isFocused = isFocusedDriveMount(m);
+        const isFreeTier = !!(m.quota_is_free_tier || (m.kind === 's3' && m.disk_total > 0));
         const avail = m.disk_total > m.disk_used ? (m.disk_total - m.disk_used) : 0;
         const spaceText = m.disk_total > 0
           ? (m.disk_used > m.disk_total
-            ? `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（超额）`
-            : (m.kind === 's3'
-              ? `${fmtBytes(avail)} 可用 / 共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used || 0)}`
+            ? (isFreeTier
+              ? `月免费额度 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used)}（超额按量）`
+              : `已用 ${fmtBytes(m.disk_used)} / ${fmtBytes(m.disk_total)}（超额）`)
+            : (isFreeTier
+              ? `免费额度剩 ${fmtBytes(avail)} / 共 ${fmtBytes(m.disk_total)} · 已存 ${fmtBytes(m.disk_used || 0)}`
               : `${fmtBytes(avail)} / ${fmtBytes(m.disk_total)}`))
-          : (m.kind === 'node' ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-') : (m.kind === 'node_dir' ? (m.root_dir || '-') : '云端动态容量'));
+          : (m.kind === 'node'
+            ? (m.enabled ? `已用 ${fmtBytes(m.disk_used || 0)}` : '-')
+            : (m.kind === 'node_dir'
+              ? (m.root_dir || '-')
+              : (m.kind === 's3' ? '按量计费（无固定容量）' : '云端动态容量')));
         return `
           <div class="opfm-list-row ${selectedRootMountId === m.id ? 'selected' : ''} ${isFocused ? 'op-drive-focused' : ''}" data-mount-id="${esc(m.id)}" data-mount-name="${esc(m.mount_name)}" tabindex="0" title="单击选中，双击打开「${esc(m.mount_name)}」">
             <div class="opfm-list-name">
@@ -513,7 +523,7 @@ function renderDriveRootDirectory() {
     if (isServerDriveKind(m.kind)) nodeCount++;
     else cloudCount++;
     if (driveStatusInfo(m).online) onlineCount++;
-    if (m.disk_total > 0) {
+    if (m.disk_total > 0 && !(m.quota_is_free_tier || m.kind === 's3')) {
       totalUsed += m.disk_used;
       totalCap += m.disk_total;
     }
@@ -779,7 +789,12 @@ function openDriveContextMenu(m, x, y) {
         if (r.quota_error) {
           toast(`连接正常（共 ${r.item_count ?? 0} 项），但额度查询失败：${r.quota_error}`, 'warn');
         } else {
-          toast(`连接正常：共 ${r.item_count ?? 0} 项${r.disk_total ? `（已用 ${fmtBytes(r.disk_used)} / ${fmtBytes(r.disk_total)}）` : ''}`, 'ok');
+          const quotaText = r.disk_total
+            ? (r.quota_is_free_tier
+              ? `（已存 ${fmtBytes(r.disk_used)} / 月免费额度 ${fmtBytes(r.disk_total)}）`
+              : `（已用 ${fmtBytes(r.disk_used)} / ${fmtBytes(r.disk_total)}）`)
+            : '';
+          toast(`连接正常：共 ${r.item_count ?? 0} 项${quotaText}`, 'ok');
         }
         if (r.disk_total > 0) await refreshDriveView(true);
       } catch (err) {
@@ -854,8 +869,12 @@ function openDrivePropertiesModal(m) {
         <td class="mono" style="font-size:11.5px;color:var(--ui-text-2)">${esc(m.origin_fingerprint || '-')}</td>
       </tr>
       <tr>
-        <th>容量统计</th>
-        <td>${m.disk_total > 0 ? `已用 ${fmtBytes(m.disk_used)} / 共 ${fmtBytes(m.disk_total)}（可用 ${fmtBytes(Math.max(0, m.disk_total - m.disk_used))}）` : (isNode ? `已用 ${fmtBytes(m.disk_used || 0)}` : '外部网盘动态容量')}</td>
+        <th>${(m.quota_is_free_tier || (m.kind === 's3' && m.disk_total > 0)) ? '月免费存储额度' : '容量统计'}</th>
+        <td>${(m.quota_is_free_tier || (m.kind === 's3' && m.disk_total > 0))
+          ? `已存 ${fmtBytes(m.disk_used || 0)} / 月免费额度 ${fmtBytes(m.disk_total)}（${m.disk_used > m.disk_total ? `已超出 ${fmtBytes(m.disk_used - m.disk_total)}，超额按量计费` : `剩余免费额度 ${fmtBytes(m.disk_total - m.disk_used)}，无固定容量上限`}）`
+          : (m.disk_total > 0
+            ? `已用 ${fmtBytes(m.disk_used)} / 共 ${fmtBytes(m.disk_total)}（可用 ${fmtBytes(Math.max(0, m.disk_total - m.disk_used))}）`
+            : (isNode ? `已用 ${fmtBytes(m.disk_used || 0)}` : (m.kind === 's3' ? '对象存储按量计费（S3 协议无固定总容量）' : '外部网盘动态容量')))}</td>
       </tr>
       <tr>
         <th>创建时间</th>

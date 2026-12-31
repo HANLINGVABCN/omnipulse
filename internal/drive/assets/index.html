@@ -1617,6 +1617,7 @@ body {
     .logout-btn { flex-shrink: 0; }
     .disk-info { width: 100%; align-items: stretch; }
     .disk-bar-outer { width: 100%; }
+    .disk-text { white-space: normal; word-break: break-word; }
     .toolbar { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px; }
     .toolbar-actions { justify-content: space-between; flex-wrap: wrap; }
     .search-input { flex: 1; width: 100% !important; min-width: 0; }
@@ -2570,8 +2571,8 @@ body {
             <div class="disk-info">
                 <div class="disk-bar-outer">
                     <div class="disk-bar-fill" id="diskFill"></div>
-                    <div class="disk-bar-free" id="diskFreeFill"></div>
                     <div class="disk-bar-other" id="diskOtherFill"></div>
+                    <div class="disk-bar-free" id="diskFreeFill"></div>
                 </div>
                 <span class="disk-text" id="diskText">正在加载磁盘信息...</span>
             </div>
@@ -3229,11 +3230,11 @@ body {
         <div class="modal-title">⚙ 设置</div>
         <div class="settings-grid">
             <span class="settings-label">当前用户</span><span class="settings-value" id="settingsUsername">--</span>
-            <span class="settings-label">磁盘总容量</span><span class="settings-value" id="settingsDiskTotal">--</span>
-            <span class="settings-label">磁盘已用</span><span class="settings-value" id="settingsDiskUsed">--</span>
-            <span class="settings-label">磁盘剩余</span><span class="settings-value" id="settingsDiskFree">--</span>
-            <span class="settings-label">根目录文件大小</span><span class="settings-value" id="settingsRootSize">--</span>
-            <span class="settings-label">根目录实际占盘</span><span class="settings-value" id="settingsRootAllocated">--</span>
+            <span class="settings-label" id="settingsDiskTotalLabel">磁盘总容量</span><span class="settings-value" id="settingsDiskTotal">--</span>
+            <span class="settings-label" id="settingsDiskUsedLabel">磁盘已用</span><span class="settings-value" id="settingsDiskUsed">--</span>
+            <span class="settings-label" id="settingsDiskFreeLabel">磁盘剩余</span><span class="settings-value" id="settingsDiskFree">--</span>
+            <span class="settings-label" id="settingsRootSizeLabel">根目录文件大小</span><span class="settings-value" id="settingsRootSize">--</span>
+            <span class="settings-label" id="settingsRootAllocatedLabel">根目录实际占盘</span><span class="settings-value" id="settingsRootAllocated">--</span>
             <span class="settings-label">根目录</span><span class="settings-value" id="settingsRootPath">--</span>
         </div>
         <div class="settings-section-title">交互设置</div>
@@ -3622,20 +3623,6 @@ async function loadDiskInfo(refresh = false) {
 /* ============================================================
    Render Functions
    ============================================================ */
-function renderDisk() {
-    if (!diskInfo) return;
-    const el = document.getElementById('diskFill');
-    const txt = document.getElementById('diskText');
-    const rootValue = document.getElementById('rootPathValue');
-    const rootBadge = document.getElementById('rootPathBadge');
-    el.style.width = diskInfo.percent + '%';
-    txt.textContent = `已用 ${diskInfo.usedStr} / 共 ${diskInfo.totalStr}（${diskInfo.percent}%）· 根目录占用 ${diskInfo.rootSizeStr}`;
-    if (diskInfo.rootPath) {
-        rootValue.textContent = diskInfo.rootPath;
-        rootBadge.title = `网页里的“🏠 根目录”对应服务器文件夹：${diskInfo.rootPath}`;
-    }
-}
-
 function renderBreadcrumb() {
     const el = document.getElementById('breadcrumb');
     const parts = curPath.split('/').filter(Boolean);
@@ -7130,23 +7117,48 @@ async function openTextEditor(path) {
 
 function renderDisk() {
     if (!diskInfo) return;
+    const barOuter = document.querySelector('.disk-bar-outer');
     const usedEl = document.getElementById('diskFill');
     const freeEl = document.getElementById('diskFreeFill');
     const otherEl = document.getElementById('diskOtherFill');
     const txt = document.getElementById('diskText');
+    const mode = diskInfo.storageMode || '';
     const total = Number(diskInfo.total) || 0;
     const rootSize = Number(diskInfo.rootSize) || 0;
     const free = Number(diskInfo.free) || 0;
     const used = Number(diskInfo.used) || 0;
-    const other = Math.max(0, used - rootSize);
-    const rootPct = total ? Math.min(100, rootSize / total * 100) : 0;
-    const freePct = total ? Math.min(100 - rootPct, free / total * 100) : 0;
-    const otherPct = total ? Math.max(0, Math.min(100 - rootPct - freePct, other / total * 100)) : 0;
-    if (usedEl) usedEl.style.width = rootPct + '%';
-    if (freeEl) freeEl.style.width = freePct + '%';
-    if (otherEl) otherEl.style.width = otherPct + '%';
+    const hasExplicitOther = diskInfo.other !== undefined && diskInfo.other !== null && diskInfo.other !== '' && Number.isFinite(Number(diskInfo.other));
+    const other = hasExplicitOther
+        ? Math.max(0, Number(diskInfo.other))
+        : Math.max(0, used - rootSize);
+    const otherStr = diskInfo.otherStr || fmtSize(other);
+
+    if (mode === 'elastic' || (mode !== '' && total <= 0)) {
+        if (barOuter) barOuter.style.display = 'none';
+    } else {
+        if (barOuter) barOuter.style.display = '';
+        const primaryUsed = mode === 'free_tier' ? used : rootSize;
+        const rootPct = total > 0 ? Math.min(100, (primaryUsed / total) * 100) : 0;
+        const otherPct = (total > 0 && mode !== 'free_tier')
+            ? Math.max(0, Math.min(100 - rootPct, (other / total) * 100))
+            : 0;
+        const freePct = total > 0 ? Math.max(0, Math.min(100 - rootPct - otherPct, (free / total) * 100)) : 0;
+        if (usedEl) usedEl.style.width = rootPct + '%';
+        if (otherEl) otherEl.style.width = otherPct + '%';
+        if (freeEl) freeEl.style.width = freePct + '%';
+    }
+
     if (txt) {
-        txt.textContent = `网盘文件 ${diskInfo.rootSizeStr} / 可用 ${diskInfo.freeStr} / 其他 ${diskInfo.usedStr} / 总 ${diskInfo.totalStr}`;
+        if (diskInfo.summaryText) {
+            txt.textContent = diskInfo.summaryText;
+        } else if (total > 0) {
+            txt.textContent = other > 0
+                ? `网盘文件 ${diskInfo.rootSizeStr} / 其他 ${otherStr} / 可用 ${diskInfo.freeStr} / 总 ${diskInfo.totalStr}`
+                : `网盘文件 ${diskInfo.rootSizeStr} / 可用 ${diskInfo.freeStr} / 总 ${diskInfo.totalStr}`;
+        } else {
+            txt.textContent = used > 0 ? `已用 ${diskInfo.usedStr}` : '容量信息不可用';
+        }
+        txt.title = diskInfo.summaryTitle || txt.textContent;
     }
     renderSettingsDiskInfo();
 }
@@ -7178,7 +7190,66 @@ function setSettingsValue(id, value) {
 }
 
 function renderSettingsDiskInfo() {
+    const mode = diskInfo?.storageMode || '';
+    const total = Number(diskInfo?.total) || 0;
+    const used = Number(diskInfo?.used) || 0;
+    const rootSize = Number(diskInfo?.rootSize) || 0;
+    const hasExplicitOther = diskInfo && diskInfo.other !== undefined && diskInfo.other !== null && diskInfo.other !== '' && Number.isFinite(Number(diskInfo.other));
+    const other = hasExplicitOther
+        ? Math.max(0, Number(diskInfo.other))
+        : Math.max(0, used - rootSize);
+    const otherStr = diskInfo?.otherStr || fmtSize(other);
+
+    if (mode === 'free_tier') {
+        setSettingsValue('settingsDiskTotalLabel', '月免费存储额度');
+        setSettingsValue('settingsDiskUsedLabel', '已存对象体积');
+        setSettingsValue('settingsDiskFreeLabel', '剩余免费额度');
+        setSettingsValue('settingsRootSizeLabel', '当前存储桶已存');
+        setSettingsValue('settingsRootAllocatedLabel', '计费方式');
+        setSettingsValue('settingsDiskTotal', `${diskInfo.totalStr}（无固定容量上限，超额按量计费）`);
+        setSettingsValue('settingsDiskUsed', `${diskInfo.usedStr}（占免费额度 ${diskInfo.percent}%）`);
+        setSettingsValue('settingsDiskFree', used > total ? `已超出 ${fmtSize(used - total)}` : diskInfo.freeStr);
+        setSettingsValue('settingsRootSize', diskInfo.usedStr);
+        setSettingsValue('settingsRootAllocated', '对象存储按量计费');
+        setSettingsValue('settingsRootPath', diskInfo?.rootPath);
+        return;
+    }
+    if (mode === 'elastic') {
+        const isS3 = diskInfo?.providerKind === 's3';
+        setSettingsValue('settingsDiskTotalLabel', '存储总容量');
+        setSettingsValue('settingsDiskUsedLabel', '已存体积');
+        setSettingsValue('settingsDiskFreeLabel', '可用空间');
+        setSettingsValue('settingsRootSizeLabel', '网盘文件大小');
+        setSettingsValue('settingsRootAllocatedLabel', '配额模式');
+        setSettingsValue('settingsDiskTotal', isS3 ? '按量计费（无固定总容量）' : '云端动态容量');
+        setSettingsValue('settingsDiskUsed', used > 0 ? diskInfo.usedStr : (isS3 ? '未上报（S3 协议无统一用量接口）' : '未上报'));
+        setSettingsValue('settingsDiskFree', '弹性扩容（无固定上限）');
+        setSettingsValue('settingsRootSize', used > 0 ? diskInfo.rootSizeStr : '--');
+        setSettingsValue('settingsRootAllocated', isS3 ? '对象存储按量计费' : '云端动态容量');
+        setSettingsValue('settingsRootPath', diskInfo?.rootPath);
+        return;
+    }
+    if (mode === 'cloud_quota') {
+        setSettingsValue('settingsDiskTotalLabel', '云盘总配额');
+        setSettingsValue('settingsDiskUsedLabel', '账号总已用');
+        setSettingsValue('settingsDiskFreeLabel', '剩余可用');
+        setSettingsValue('settingsRootSizeLabel', '网盘文件大小');
+        setSettingsValue('settingsRootAllocatedLabel', '其他服务占用');
+        setSettingsValue('settingsDiskTotal', diskInfo?.totalStr);
+        setSettingsValue('settingsDiskUsed', diskInfo ? `${diskInfo.usedStr}（${diskInfo.percent}%）` : '--');
+        setSettingsValue('settingsDiskFree', diskInfo?.freeStr);
+        setSettingsValue('settingsRootSize', diskInfo?.rootSizeStr);
+        setSettingsValue('settingsRootAllocated', otherStr);
+        setSettingsValue('settingsRootPath', diskInfo?.rootPath);
+        return;
+    }
+
     const allocated = diskInfo?.rootAllocatedSizeStr || diskInfo?.rootSizeStr || '--';
+    setSettingsValue('settingsDiskTotalLabel', '磁盘总容量');
+    setSettingsValue('settingsDiskUsedLabel', '磁盘已用');
+    setSettingsValue('settingsDiskFreeLabel', '磁盘剩余');
+    setSettingsValue('settingsRootSizeLabel', '根目录文件大小');
+    setSettingsValue('settingsRootAllocatedLabel', '根目录实际占盘');
     setSettingsValue('settingsDiskTotal', diskInfo?.totalStr);
     setSettingsValue('settingsDiskUsed', diskInfo ? `${diskInfo.usedStr}（${diskInfo.percent}%）` : '--');
     setSettingsValue('settingsDiskFree', diskInfo?.freeStr);

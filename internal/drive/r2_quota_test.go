@@ -95,8 +95,8 @@ func TestS3ProviderCloudflareR2Quota(t *testing.T) {
 		t.Fatalf("expected cf-r2-jurisdiction=eu, got %q", gotJur)
 	}
 	wantUsed := uint64(2147483648 + 1048576 + 524288)
-	if q.Used != wantUsed || q.Total != cloudflareR2FreeTierBytes {
-		t.Fatalf("unexpected quota: got %+v, want used=%d total=%d", q, wantUsed, cloudflareR2FreeTierBytes)
+	if q.Used != wantUsed || q.Total != cloudflareR2FreeTierBytes || !q.IsFreeTier {
+		t.Fatalf("unexpected quota: got %+v, want used=%d total=%d isFreeTier=true", q, wantUsed, cloudflareR2FreeTierBytes)
 	}
 
 	// 2. Unauthorized CF token returns explicit error
@@ -127,5 +127,54 @@ func TestS3ProviderCloudflareR2Quota(t *testing.T) {
 	}
 	if _, err := provNonR2.Quota(context.Background()); err == nil || !strings.Contains(err.Error(), "Account ID") {
 		t.Fatalf("expected account id extraction error, got %v", err)
+	}
+}
+
+func TestGoogleDriveQuotaBreakdown(t *testing.T) {
+	var body string
+	gdSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/drive/v3/about" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer gdSrv.Close()
+
+	prov, err := newGoogleDriveProvider(CloudMountConfig{AccessToken: "gd-tok"})
+	if err != nil {
+		t.Fatalf("newGoogleDriveProvider failed: %v", err)
+	}
+	prov.apiBase = gdSrv.URL
+
+	// 1. Mixed Drive + Gmail/Photos usage
+	body = `{"storageQuota":{"limit":"16106127360","usage":"7730941132","usageInDrive":"2147483648","usageInDriveTrash":"1024"}}`
+	q, err := prov.Quota(context.Background())
+	if err != nil {
+		t.Fatalf("Quota failed: %v", err)
+	}
+	if q.Total != 16106127360 || q.Used != 7730941132 || !q.HasDriveUsed || q.DriveUsed != 2147483648 || q.IsFreeTier {
+		t.Fatalf("unexpected mixed Google Drive quota: %+v", q)
+	}
+
+	// 2. Zero Drive files, all quota in Gmail/Photos
+	body = `{"storageQuota":{"limit":"16106127360","usage":"7730941132","usageInDrive":"0"}}`
+	q, err = prov.Quota(context.Background())
+	if err != nil {
+		t.Fatalf("Quota zero-drive failed: %v", err)
+	}
+	if !q.HasDriveUsed || q.DriveUsed != 0 || q.Used != 7730941132 {
+		t.Fatalf("unexpected zero-drive Google Drive quota: %+v", q)
+	}
+
+	// 3. usageInDrive omitted
+	body = `{"storageQuota":{"limit":"16106127360","usage":"7730941132"}}`
+	q, err = prov.Quota(context.Background())
+	if err != nil {
+		t.Fatalf("Quota omitted-drive failed: %v", err)
+	}
+	if q.HasDriveUsed || q.Used != 7730941132 {
+		t.Fatalf("unexpected omitted-drive Google Drive quota: %+v", q)
 	}
 }

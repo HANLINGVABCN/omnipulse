@@ -140,8 +140,11 @@ type CloudEntry struct {
 }
 
 type CloudQuota struct {
-	Used  uint64 `json:"used"`
-	Total uint64 `json:"total"`
+	Used         uint64 `json:"used"`
+	Total        uint64 `json:"total"`
+	DriveUsed    uint64 `json:"drive_used,omitempty"`
+	HasDriveUsed bool   `json:"has_drive_used,omitempty"`
+	IsFreeTier   bool   `json:"is_free_tier,omitempty"`
 }
 
 // CloudDownloadResult represents a streamed download response with optional HTTP Range metadata.
@@ -1255,14 +1258,22 @@ func (g *googleDriveProvider) Quota(ctx context.Context) (CloudQuota, error) {
 	}
 	var out struct {
 		StorageQuota struct {
-			Usage string `json:"usage"`
-			Limit string `json:"limit"`
+			Usage        string `json:"usage"`
+			UsageInDrive string `json:"usageInDrive"`
+			Limit        string `json:"limit"`
 		} `json:"storageQuota"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	u, _ := strconv.ParseUint(out.StorageQuota.Usage, 10, 64)
 	t, _ := strconv.ParseUint(out.StorageQuota.Limit, 10, 64)
-	return CloudQuota{Used: u, Total: t}, nil
+	q := CloudQuota{Used: u, Total: t}
+	if strings.TrimSpace(out.StorageQuota.UsageInDrive) != "" {
+		if d, err := strconv.ParseUint(strings.TrimSpace(out.StorageQuota.UsageInDrive), 10, 64); err == nil {
+			q.DriveUsed = d
+			q.HasDriveUsed = true
+		}
+	}
+	return q, nil
 }
 
 // ==================== 3. Microsoft OneDrive Provider (Graph v1.0) ====================
@@ -1925,8 +1936,9 @@ func (s *s3Provider) fetchCloudflareR2Quota(ctx context.Context) (CloudQuota, er
 		parseCFUint64(payload.Result.InfrequentAccessPayloadSize) +
 		parseCFUint64(payload.Result.InfrequentAccessMetaSize)
 	return CloudQuota{
-		Used:  used,
-		Total: cloudflareR2FreeTierBytes,
+		Used:       used,
+		Total:      cloudflareR2FreeTierBytes,
+		IsFreeTier: true,
 	}, nil
 }
 

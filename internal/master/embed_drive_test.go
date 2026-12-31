@@ -304,10 +304,10 @@ func TestEmbeddedCloudDriveFullFileManagerAPI(t *testing.T) {
 		t.Fatalf("verify remote downloaded file failed (%d): %s", code, raw)
 	}
 
-	// 9. Root directory cloud quota cache exposure
-	srv.storeCloudMountQuotaCache(created.Mount.ID, drive.CloudQuota{Used: 1048576, Total: 10485760})
+	// 9. Root directory cloud quota cache exposure (including free-tier flag)
+	srv.storeCloudMountQuotaCache(created.Mount.ID, drive.CloudQuota{Used: 1048576, Total: 10485760, IsFreeTier: true})
 	code, raw = apiDo(t, ts, tok, http.MethodGet, "/api/drive/mounts", nil)
-	if code != http.StatusOK || !strings.Contains(string(raw), `"disk_used":1048576`) || !strings.Contains(string(raw), `"disk_total":10485760`) {
+	if code != http.StatusOK || !strings.Contains(string(raw), `"disk_used":1048576`) || !strings.Contains(string(raw), `"disk_total":10485760`) || !strings.Contains(string(raw), `"quota_is_free_tier":true`) {
 		t.Fatalf("expected cached cloud quota in /api/drive/mounts (%d): %s", code, raw)
 	}
 
@@ -1054,5 +1054,80 @@ func TestDriveTransferSameDirMoveAndRepeatedCopyDedup(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, "a", "c", want)); err != nil {
 			t.Fatalf("expected /a/c/%s to exist: %v", want, err)
 		}
+	}
+}
+
+func TestCloudDiskPayloadModes(t *testing.T) {
+	const gib = uint64(1 << 30)
+
+	// 1. Google Drive where all used bytes are in Drive (no double-counted "其他")
+	gdMount := &storage.DriveMountRecord{Kind: "gdrive", MountName: "GoogleDrive"}
+	gdAll := cloudDiskPayload(gdMount, drive.CloudQuota{
+		Used:         7 * gib,
+		DriveUsed:    7 * gib,
+		HasDriveUsed: true,
+		Total:        15 * gib,
+	})
+	if gdAll["storageMode"] != "cloud_quota" {
+		t.Fatalf("expected cloud_quota mode, got %v", gdAll["storageMode"])
+	}
+	if gdAll["other"].(int64) != 0 {
+		t.Fatalf("expected other=0 when usageInDrive==usage, got %v", gdAll["other"])
+	}
+	gdAllSummary := gdAll["summaryText"].(string)
+	if strings.Contains(gdAllSummary, "其他") || !strings.Contains(gdAllSummary, "网盘文件 7.0 GB") || !strings.Contains(gdAllSummary, "可用 8.0 GB") || !strings.Contains(gdAllSummary, "总 15.0 GB") {
+		t.Fatalf("unexpected Google Drive summaryText (no other): %q", gdAllSummary)
+	}
+
+	// 2. Google Drive with Drive + Gmail/Photos split
+	gdMixed := cloudDiskPayload(gdMount, drive.CloudQuota{
+		Used:         7 * gib,
+		DriveUsed:    2 * gib,
+		HasDriveUsed: true,
+		Total:        15 * gib,
+	})
+	if gdMixed["rootSize"].(int64) != int64(2*gib) || gdMixed["other"].(int64) != int64(5*gib) || gdMixed["free"].(int64) != int64(8*gib) {
+		t.Fatalf("unexpected Google Drive split: root=%v other=%v free=%v", gdMixed["rootSize"], gdMixed["other"], gdMixed["free"])
+	}
+	gdMixedSummary := gdMixed["summaryText"].(string)
+	if !strings.Contains(gdMixedSummary, "网盘文件 2.0 GB") || !strings.Contains(gdMixedSummary, "其他 5.0 GB") || !strings.Contains(gdMixedSummary, "可用 8.0 GB") {
+		t.Fatalf("unexpected Google Drive mixed summaryText: %q", gdMixedSummary)
+	}
+
+	// 3. Cloudflare R2 monthly free tier (within 10 GB)
+	r2Mount := &storage.DriveMountRecord{Kind: "s3", MountName: "cf-drive-r2"}
+	r2Under := cloudDiskPayload(r2Mount, drive.CloudQuota{
+		Used:       0,
+		Total:      10 * gib,
+		IsFreeTier: true,
+	})
+	if r2Under["storageMode"] != "free_tier" || r2Under["isFreeTier"] != true {
+		t.Fatalf("expected free_tier mode for R2, got %+v", r2Under)
+	}
+	r2UnderSummary := r2Under["summaryText"].(string)
+	if !strings.Contains(r2UnderSummary, "已存 0 B") || !strings.Contains(r2UnderSummary, "免费额度剩 10.0 GB") || strings.Contains(r2UnderSummary, "其他") || strings.Contains(r2UnderSummary, "总 10.0 GB") {
+		t.Fatalf("unexpected R2 under-quota summaryText: %q", r2UnderSummary)
+	}
+
+	// 4. Cloudflare R2 monthly free tier (exceeded 10 GB)
+	r2Over := cloudDiskPayload(r2Mount, drive.CloudQuota{
+		Used:       12 * gib,
+		Total:      10 * gib,
+		IsFreeTier: true,
+	})
+	r2OverSummary := r2Over["summaryText"].(string)
+	if !strings.Contains(r2OverSummary, "已存 12.0 GB") || !strings.Contains(r2OverSummary, "超出月免费额度 10.0 GB") {
+		t.Fatalf("unexpected R2 over-quota summaryText: %q", r2OverSummary)
+	}
+
+	// 5. Generic S3 without quota (no fixed capacity)
+	s3Mount := &storage.DriveMountRecord{Kind: "s3", MountName: "aws-s3"}
+	s3Elastic := cloudDiskPayload(s3Mount, drive.CloudQuota{})
+	if s3Elastic["storageMode"] != "elastic" {
+		t.Fatalf("expected elastic mode for generic S3, got %v", s3Elastic["storageMode"])
+	}
+	s3Summary := s3Elastic["summaryText"].(string)
+	if !strings.Contains(s3Summary, "无固定总容量") || strings.Contains(s3Summary, "总 0") {
+		t.Fatalf("unexpected generic S3 summaryText: %q", s3Summary)
 	}
 }

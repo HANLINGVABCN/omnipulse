@@ -94,6 +94,7 @@ type driveMountDTO struct {
 	FallbackUsed      bool                 `json:"fallback_used,omitempty"`
 	DiskUsed          uint64               `json:"disk_used"`
 	DiskTotal         uint64               `json:"disk_total"`
+	QuotaIsFreeTier   bool                 `json:"quota_is_free_tier,omitempty"`
 	FileCount         int                  `json:"file_count"`
 	NodeLANWebDAV     bool                 `json:"node_lan_webdav"`
 	WebDAVOn          bool                 `json:"webdav_on"`
@@ -280,6 +281,7 @@ func (s *Server) buildDriveMountDTOs(r *http.Request) ([]driveMountDTO, error) {
 			if q, ok := s.getCloudMountQuotaCached(qctx, &rec, forceQuota); ok {
 				out[idx].DiskUsed = q.Used
 				out[idx].DiskTotal = q.Total
+				out[idx].QuotaIsFreeTier = q.IsFreeTier
 			}
 		}(i, mRec)
 	}
@@ -585,10 +587,11 @@ func (s *Server) handleDriveMountTest(w http.ResponseWriter, r *http.Request, mo
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"item_count": len(entries),
-		"disk_used":  q.Used,
-		"disk_total": q.Total,
+		"ok":                 true,
+		"item_count":         len(entries),
+		"disk_used":          q.Used,
+		"disk_total":         q.Total,
+		"quota_is_free_tier": q.IsFreeTier,
 		"quota_error": func() string {
 			if qErr != nil {
 				return qErr.Error()

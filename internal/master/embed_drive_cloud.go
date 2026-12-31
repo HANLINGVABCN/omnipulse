@@ -72,6 +72,9 @@ func formatCloudSize(n int64) string {
 	if n < 0 {
 		n = 0
 	}
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
 	v := float64(n)
 	units := []string{"B", "KB", "MB", "GB", "TB", "PB"}
 	for i, u := range units {
@@ -148,20 +151,102 @@ func cloudDiskPayload(mount *storage.DriveMountRecord, q drive.CloudQuota) map[s
 		}
 		pct = float64(int64((float64(used)/float64(total))*1000+0.5)) / 10.0
 	}
+
+	rootSize := used
+	other := int64(0)
+	if q.HasDriveUsed {
+		rootSize = int64(q.DriveUsed)
+		if rootSize > used {
+			rootSize = used
+		}
+		if used > rootSize {
+			other = used - rootSize
+		}
+	}
+
+	totalStr := formatCloudSize(total)
+	usedStr := formatCloudSize(used)
+	freeStr := formatCloudSize(free)
+	rootSizeStr := formatCloudSize(rootSize)
+	otherStr := formatCloudSize(other)
+
+	kind := ""
+	mountName := ""
+	if mount != nil {
+		kind = mount.Kind
+		mountName = mount.MountName
+	}
+
+	storageMode := "cloud_quota"
+	summaryText := ""
+	summaryTitle := ""
+
+	switch {
+	case q.IsFreeTier && total > 0:
+		storageMode = "free_tier"
+		if used > total {
+			summaryText = fmt.Sprintf("已存 %s / 超出月免费额度 %s（超额按量计费）", usedStr, totalStr)
+		} else {
+			summaryText = fmt.Sprintf("已存 %s / 免费额度剩 %s（月免费额度 %s）", usedStr, freeStr, totalStr)
+		}
+		summaryTitle = fmt.Sprintf("对象存储无固定总容量上限；%s 为每月免费存储额度，超出部分按量计费（非硬盘容量）", totalStr)
+	case total <= 0:
+		storageMode = "elastic"
+		if kind == "s3" {
+			if used > 0 {
+				summaryText = fmt.Sprintf("已存 %s · 对象存储（无固定总容量）", usedStr)
+			} else {
+				summaryText = "对象存储 · 按量计费（无固定总容量）"
+			}
+			summaryTitle = "S3 协议无固定总容量概念，存储空间按实际用量弹性计费"
+		} else if used > 0 {
+			if other > 0 {
+				summaryText = fmt.Sprintf("网盘文件 %s / 其他 %s · 云端动态容量", rootSizeStr, otherStr)
+			} else {
+				summaryText = fmt.Sprintf("已用 %s · 云端动态容量", usedStr)
+			}
+			summaryTitle = "当前云盘未设置固定总容量上限"
+		} else {
+			summaryText = "云端动态容量（无固定总容量）"
+			summaryTitle = "当前云盘未上报固定总容量"
+		}
+	default:
+		storageMode = "cloud_quota"
+		if q.HasDriveUsed {
+			if other > 0 {
+				summaryText = fmt.Sprintf("网盘文件 %s / 其他 %s / 可用 %s / 总 %s", rootSizeStr, otherStr, freeStr, totalStr)
+				summaryTitle = fmt.Sprintf("账号共享配额：网盘文件 %s，其他服务（Gmail/相册等）%s，剩余可用 %s，总配额 %s", rootSizeStr, otherStr, freeStr, totalStr)
+			} else {
+				summaryText = fmt.Sprintf("网盘文件 %s / 可用 %s / 总 %s", rootSizeStr, freeStr, totalStr)
+				summaryTitle = fmt.Sprintf("网盘文件 %s，剩余可用 %s，总配额 %s", rootSizeStr, freeStr, totalStr)
+			}
+		} else {
+			summaryText = fmt.Sprintf("已用 %s / 可用 %s / 总 %s", usedStr, freeStr, totalStr)
+			summaryTitle = fmt.Sprintf("已用 %s，剩余可用 %s，总容量 %s", usedStr, freeStr, totalStr)
+		}
+	}
+
 	return map[string]any{
 		"total":                total,
 		"used":                 used,
 		"free":                 free,
-		"rootSize":             used,
-		"rootAllocatedSize":    used,
+		"other":                other,
+		"rootSize":             rootSize,
+		"rootAllocatedSize":    rootSize,
 		"rootSizeUpdatedAt":    float64(time.Now().Unix()),
-		"rootPath":             "/" + mount.MountName,
-		"totalStr":             formatCloudSize(total),
-		"usedStr":              formatCloudSize(used),
-		"freeStr":              formatCloudSize(free),
-		"rootSizeStr":          formatCloudSize(used),
-		"rootAllocatedSizeStr": formatCloudSize(used),
+		"rootPath":             "/" + mountName,
+		"totalStr":             totalStr,
+		"usedStr":              usedStr,
+		"freeStr":              freeStr,
+		"otherStr":             otherStr,
+		"rootSizeStr":          rootSizeStr,
+		"rootAllocatedSizeStr": rootSizeStr,
 		"percent":              pct,
+		"storageMode":          storageMode,
+		"providerKind":         kind,
+		"isFreeTier":           q.IsFreeTier,
+		"summaryText":          summaryText,
+		"summaryTitle":         summaryTitle,
 	}
 }
 
