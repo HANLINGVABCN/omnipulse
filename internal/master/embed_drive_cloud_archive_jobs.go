@@ -2,6 +2,7 @@ package master
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/drive"
@@ -18,13 +20,29 @@ import (
 )
 
 const (
-	cloudArchiveMaxFiles       = 20000
-	cloudArchiveFallbackBytes  = 2 << 30 // 2 GiB fallback when disk stat unavailable
-	cloudArchiveMinReserve     = 256 << 20
-	cloudArchiveMaxReserve     = 2 << 30
-	cloudArchiveMinUsableBytes = 64 << 20
-	cloudExtractInlineMaxBytes = 16 << 20 // <=16 MiB upload from RAM; larger entries stream via temp file
+	cloudArchiveMaxFiles          = 20000
+	cloudArchiveFallbackBytes     = 2 << 30 // 2 GiB fallback when disk stat unavailable
+	cloudArchiveMinReserve        = 256 << 20
+	cloudArchiveMaxReserve        = 2 << 30
+	cloudArchiveMinUsableBytes    = 64 << 20
+	cloudExtractInlineMaxBytes    = 16 << 20 // <=16 MiB upload from RAM; larger entries stream via temp file
+	cloudPackPrefetchWorkers      = 6        // concurrent download workers for small/medium files
+	cloudPackPrefetchMaxItemBytes = 8 << 20  // prefetch files <=8 MiB into RAM; larger files stream directly
+	cloudPackPrefetchWindow       = 8        // max items buffered ahead of sequential ZIP writer
 )
+
+func cloudZipMethodForPath(name string) uint16 {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".avif",
+		".mp4", ".m4v", ".mkv", ".mov", ".avi", ".webm", ".flv", ".ts", ".wmv",
+		".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wma",
+		".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".lz4", ".br",
+		".pdf", ".docx", ".xlsx", ".pptx", ".epub", ".apk", ".ipa", ".jar", ".whl", ".deb", ".rpm", ".woff2":
+		return zip.Store
+	default:
+		return zip.Deflate
+	}
+}
 
 // ==================== 4. Online Compress (.zip) & Extract (.zip/.tar/.tar.gz/.tgz) ====================
 
@@ -474,83 +492,226 @@ func (s *Server) runCloudArchiveCompressJob(
 		}
 	})
 
-	for _, it := range items {
-		if ctx.Err() != nil {
-			_ = zw.Close()
-			return fail(http.StatusRequestTimeout, ctx.Err())
-		}
-		s.updateCloudArchiveJob(jobID, func(j *cloudArchiveJob) {
-			j.CurrentItem = it.zipPath
-			j.PhaseText = fmt.Sprintf("正在下载并打包 %d/%d", doneFiles+1, totalFiles)
-		})
+	type packResult struct {
+		data         []byte
+		streamDirect bool
+		err          error
+		httpCode     int
+	}
+	type packTask struct {
+		idx  int
+		item cloudPackItem
+		done chan packResult
+	}
 
-		rc, _, sz, err := prov.Download(ctx, it.srcRel)
-		if err != nil {
-			_ = zw.Close()
-			return fail(http.StatusBadGateway, fmt.Errorf("下载文件「%s」失败: %w", it.zipPath, err))
+	addDownloadDelta := func(delta int64) {
+		if delta == 0 {
+			return
 		}
-		if sz > 0 && writtenBytes+sz > maxBytes {
-			_ = rc.Close()
-			_ = zw.Close()
-			return fail(http.StatusBadRequest, fmt.Errorf("压缩总大小超过中枢临时盘可用额度 (%s)", formatCloudSize(maxBytes)))
-		}
-		hdr := &zip.FileHeader{
-			Name:     it.zipPath,
-			Method:   zip.Deflate,
-			Modified: it.modTime,
-		}
-		if hdr.Modified.IsZero() {
-			hdr.Modified = time.Now()
-		}
-		wEntry, err := zw.CreateHeader(hdr)
-		if err != nil {
-			_ = rc.Close()
-			_ = zw.Close()
-			return fail(http.StatusInternalServerError, err)
-		}
-		remain := maxBytes - writtenBytes
-		pr := &cloudProgressReader{
-			r: io.LimitReader(rc, remain+1),
-			onDelta: func(delta int64) {
-				s.updateCloudArchiveJob(jobID, func(j *cloudArchiveJob) {
-					j.DoneBytes += delta
-					if j.TotalBytes > 0 {
-						ratio := float64(j.DoneBytes) / float64(j.TotalBytes)
-						if ratio > 1 {
-							ratio = 1
-						}
-						j.Percent = 5 + ratio*75
-					} else if totalFiles > 0 {
-						j.Percent = 5 + (float64(doneFiles)/float64(totalFiles))*75
-					}
-				})
-			},
-		}
-		n, copyErr := io.Copy(wEntry, pr)
-		_ = rc.Close()
-		if copyErr != nil {
-			_ = zw.Close()
-			return fail(http.StatusBadGateway, fmt.Errorf("打包文件「%s」失败: %w", it.zipPath, copyErr))
-		}
-		if n > remain {
-			_ = zw.Close()
-			return fail(http.StatusBadRequest, fmt.Errorf("压缩总大小超过中枢临时盘可用额度 (%s)", formatCloudSize(maxBytes)))
-		}
-		writtenBytes += n
-		doneFiles++
 		s.updateCloudArchiveJob(jobID, func(j *cloudArchiveJob) {
-			j.DoneFiles = doneFiles
-			j.DoneBytes = writtenBytes
+			j.DoneBytes += delta
+			if j.DoneBytes < 0 {
+				j.DoneBytes = 0
+			}
 			if j.TotalBytes > 0 {
-				ratio := float64(writtenBytes) / float64(j.TotalBytes)
+				ratio := float64(j.DoneBytes) / float64(j.TotalBytes)
 				if ratio > 1 {
 					ratio = 1
 				}
 				j.Percent = 5 + ratio*75
-			} else if totalFiles > 0 {
-				j.Percent = 5 + (float64(doneFiles)/float64(totalFiles))*75
 			}
 		})
+	}
+
+	if totalFiles > 0 {
+		packCtx, packCancel := context.WithCancel(ctx)
+		workCh := make(chan packTask, cloudPackPrefetchWindow)
+		resultsCh := make(chan packTask, cloudPackPrefetchWindow)
+
+		numWorkers := cloudPackPrefetchWorkers
+		if totalFiles < numWorkers {
+			numWorkers = totalFiles
+		}
+		var workersWg sync.WaitGroup
+		for w := 0; w < numWorkers; w++ {
+			workersWg.Add(1)
+			go func() {
+				defer workersWg.Done()
+				for task := range workCh {
+					if packCtx.Err() != nil {
+						task.done <- packResult{err: packCtx.Err(), httpCode: http.StatusRequestTimeout}
+						continue
+					}
+					it := task.item
+					// Large or unknown-size files stream directly in the writer goroutine to avoid extra RAM/disk usage
+					if it.size <= 0 || it.size > cloudPackPrefetchMaxItemBytes {
+						task.done <- packResult{streamDirect: true}
+						continue
+					}
+					rc, _, sz, err := prov.Download(packCtx, it.srcRel)
+					if err != nil {
+						task.done <- packResult{err: fmt.Errorf("下载文件「%s」失败: %w", it.zipPath, err), httpCode: http.StatusBadGateway}
+						continue
+					}
+					if sz > cloudPackPrefetchMaxItemBytes {
+						_ = rc.Close()
+						task.done <- packResult{streamDirect: true}
+						continue
+					}
+					var buf bytes.Buffer
+					if sz > 0 {
+						buf.Grow(int(sz))
+					} else if it.size > 0 {
+						buf.Grow(int(it.size))
+					}
+					var prefetched int64
+					pr := &cloudProgressReader{
+						r: io.LimitReader(rc, cloudPackPrefetchMaxItemBytes+1),
+						onDelta: func(delta int64) {
+							prefetched += delta
+							addDownloadDelta(delta)
+						},
+					}
+					_, copyErr := io.Copy(&buf, pr)
+					_ = rc.Close()
+					if copyErr != nil {
+						task.done <- packResult{err: fmt.Errorf("下载文件「%s」失败: %w", it.zipPath, copyErr), httpCode: http.StatusBadGateway}
+						continue
+					}
+					if int64(buf.Len()) > cloudPackPrefetchMaxItemBytes {
+						if prefetched > 0 {
+							addDownloadDelta(-prefetched)
+						}
+						task.done <- packResult{streamDirect: true}
+						continue
+					}
+					task.done <- packResult{data: buf.Bytes()}
+				}
+			}()
+		}
+
+		var dispWg sync.WaitGroup
+		dispWg.Add(1)
+		go func() {
+			defer dispWg.Done()
+			defer close(workCh)
+			defer close(resultsCh)
+			for i, it := range items {
+				task := packTask{idx: i, item: it, done: make(chan packResult, 1)}
+				select {
+				case workCh <- task:
+				case <-packCtx.Done():
+					return
+				}
+				select {
+				case resultsCh <- task:
+				case <-packCtx.Done():
+					return
+				}
+			}
+		}()
+
+		abortPack := func(code int, err error) (int, int, int64, string, int, error) {
+			packCancel()
+			dispWg.Wait()
+			workersWg.Wait()
+			_ = zw.Close()
+			return fail(code, err)
+		}
+
+		for task := range resultsCh {
+			if ctx.Err() != nil {
+				return abortPack(http.StatusRequestTimeout, ctx.Err())
+			}
+			it := task.item
+			s.updateCloudArchiveJob(jobID, func(j *cloudArchiveJob) {
+				j.CurrentItem = it.zipPath
+				j.PhaseText = fmt.Sprintf("正在并发下载并打包 %d/%d", doneFiles+1, totalFiles)
+			})
+			res := <-task.done
+			if res.err != nil {
+				code := res.httpCode
+				if code == 0 {
+					code = http.StatusBadGateway
+				}
+				return abortPack(code, res.err)
+			}
+
+			hdr := &zip.FileHeader{
+				Name:     it.zipPath,
+				Method:   cloudZipMethodForPath(it.zipPath),
+				Modified: it.modTime,
+			}
+			if hdr.Modified.IsZero() {
+				hdr.Modified = time.Now()
+			}
+
+			if !res.streamDirect {
+				n := int64(len(res.data))
+				if writtenBytes+n > maxBytes {
+					return abortPack(http.StatusBadRequest, fmt.Errorf("压缩总大小超过中枢临时盘可用额度 (%s)", formatCloudSize(maxBytes)))
+				}
+				wEntry, err := zw.CreateHeader(hdr)
+				if err != nil {
+					return abortPack(http.StatusInternalServerError, err)
+				}
+				if n > 0 {
+					if _, err := wEntry.Write(res.data); err != nil {
+						return abortPack(http.StatusInternalServerError, fmt.Errorf("打包文件「%s」失败: %w", it.zipPath, err))
+					}
+				}
+				writtenBytes += n
+			} else {
+				rc, _, sz, err := prov.Download(packCtx, it.srcRel)
+				if err != nil {
+					return abortPack(http.StatusBadGateway, fmt.Errorf("下载文件「%s」失败: %w", it.zipPath, err))
+				}
+				if sz > 0 && writtenBytes+sz > maxBytes {
+					_ = rc.Close()
+					return abortPack(http.StatusBadRequest, fmt.Errorf("压缩总大小超过中枢临时盘可用额度 (%s)", formatCloudSize(maxBytes)))
+				}
+				wEntry, err := zw.CreateHeader(hdr)
+				if err != nil {
+					_ = rc.Close()
+					return abortPack(http.StatusInternalServerError, err)
+				}
+				remain := maxBytes - writtenBytes
+				pr := &cloudProgressReader{
+					r:       io.LimitReader(rc, remain+1),
+					onDelta: addDownloadDelta,
+				}
+				n, copyErr := io.Copy(wEntry, pr)
+				_ = rc.Close()
+				if copyErr != nil {
+					return abortPack(http.StatusBadGateway, fmt.Errorf("打包文件「%s」失败: %w", it.zipPath, copyErr))
+				}
+				if n > remain {
+					return abortPack(http.StatusBadRequest, fmt.Errorf("压缩总大小超过中枢临时盘可用额度 (%s)", formatCloudSize(maxBytes)))
+				}
+				writtenBytes += n
+			}
+
+			doneFiles++
+			s.updateCloudArchiveJob(jobID, func(j *cloudArchiveJob) {
+				j.DoneFiles = doneFiles
+				if j.TotalBytes > 0 {
+					if j.DoneBytes < writtenBytes {
+						j.DoneBytes = writtenBytes
+					}
+					ratio := float64(j.DoneBytes) / float64(j.TotalBytes)
+					if ratio > 1 {
+						ratio = 1
+					}
+					j.Percent = 5 + ratio*75
+				} else if totalFiles > 0 {
+					j.Percent = 5 + (float64(doneFiles)/float64(totalFiles))*75
+				}
+			})
+		}
+
+		packCancel()
+		dispWg.Wait()
+		workersWg.Wait()
 	}
 
 	if err := zw.Close(); err != nil {

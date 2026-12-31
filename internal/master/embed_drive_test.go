@@ -1,6 +1,7 @@
 package master
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1164,5 +1165,90 @@ func TestCloudDiskPayloadModes(t *testing.T) {
 	ndLegacySummary := ndLegacy["summaryText"].(string)
 	if strings.Contains(ndLegacySummary, "其他") || !strings.Contains(ndLegacySummary, "已用 3.2 GB") {
 		t.Fatalf("unexpected node_dir legacy summaryText: %q", ndLegacySummary)
+	}
+}
+
+func TestCloudArchiveConcurrentPackAndStore(t *testing.T) {
+	_, ts, tok := newTestMaster(t)
+	drive.AllowPrivateEndpointsForTest = true
+	defer func() { drive.AllowPrivateEndpointsForTest = false }()
+
+	upDir := t.TempDir()
+	mockDav := httptest.NewServer(&webdav.Handler{
+		FileSystem: webdav.Dir(upDir),
+		LockSystem: webdav.NewMemLS(),
+	})
+	defer mockDav.Close()
+
+	// Seed 12 files across nested dirs (mix of compressible .txt and pre-compressed .jpg)
+	_ = os.MkdirAll(filepath.Join(upDir, "album", "sub"), 0755)
+	wantFiles := map[string]string{}
+	for i := 0; i < 6; i++ {
+		txtName := fmt.Sprintf("note_%d.txt", i)
+		txtBody := strings.Repeat(fmt.Sprintf("hello-line-%d-", i), 200)
+		_ = os.WriteFile(filepath.Join(upDir, "album", txtName), []byte(txtBody), 0644)
+		wantFiles["album/"+txtName] = txtBody
+
+		jpgName := fmt.Sprintf("pic_%d.jpg", i)
+		jpgBody := fmt.Sprintf("\xff\xd8\xff-fake-jpeg-%d", i)
+		_ = os.WriteFile(filepath.Join(upDir, "album", "sub", jpgName), []byte(jpgBody), 0644)
+		wantFiles["album/sub/"+jpgName] = jpgBody
+	}
+
+	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/drive/mounts", map[string]any{
+		"kind":       "webdav",
+		"mount_name": "并发压缩测试",
+		"config":     map[string]any{"url": mockDav.URL},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("create mount failed (%d): %s", code, raw)
+	}
+	var created struct {
+		Mount storage.DriveMountRecord `json:"mount"`
+	}
+	_ = json.Unmarshal(raw, &created)
+	base := "/embed/drive/mount/" + created.Mount.ID
+
+	code, raw = apiDo(t, ts, tok, http.MethodPost, base+"/api/archive", map[string]any{
+		"sources": []string{"/album"},
+		"dest":    "/",
+		"name":    "album_fast.zip",
+		"async":   false,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("archive failed (%d): %s", code, raw)
+	}
+
+	zipBytes, err := os.ReadFile(filepath.Join(upDir, "album_fast.zip"))
+	if err != nil {
+		t.Fatalf("read generated zip failed: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("open generated zip failed: %v", err)
+	}
+	if len(zr.File) != len(wantFiles) {
+		t.Fatalf("expected %d zip entries, got %d", len(wantFiles), len(zr.File))
+	}
+	for _, zf := range zr.File {
+		want, ok := wantFiles[zf.Name]
+		if !ok {
+			t.Fatalf("unexpected zip entry: %s", zf.Name)
+		}
+		if strings.HasSuffix(zf.Name, ".jpg") && zf.Method != zip.Store {
+			t.Fatalf("expected .jpg entry %s to use zip.Store, got method %d", zf.Name, zf.Method)
+		}
+		if strings.HasSuffix(zf.Name, ".txt") && zf.Method != zip.Deflate {
+			t.Fatalf("expected .txt entry %s to use zip.Deflate, got method %d", zf.Name, zf.Method)
+		}
+		rc, err := zf.Open()
+		if err != nil {
+			t.Fatalf("open zip entry %s failed: %v", zf.Name, err)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(got) != want {
+			t.Fatalf("entry %s content mismatch", zf.Name)
+		}
 	}
 }
