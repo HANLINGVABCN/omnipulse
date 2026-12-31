@@ -213,10 +213,17 @@ body {
     display: flex;
     align-items: center;
     gap: 2px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     flex: 1;
     min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    touch-action: pan-x;
 }
+.breadcrumb::-webkit-scrollbar { display: none; }
+.breadcrumb > * { flex-shrink: 0; }
 .crumb {
     display: inline-flex;
     align-items: center;
@@ -228,12 +235,13 @@ body {
     font-size: 0.82rem;
     transition: all 0.15s;
     white-space: nowrap;
+    flex-shrink: 0;
     border: none;
     background: none;
 }
 .crumb:hover { color: var(--text-primary); background: var(--glass-hover); }
 .crumb.active { color: var(--accent); font-weight: 600; }
-.crumb-sep { color: #475569; font-size: 0.65rem; margin: 0 1px; user-select: none; }
+.crumb-sep { color: #475569; font-size: 0.65rem; margin: 0 1px; user-select: none; flex-shrink: 0; }
 
 .toolbar-actions {
     display: flex;
@@ -2513,7 +2521,46 @@ body {
     border-color: rgba(15, 23, 42, 0.1);
 }
 
+.mobile-batch-slot {
+    display: none;
+}
+
 @media (max-width: 768px) {
+    .toolbar { flex-direction: column; align-items: stretch; gap: 8px; padding: 8px 10px; }
+    .nav-cluster { width: 100%; min-width: 0; flex-wrap: nowrap; }
+    .toolbar-actions { width: 100%; flex-wrap: nowrap; justify-content: space-between; align-items: center; gap: 6px; }
+    .toolbar-actions > .btn { flex-shrink: 0; white-space: nowrap; }
+    .mobile-batch-slot {
+        display: flex;
+        align-items: center;
+        flex: 1 1 0;
+        min-width: 0;
+        height: 30px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        touch-action: pan-x;
+    }
+    .mobile-batch-slot::-webkit-scrollbar { display: none; }
+    .mobile-batch-slot .subbar-batch-actions {
+        flex-wrap: nowrap;
+        white-space: nowrap;
+        gap: 4px;
+        align-items: center;
+    }
+    .mobile-batch-slot .subbar-batch-actions .btn {
+        flex-shrink: 0;
+        white-space: nowrap;
+        padding: 3px 8px;
+        font-size: 0.72rem;
+        height: 28px;
+    }
+    .mobile-batch-slot .subbar-sel-count {
+        flex-shrink: 0;
+        font-size: 0.72rem;
+        padding: 0 3px;
+    }
     .list-header { display: none !important; }
     .file-item { grid-template-columns: 22px 1fr auto auto; column-gap: 8px; padding: 6px 10px; }
     .file-row-actions { opacity: 1; }
@@ -2590,6 +2637,7 @@ body {
         </div>
         <div class="toolbar-actions">
             <button class="btn btn-accent-solid" id="btnPrimaryUpload" onclick="openUploadModal('files')" title="上传文件、文件夹或离线下载链接">📤 上传</button>
+            <div class="mobile-batch-slot" id="mobileBatchSlot"></div>
             <button class="btn desktop-only" onclick="openCreateModal()">➕ 新建</button>
             <button class="btn transfer-btn" onclick="openDownloadPage()" title="传输中心">⇅ 传输<span class="task-badge" id="transferBadge">0</span></button>
             <button class="btn desktop-only" onclick="openLinksPage()">🔗 链接</button>
@@ -3636,6 +3684,8 @@ function renderBreadcrumb() {
         html += `<button class="crumb${last ? ' active' : ''}" data-nav-path="${escAttr(p)}">${esc(part)}</button>`;
     });
     el.innerHTML = html;
+    el.scrollLeft = el.scrollWidth;
+    requestAnimationFrame(() => { el.scrollLeft = el.scrollWidth; });
 }
 
 // Breadcrumb event delegation (avoid inline onclick XSS)
@@ -9555,67 +9605,40 @@ function getVisibleFiles() {
     return arr;
 }
 
-const FILE_DBL_TAP_MS = 350;     // Double-tap / double-click window
-const BATCH_BAR_DELAY_MS = 420;  // Batch action bar reveal/hide delay (> FILE_DBL_TAP_MS so mobile layout never shifts between taps)
 let lastClickedFileIdx = -1;
-let lastFileTapPath = '';
-let lastFileTapAt = 0;
-let lastFileTapAdded = false;
-let suppressNativeFileDblUntil = 0;
-let batchBarSyncTimer = null;
 
-function cancelPendingBatchBarSync() {
-    if (batchBarSyncTimer) {
-        clearTimeout(batchBarSyncTimer);
-        batchBarSyncTimer = null;
-    }
-}
+const mobileBatchMediaQuery = window.matchMedia ? window.matchMedia('(max-width: 768px)') : null;
 
-function resetFileTapTracker() {
-    lastFileTapPath = '';
-    lastFileTapAt = 0;
-    lastFileTapAdded = false;
-}
-
-function syncFileRowSelectionClasses() {
-    document.querySelectorAll('#fileList .file-item').forEach(item => {
-        const on = selected.has(item.dataset.path);
-        item.classList.toggle('selected', on);
-        const chk = item.querySelector('.file-check');
-        if (chk) chk.textContent = on ? '✓' : '';
-    });
-}
-
-function syncBatchActionBarNow() {
-    cancelPendingBatchBarSync();
-    const count = selected.size;
+function relocateBatchActionBar() {
     const batchBar = document.getElementById('batchActionBar');
-    if (batchBar) {
-        batchBar.classList.toggle('show', count > 0);
-    }
-    if (count > 0) {
-        const selItems = [...selected].map(p => files.find(x => x.path === p)).filter(Boolean);
-        const totalSize = selItems.reduce((acc, x) => acc + (x.isDir ? 0 : (Number(x.size) || 0)), 0);
-        const hasFile = selItems.some(x => !x.isDir);
-        const lbl = document.getElementById('batchSelLabel');
-        if (lbl) lbl.textContent = `已选 ${count} 项${totalSize > 0 ? ` (${fmtSize(totalSize)})` : ''}`;
-        const dlBtn = document.getElementById('batchDownloadBtn');
-        if (dlBtn) dlBtn.style.display = hasFile ? '' : 'none';
-        const shBtn = document.getElementById('batchShelfBtn');
-        if (shBtn) shBtn.style.display = (window.parent && window.parent !== window) ? '' : 'none';
+    if (!batchBar) return;
+    const isMobile = mobileBatchMediaQuery ? mobileBatchMediaQuery.matches : (window.innerWidth <= 768);
+    if (isMobile) {
+        const slot = document.getElementById('mobileBatchSlot');
+        if (slot && batchBar.parentElement !== slot) {
+            slot.appendChild(batchBar);
+        }
+    } else {
+        const rightGroup = document.querySelector('#browserSubbar .subbar-right-group');
+        const controls = rightGroup ? rightGroup.querySelector('.subbar-controls') : null;
+        if (rightGroup && batchBar.parentElement !== rightGroup) {
+            if (controls) rightGroup.insertBefore(batchBar, controls);
+            else rightGroup.appendChild(batchBar);
+        }
     }
 }
 
-function scheduleBatchActionBarSync(delayMs = BATCH_BAR_DELAY_MS) {
-    cancelPendingBatchBarSync();
-    batchBarSyncTimer = setTimeout(() => {
-        batchBarSyncTimer = null;
-        syncBatchActionBarNow();
-    }, delayMs);
+if (mobileBatchMediaQuery) {
+    if (typeof mobileBatchMediaQuery.addEventListener === 'function') {
+        mobileBatchMediaQuery.addEventListener('change', relocateBatchActionBar);
+    } else if (typeof mobileBatchMediaQuery.addListener === 'function') {
+        mobileBatchMediaQuery.addListener(relocateBatchActionBar);
+    }
 }
+document.addEventListener('DOMContentLoaded', relocateBatchActionBar);
+relocateBatchActionBar();
 
-// Clicking any file or folder toggles selection; showing/hiding the top batch bar is delayed
-// past FILE_DBL_TAP_MS so double-tapping to open folders never suffers a layout shift on mobile.
+// Clicking any file or folder toggles it in multi-selection (no single-select reset!)
 function onFileClick(e, idx) {
     if (dragSelecting || dragSelectSuppressClick) {
         e.preventDefault();
@@ -9626,61 +9649,21 @@ function onFileClick(e, idx) {
     const f = all[idx];
     if (!f) return;
     if (e.shiftKey && selected.size > 0) {
-        resetFileTapTracker();
         const anchor = (lastClickedFileIdx >= 0 && lastClickedFileIdx < all.length)
             ? lastClickedFileIdx
             : all.findIndex(x => x.path === [...selected].pop());
         const base = anchor >= 0 ? anchor : idx;
         const lo = Math.min(base, idx), hi = Math.max(base, idx);
         for (let i = lo; i <= hi; i++) selected.add(all[i].path);
-        lastClickedFileIdx = idx;
-        syncSelectedFileItems();
-        return;
-    }
-
-    const now = Date.now();
-    if (lastFileTapPath === f.path && (now - lastFileTapAt) <= FILE_DBL_TAP_MS) {
-        const wasAdded = lastFileTapAdded;
-        resetFileTapTracker();
-        cancelPendingBatchBarSync();
-        suppressNativeFileDblUntil = now + 480;
-        // Undo the first tap's toggle so opening/previewing via double-tap doesn't leave stray selection or jump the bar
-        if (wasAdded) selected.delete(f.path);
-        else selected.add(f.path);
-        syncFileRowSelectionClasses();
-        const vis = getVisibleFiles();
-        const fileListEl = document.getElementById('fileList');
-        if (fileListEl) fileListEl.classList.toggle('has-selection', selected.size > 0);
-        const headerChk = document.getElementById('headerCheckAll');
-        if (headerChk) {
-            const allSel = vis.length > 0 && vis.every(x => selected.has(x.path));
-            headerChk.classList.toggle('checked', allSel);
-            headerChk.textContent = allSel ? '✓' : '';
-        }
-        openFileItem(f);
-        return;
-    }
-
-    let added = false;
-    if (selected.has(f.path)) {
-        selected.delete(f.path);
     } else {
-        selected.add(f.path);
-        added = true;
+        if (selected.has(f.path)) selected.delete(f.path);
+        else selected.add(f.path);
     }
     lastClickedFileIdx = idx;
-    lastFileTapPath = f.path;
-    lastFileTapAt = now;
-    lastFileTapAdded = added;
-    syncSelectedFileItems({ deferBatchBar: true });
+    syncSelectedFileItems();
 }
 
 function onFileDbl(idx) {
-    const now = Date.now();
-    if (now < suppressNativeFileDblUntil) return;
-    resetFileTapTracker();
-    cancelPendingBatchBarSync();
-    suppressNativeFileDblUntil = now + 480;
     const f = getVisibleFiles()[idx];
     if (f) openFileItem(f);
 }
@@ -9688,7 +9671,6 @@ function onFileDbl(idx) {
 function onCheckboxClick(e, idx) {
     e.preventDefault();
     e.stopPropagation();
-    resetFileTapTracker();
     const f = getVisibleFiles()[idx];
     if (!f) return;
     if (selected.has(f.path)) selected.delete(f.path);
@@ -9698,7 +9680,6 @@ function onCheckboxClick(e, idx) {
 }
 
 function toggleSelectAllVisible() {
-    resetFileTapTracker();
     const vis = getVisibleFiles();
     if (!vis.length) return;
     const allSelected = vis.every(f => selected.has(f.path));
@@ -9711,7 +9692,6 @@ function toggleSelectAllVisible() {
 }
 
 function clearSelection() {
-    resetFileTapTracker();
     selected.clear();
     syncSelectedFileItems();
 }
@@ -9719,7 +9699,6 @@ function clearSelection() {
 function openRowMoreCtx(e, idx) {
     e.preventDefault();
     e.stopPropagation();
-    resetFileTapTracker();
     const f = getVisibleFiles()[idx];
     if (!f) return;
     if (!selected.has(f.path)) {
@@ -9734,7 +9713,6 @@ function openRowMoreCtx(e, idx) {
 function rowQuickShelf(e, idx) {
     e.preventDefault();
     e.stopPropagation();
-    resetFileTapTracker();
     const f = getVisibleFiles()[idx];
     if (!f) return;
     if (!selected.has(f.path)) {
@@ -9745,7 +9723,8 @@ function rowQuickShelf(e, idx) {
     ctxToShelf();
 }
 
-function updateSelectionUI(opts = {}) {
+function updateSelectionUI() {
+    relocateBatchActionBar();
     const vis = getVisibleFiles();
     const count = selected.size;
     const fileListEl = document.getElementById('fileList');
@@ -9758,21 +9737,39 @@ function updateSelectionUI(opts = {}) {
         headerChk.textContent = allSel ? '✓' : '';
     }
 
-    if (opts && opts.deferBatchBar) {
-        scheduleBatchActionBarSync(BATCH_BAR_DELAY_MS);
-    } else {
-        syncBatchActionBarNow();
+    const batchBar = document.getElementById('batchActionBar');
+    if (batchBar) {
+        const wasVisible = batchBar.classList.contains('show');
+        batchBar.classList.toggle('show', count > 0);
+        if (count > 0 && !wasVisible) {
+            const slot = document.getElementById('mobileBatchSlot');
+            if (slot && batchBar.parentElement === slot) slot.scrollLeft = 0;
+        }
+    }
+    if (count > 0) {
+        const selItems = [...selected].map(p => files.find(x => x.path === p)).filter(Boolean);
+        const totalSize = selItems.reduce((acc, x) => acc + (x.isDir ? 0 : (Number(x.size) || 0)), 0);
+        const hasFile = selItems.some(x => !x.isDir);
+        const lbl = document.getElementById('batchSelLabel');
+        if (lbl) lbl.textContent = `已选 ${count} 项${totalSize > 0 ? ` (${fmtSize(totalSize)})` : ''}`;
+        const dlBtn = document.getElementById('batchDownloadBtn');
+        if (dlBtn) dlBtn.style.display = hasFile ? '' : 'none';
+        const shBtn = document.getElementById('batchShelfBtn');
+        if (shBtn) shBtn.style.display = (window.parent && window.parent !== window) ? '' : 'none';
     }
 }
 
-syncSelectedFileItems = function(opts = {}) {
-    syncFileRowSelectionClasses();
-    updateSelectionUI(opts);
+syncSelectedFileItems = function() {
+    document.querySelectorAll('#fileList .file-item').forEach(item => {
+        const on = selected.has(item.dataset.path);
+        item.classList.toggle('selected', on);
+        const chk = item.querySelector('.file-check');
+        if (chk) chk.textContent = on ? '✓' : '';
+    });
+    updateSelectionUI();
 };
 
 function renderFiles() {
-    resetFileTapTracker();
-    cancelPendingBatchBarSync();
     const el = document.getElementById('fileList');
     const items = getVisibleFiles();
     const inEmbed = !!(window.parent && window.parent !== window);

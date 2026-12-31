@@ -228,6 +228,8 @@
     bc.insertBefore(homeBtn, homeSep);
     nodeRootBtn.insertAdjacentElement('afterend', colon);
     colon.insertAdjacentElement('afterend', slashBtn);
+    bc.scrollLeft = bc.scrollWidth;
+    requestAnimationFrame(() => { bc.scrollLeft = bc.scrollWidth; });
   }
 
   function wireHeaderControls() {
