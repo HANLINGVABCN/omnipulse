@@ -1251,10 +1251,6 @@ func (g *googleDriveProvider) Mkdir(ctx context.Context, relPath string) error {
 		} else {
 			prefix += "/" + seg
 		}
-		if hitID, isDir, ok := g.cacheGetPath(prefix); ok && isDir {
-			curID = hitID
-			continue
-		}
 		id, _, found, err := g.findChild(ctx, tok, curID, seg, "folder")
 		if err != nil {
 			return err
