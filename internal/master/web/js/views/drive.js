@@ -671,17 +671,37 @@ function renderDriveRootDirectory() {
     });
   };
 
+  let lastRootTapId = '';
+  let lastRootTapAt = 0;
+  let suppressRootDblUntil = 0;
+
   driveContainer.querySelectorAll('[data-mount-id]').forEach(el => {
     el.onclick = (e) => {
       if (e.target.closest('button')) return;
       e.preventDefault();
       e.stopPropagation();
-      syncRootSelection(el.dataset.mountId);
+      const id = el.dataset.mountId;
+      const now = Date.now();
+      if (lastRootTapId === id && (now - lastRootTapAt) <= 350) {
+        lastRootTapId = '';
+        lastRootTapAt = 0;
+        suppressRootDblUntil = now + 480;
+        const m = driveMounts.find(x => x.id === id);
+        if (m) navigateTo(`drive/${encodeURIComponent(m.mount_name)}`);
+        return;
+      }
+      lastRootTapId = id;
+      lastRootTapAt = now;
+      syncRootSelection(id);
     };
     el.ondblclick = (e) => {
       if (e.target.closest('button')) return;
       e.preventDefault();
       e.stopPropagation();
+      if (Date.now() < suppressRootDblUntil) return;
+      lastRootTapId = '';
+      lastRootTapAt = 0;
+      suppressRootDblUntil = Date.now() + 480;
       const m = driveMounts.find(x => x.id === el.dataset.mountId);
       if (m) navigateTo(`drive/${encodeURIComponent(m.mount_name)}`);
     };

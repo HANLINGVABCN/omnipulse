@@ -371,6 +371,7 @@
   text-decoration: none;
   cursor: pointer;
   user-select: none;
+  touch-action: manipulation;
   transition: border-color 0.14s, background 0.14s, transform 0.12s;
 }
 .drive-tile:hover {
@@ -583,6 +584,7 @@
   column-gap: 12px;
   align-items: center;
   padding: 5px 12px;
+  touch-action: manipulation;
   min-height: 36px;
   border-radius: 7px;
   border: 1px solid transparent;
