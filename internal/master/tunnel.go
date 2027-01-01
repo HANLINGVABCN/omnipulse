@@ -34,6 +34,7 @@ func (a tunnelDummyAddr) String() string  { return string(a) }
 // agentTunnelConn implements net.Conn over the multiplexed Agent <-> Master WSS tunnel.
 type agentTunnelConn struct {
 	hub        *Hub
+	owner      *agentConn
 	nodeID     string
 	streamID   string
 	targetPort int
@@ -70,7 +71,7 @@ func (c *agentTunnelConn) finish(notifyRemote bool, errMsg string) {
 		close(c.done)
 		c.hub.unregisterTunnel(c.nodeID, c.streamID, c)
 		if notifyRemote {
-			_ = c.hub.sendTunnelFrame(c.nodeID, protocol.TunnelFramePayload{
+			_ = c.hub.sendTunnelFrameToConn(c.owner, c.nodeID, protocol.TunnelFramePayload{
 				StreamID: c.streamID,
 				Kind:     "close",
 			})
@@ -153,7 +154,7 @@ func (c *agentTunnelConn) Write(p []byte) (int, error) {
 		if n > masterTunnelChunkBytes {
 			n = masterTunnelChunkBytes
 		}
-		if err := c.hub.sendTunnelFrame(c.nodeID, protocol.TunnelFramePayload{
+		if err := c.hub.sendTunnelFrameToConn(c.owner, c.nodeID, protocol.TunnelFramePayload{
 			StreamID:   c.streamID,
 			Kind:       "data",
 			DataBase64: base64.StdEncoding.EncodeToString(p[:n]),
@@ -201,6 +202,17 @@ func newTunnelStreamID() string {
 	return "tun_" + hex.EncodeToString(b[:])
 }
 
+func (h *Hub) sendTunnelFrameToConn(ac *agentConn, nodeID string, frame protocol.TunnelFramePayload) error {
+	if ac == nil {
+		return h.sendTunnelFrame(nodeID, frame)
+	}
+	raw, err := protocol.Wrap(protocol.MsgTunnelFrame, frame.StreamID, frame)
+	if err != nil {
+		return err
+	}
+	return ac.writeJSON(raw)
+}
+
 func (h *Hub) sendTunnelFrame(nodeID string, frame protocol.TunnelFramePayload) error {
 	h.mu.RLock()
 	ac := h.conns[nodeID]
@@ -232,17 +244,29 @@ func (h *Hub) unregisterTunnel(nodeID, streamID string, target *agentTunnelConn)
 }
 
 func (h *Hub) closeNodeTunnels(nodeID string) {
+	h.closeNodeTunnelsForConn(nodeID, nil, "agent disconnected")
+}
+
+// closeNodeTunnelsForConn closes tunnels belonging to owner (or all tunnels for nodeID when owner is nil).
+// Used on both disconnect and reconnect so stale streams from a replaced WebSocket immediately receive EOF.
+func (h *Hub) closeNodeTunnelsForConn(nodeID string, owner *agentConn, reason string) {
 	h.tunnelMu.Lock()
 	byNode := h.nodeTunnels[nodeID]
-	delete(h.nodeTunnels, nodeID)
 	list := make([]*agentTunnelConn, 0, len(byNode))
 	for sid, c := range byNode {
+		if owner != nil && c.owner != owner {
+			continue
+		}
+		delete(byNode, sid)
 		delete(h.tunnels, sid)
 		list = append(list, c)
 	}
+	if len(byNode) == 0 {
+		delete(h.nodeTunnels, nodeID)
+	}
 	h.tunnelMu.Unlock()
 	for _, c := range list {
-		c.finish(false, "agent disconnected")
+		c.finish(false, reason)
 	}
 }
 
@@ -311,15 +335,16 @@ func (h *Hub) DialNodeLoopback(ctx context.Context, nodeID string, targetPort in
 		return nil, fmt.Errorf("invalid target port %d", targetPort)
 	}
 	h.mu.RLock()
-	_, online := h.conns[nodeID]
+	ac, online := h.conns[nodeID]
 	h.mu.RUnlock()
-	if !online {
+	if !online || ac == nil {
 		return nil, fmt.Errorf("node %s offline", nodeID)
 	}
 
 	sid := newTunnelStreamID()
 	c := &agentTunnelConn{
 		hub:        h,
+		owner:      ac,
 		nodeID:     nodeID,
 		streamID:   sid,
 		targetPort: targetPort,
@@ -336,7 +361,7 @@ func (h *Hub) DialNodeLoopback(ctx context.Context, nodeID string, targetPort in
 	h.nodeTunnels[nodeID][sid] = c
 	h.tunnelMu.Unlock()
 
-	if err := h.sendTunnelFrame(nodeID, protocol.TunnelFramePayload{
+	if err := h.sendTunnelFrameToConn(ac, nodeID, protocol.TunnelFramePayload{
 		StreamID:   sid,
 		Kind:       "open",
 		TargetPort: targetPort,

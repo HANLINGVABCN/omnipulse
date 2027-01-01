@@ -326,7 +326,7 @@ function getProtoPlainDesc(p) {
   }
 }
 
-function renderPortField(p, curPort, natCtx, locked) {
+function renderPortField(p, curPort, natCtx, locked, labelOverride = '') {
   const dis = locked ? 'disabled' : '';
   const protoID = p.id;
   const transport = (p.transport || 'tcp').toLowerCase();
@@ -341,7 +341,7 @@ function renderPortField(p, curPort, natCtx, locked) {
   return `
     <div class="proxy-field">
       <label>
-        <span>本机监听端口</span>
+        <span>${esc(labelOverride || '本机监听端口')}</span>
         <span class="proxy-field-tag" title="${esc(natCtx.natSummary.full || '')}">${esc(tagText)}</span>
       </label>
       <div class="proxy-port-wrap">
@@ -366,6 +366,44 @@ function renderPortField(p, curPort, natCtx, locked) {
       ` : ''}
     </div>
   `;
+}
+
+function buildTsubasaPortRangeHintHTML(startRaw, endRaw) {
+  const s = Number(startRaw || 0);
+  if (!Number.isInteger(s) || s < 1 || s > 65535) {
+    return {
+      cls: '',
+      html: 'UDP 端口范围：起始端口留空将自动随机分配，并默认连续开 <strong>8 个端口</strong>（例：<code>34606 ~ 34613</code>，多端口自动抗丢包）',
+    };
+  }
+  const eStr = String(endRaw ?? '').trim();
+  if (eStr === '') {
+    const autoEnd = Math.min(s + 7, 65535);
+    const cnt = autoEnd - s + 1;
+    return {
+      cls: 'is-ok',
+      html: `UDP 端口范围：<code>${s} ~ ${autoEnd}</code>（共 ${cnt} 个连续端口，多端口抗丢包；只开单端口请把结束端口也填 <code>${s}</code>）`,
+    };
+  }
+  const e = Number(eStr);
+  const maxEnd = Math.min(s + 63, 65535);
+  if (!Number.isInteger(e) || e < s || e > maxEnd) {
+    return {
+      cls: 'is-danger',
+      html: `⚠️ 结束端口须在 <code>${s} ~ ${maxEnd}</code> 之间（最多 64 个连续端口）`,
+    };
+  }
+  if (e === s) {
+    return {
+      cls: 'is-ok',
+      html: `UDP 端口范围：仅 <code>${s}</code>（单端口模式）`,
+    };
+  }
+  const cnt = e - s + 1;
+  return {
+    cls: 'is-ok',
+    html: `UDP 端口范围：<code>${s} ~ ${e}</code>（共 ${cnt} 个连续端口，多端口抗丢包；只开单端口请将起止填相同）`,
+  };
 }
 
 function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
@@ -573,6 +611,8 @@ function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
         ? `<span class="badge mono" title="当前 CPU 硬件 FEC 加速指令集">FEC ${esc(prt.tsubasa_fec)}</span>`
         : '';
 
+      const tsubStartField = renderPortField(p, curPort, natCtx, locked, 'UDP 起始端口');
+      const tsubRangeHint = buildTsubasaPortRangeHintHTML(curPort, portEndVal);
       return `
         ${tsubUnsupported ? `
           <div class="callout-danger" style="margin:0;padding:7px 10px;font-size:11.5px">
@@ -589,12 +629,13 @@ function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
           </div>
         </div>
         <div class="proxy-row-2">
-          ${portField}
+          ${tsubStartField}
           <div class="proxy-field">
-            <label><span>UDP 结束端口</span><span class="proxy-field-tag">默认 8 端口多路径</span></label>
-            <input class="input mono proxy-mini-input proto-tsubasa-portend" data-proto="${esc(p.id)}" type="number" min="1" max="65535" value="${portEndVal}" placeholder="留空自动 +7 (单端口填与起始相同)" ${tDis}>
+            <label><span>UDP 结束端口</span><span class="proxy-field-tag">连续端口段 · 默认 +7</span></label>
+            <input class="input mono proxy-mini-input proto-tsubasa-portend" data-proto="${esc(p.id)}" type="number" min="1" max="65535" value="${portEndVal}" placeholder="留空自动 +7（共 8 个）" ${tDis}>
           </div>
         </div>
+        <div class="proxy-nat-live proto-tsubasa-range-live ${tsubRangeHint.cls}" data-proto="${esc(p.id)}" style="margin-top:-4px">${tsubRangeHint.html}</div>
         <div class="proxy-row-2">
           <div class="proxy-field">
             <label><span>混淆伪装模式</span><span class="proxy-field-tag">推荐 TLS 前缀</span></label>
@@ -1148,14 +1189,16 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   const renderActiveEndpointSummary = (rec, ep, spec = null) => {
     const connHost = ep?.connect_host || resolveEffectiveHostLocal(natCfg, natCtx.publicIPv4, natCtx.publicIPv6, natCtx.effectiveHost);
     const connPort = ep?.connect_port || rec.listen_port;
-    const rangeSuffix = (spec && spec.port_end > rec.listen_port) ? `-${spec.port_end}` : '';
+    const rangeCount = (spec && spec.port_end > rec.listen_port) ? (spec.port_end - rec.listen_port + 1) : 0;
+    const rangeSuffix = rangeCount > 0 ? `~${spec.port_end}` : '';
+    const rangeCountNote = rangeCount > 0 ? ` <span class="muted">(${rangeCount}端口)</span>` : '';
     let html = '';
     if (ep?.is_mapped) {
-      html += `<span title="本机监听端口 ${rec.listen_port}${rangeSuffix}，公网客户端连接 ${esc(fmtHostPort(connHost, connPort))}">内网 <strong class="mono">:${rec.listen_port}${rangeSuffix}</strong> → 公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}</strong></span>`;
+      html += `<span title="本机监听端口 ${rec.listen_port}${rangeSuffix}，公网客户端连接 ${esc(fmtHostPort(connHost, connPort))}">内网 <strong class="mono">:${rec.listen_port}${rangeSuffix}</strong>${rangeCountNote} → 公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}</strong></span>`;
     } else if (ep && (ep.entry_source === 'nat_custom' || ep.entry_source === 'nat_ipv6')) {
-      html += `<span>公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}${rangeSuffix}</strong></span>`;
+      html += `<span>公网 <strong class="mono" style="color:var(--ui-accent)">${esc(fmtHostPort(connHost, connPort))}${rangeSuffix}</strong>${rangeCountNote}</span>`;
     } else {
-      html += `<span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}${rangeSuffix}</strong></span>`;
+      html += `<span>端口 <strong class="mono" style="color:var(--ui-accent)">${rec.listen_port}${rangeSuffix}</strong>${rangeCountNote}</span>`;
     }
     if (ep?.nat_conflict) {
       html += `<span class="badge danger" title="该内网端口的 TCP 与 UDP 映射到了不同外网端口">⚠️ 映射冲突</span>`;
@@ -1733,8 +1776,23 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     });
   };
 
-  const syncPortLiveUI = (proto, portVal, transport) => {
-    const liveEl = container.querySelector(`.proxy-nat-live[data-proto="${proto}"]`);
+  const syncTsubasaRangeUI = (proto, autoAlignEnd = false) => {
+    if (proto !== 'tsubasa') return;
+    const startInp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
+    const endInp = container.querySelector(`.proto-tsubasa-portend[data-proto="${proto}"]`);
+    const hintEl = container.querySelector(`.proto-tsubasa-range-live[data-proto="${proto}"]`);
+    if (!startInp || !hintEl) return;
+    const sNum = Number(startInp.value || 0);
+    if (autoAlignEnd && endInp && Number.isInteger(sNum) && sNum >= 1 && sNum <= 65535) {
+      endInp.value = String(Math.min(sNum + 7, 65535));
+    }
+    const hint = buildTsubasaPortRangeHintHTML(startInp.value, endInp ? endInp.value : '');
+    hintEl.className = `proxy-nat-live proto-tsubasa-range-live ${hint.cls}`;
+    hintEl.innerHTML = hint.html;
+  };
+
+  const syncPortLiveUI = (proto, portVal, transport, autoAlignRange = false) => {
+    const liveEl = container.querySelector(`.proxy-nat-live[data-proto="${proto}"]:not(.proto-tsubasa-range-live)`);
     if (liveEl) {
       const live = buildNatLiveHintHTML(portVal, transport, natCtx);
       liveEl.className = `proxy-nat-live ${live.cls}`;
@@ -1744,10 +1802,15 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     container.querySelectorAll(`.proxy-nat-chip[data-pick-proto="${proto}"]`).forEach(ch => {
       ch.classList.toggle('is-active', Number(ch.dataset.pickPort) === pNum);
     });
+    syncTsubasaRangeUI(proto, autoAlignRange);
   };
 
   container.querySelectorAll('.proto-port-input').forEach(inp => {
     inp.oninput = () => syncPortLiveUI(inp.dataset.proto, inp.value, inp.dataset.transport || 'tcp');
+  });
+
+  container.querySelectorAll('.proto-tsubasa-portend').forEach(inp => {
+    inp.oninput = () => syncTsubasaRangeUI(inp.dataset.proto, false);
   });
 
   container.querySelectorAll('.proxy-nat-chip').forEach(ch => {
@@ -1757,7 +1820,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       const inp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
       if (inp) {
         inp.value = String(portVal);
-        syncPortLiveUI(proto, portVal, inp.dataset.transport || 'tcp');
+        syncPortLiveUI(proto, portVal, inp.dataset.transport || 'tcp', proto === 'tsubasa');
       }
     };
   });
@@ -1812,7 +1875,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       const inp = container.querySelector(`.proto-port-input[data-proto="${proto}"]`);
       if (inp) {
         inp.value = String(picked.port);
-        syncPortLiveUI(proto, picked.port, tr);
+        syncPortLiveUI(proto, picked.port, tr, proto === 'tsubasa');
       }
     };
   });

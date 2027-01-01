@@ -17,8 +17,16 @@ import (
 )
 
 const (
-	sshConnectTimeout = 15 * time.Second
-	maxOutputLimit    = 64 * 1024
+	maxOutputLimit = 64 * 1024
+)
+
+var (
+	sshConnectTimeout      = 15 * time.Second
+	sshSessionOpenTimeout  = 15 * time.Second
+	sshKeepaliveInterval   = 15 * time.Second
+	sshKeepaliveTimeout    = 20 * time.Second
+	sshSessionCloseTimeout = 3 * time.Second
+	errSessionOpenTimeout  = errors.New("ssh session open timeout")
 )
 
 type sshPool struct {
@@ -45,6 +53,20 @@ func (p *sshPool) CloseHost(hostID string) {
 	if ok && c != nil {
 		_ = c.Close()
 	}
+}
+
+// evictClient removes target from the pool only if it is still the active entry for hostID,
+// and closes target so any blocked NewSession / SendRequest calls unblock immediately.
+func (p *sshPool) evictClient(hostID string, target *ssh.Client) {
+	if target == nil {
+		return
+	}
+	p.mu.Lock()
+	if cur, ok := p.conns[hostID]; ok && cur == target {
+		delete(p.conns, hostID)
+	}
+	p.mu.Unlock()
+	_ = target.Close()
 }
 
 func (p *sshPool) CloseAll() {
@@ -354,11 +376,14 @@ func (p *sshPool) dialClient(ctx context.Context, hostID string, visited map[str
 	}
 	client := ssh.NewClient(cConn, chans, reqs)
 
-	// Start lightweight keepalive goroutine; closes jumpClient when client exits
+	// Start bounded keepalive goroutine; closes & evicts dead/half-open clients and closes jumpClient on exit.
+	kaInterval := sshKeepaliveInterval
+	kaTimeout := sshKeepaliveTimeout
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(kaInterval)
 		defer ticker.Stop()
 		defer func() {
+			p.evictClient(hostID, client)
 			if jumpClient != nil {
 				_ = jumpClient.Close()
 			}
@@ -374,15 +399,29 @@ func (p *sshPool) dialClient(ctx context.Context, hostID string, visited map[str
 			case <-done:
 				return
 			case <-ticker.C:
-				_, _, kaErr := client.SendRequest("keepalive@omnipulse", true, nil)
-				if kaErr != nil {
-					missed++
-					if missed >= 3 {
-						_ = client.Close()
-						return
+				kaCh := make(chan error, 1)
+				go func() {
+					_, _, err := client.SendRequest("keepalive@omnipulse", true, nil)
+					kaCh <- err
+				}()
+				kaTimer := time.NewTimer(kaTimeout)
+				select {
+				case <-done:
+					kaTimer.Stop()
+					return
+				case kaErr := <-kaCh:
+					kaTimer.Stop()
+					if kaErr != nil {
+						missed++
+						if missed >= 2 || isTransportBroken(kaErr) {
+							return
+						}
+					} else {
+						missed = 0
 					}
-				} else {
-					missed = 0
+				case <-kaTimer.C:
+					// Underlying transport is half-open/stalled: closing client in defer unblocks SendRequest.
+					return
 				}
 			}
 		}
@@ -507,12 +546,74 @@ func isTransportBroken(err error) bool {
 	if err == nil {
 		return false
 	}
+	if errors.Is(err, errSessionOpenTimeout) {
+		return true
+	}
 	var se *SSHError
 	if errors.As(err, &se) && se.HostKey != nil {
 		return false
 	}
 	low := strings.ToLower(err.Error())
-	return strings.Contains(low, "eof") || strings.Contains(low, "closed") || strings.Contains(low, "broken pipe") || strings.Contains(low, "reset")
+	return strings.Contains(low, "eof") ||
+		strings.Contains(low, "closed") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "reset")
+}
+
+// openSession opens an SSH session with a hard deadline so a half-open pooled client can never
+// block callers indefinitely. On timeout (while caller ctx is still active), the wedged client
+// is evicted and closed so the caller can redial cleanly.
+func (p *sshPool) openSession(ctx context.Context, hostID string, client *ssh.Client, timeout time.Duration) (*ssh.Session, error) {
+	waitDur := sshSessionOpenTimeout
+	if timeout > 0 && timeout < waitDur {
+		waitDur = timeout
+	}
+	sessCtx, cancel := context.WithTimeout(ctx, waitDur)
+	defer cancel()
+
+	type sessRes struct {
+		sess *ssh.Session
+		err  error
+	}
+	ch := make(chan sessRes, 1)
+	go func() {
+		s, err := client.NewSession()
+		ch <- sessRes{sess: s, err: err}
+	}()
+
+	select {
+	case res := <-ch:
+		return res.sess, res.err
+	case <-sessCtx.Done():
+		go func() {
+			if res := <-ch; res.sess != nil {
+				_ = res.sess.Close()
+			}
+		}()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		p.evictClient(hostID, client)
+		return nil, fmt.Errorf("%w: pooled SSH client unresponsive after %s", errSessionOpenTimeout, waitDur)
+	}
+}
+
+// closeSessionWithEvict closes an SSH session without blocking indefinitely; if closing itself
+// stalls past sshSessionCloseTimeout, the underlying pooled client is considered dead and evicted.
+func (p *sshPool) closeSessionWithEvict(hostID string, client *ssh.Client, sess *ssh.Session) {
+	if sess == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = sess.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(sshSessionCloseTimeout):
+		p.evictClient(hostID, client)
+	}
 }
 
 func (p *sshPool) execOnce(ctx context.Context, hostID, command string, stdin io.Reader, timeout time.Duration, limit int) (ExecResult, error) {
@@ -521,11 +622,11 @@ func (p *sshPool) execOnce(ctx context.Context, hostID, command string, stdin io
 	if err != nil {
 		return ExecResult{}, err
 	}
-	sess, err := client.NewSession()
+	sess, err := p.openSession(ctx, hostID, client, timeout)
 	if err != nil {
 		return ExecResult{}, err
 	}
-	defer func() { _ = sess.Close() }()
+	defer p.closeSessionWithEvict(hostID, client, sess)
 
 	if stdin != nil {
 		sess.Stdin = stdin
@@ -546,7 +647,7 @@ func (p *sshPool) execOnce(ctx context.Context, hostID, command string, stdin io
 	var runErr error
 	select {
 	case <-runCtx.Done():
-		_ = sess.Close()
+		p.closeSessionWithEvict(hostID, client, sess)
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return ExecResult{}, &SSHError{Message: fmt.Sprintf("命令执行超过 %d 秒，通道已关闭；远程进程是否结束需再次检查", int(timeout.Seconds()))}
 		}
@@ -579,22 +680,22 @@ func (p *sshPool) OpenExecPipe(ctx context.Context, hostID, command string) (*ss
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		sess, err := client.NewSession()
+		sess, err := p.openSession(ctx, hostID, client, sshSessionOpenTimeout)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		stdout, err := sess.StdoutPipe()
 		if err != nil {
-			_ = sess.Close()
+			p.closeSessionWithEvict(hostID, client, sess)
 			return nil, nil, nil, err
 		}
 		stderr, err := sess.StderrPipe()
 		if err != nil {
-			_ = sess.Close()
+			p.closeSessionWithEvict(hostID, client, sess)
 			return nil, nil, nil, err
 		}
 		if err := sess.Start(command); err != nil {
-			_ = sess.Close()
+			p.closeSessionWithEvict(hostID, client, sess)
 			return nil, nil, nil, err
 		}
 		return sess, stdout, stderr, nil
@@ -609,34 +710,43 @@ func (p *sshPool) OpenExecPipe(ctx context.Context, hostID, command string) (*ss
 
 // StreamWriteCommand pipes an io.Reader directly into a remote command's stdin (used for zero-buffer uploads & Cross-Drive transfers).
 func (p *sshPool) StreamWriteCommand(ctx context.Context, hostID, command string, r io.Reader) error {
-	run := func() error {
+	openSess := func() (*ssh.Client, *ssh.Session, error) {
 		client, err := p.GetPooled(ctx, hostID)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		sess, err := client.NewSession()
+		sess, err := p.openSession(ctx, hostID, client, sshSessionOpenTimeout)
 		if err != nil {
+			return nil, nil, err
+		}
+		return client, sess, nil
+	}
+	client, sess, err := openSess()
+	if err != nil && isTransportBroken(err) {
+		p.CloseHost(hostID)
+		client, sess, err = openSess()
+	}
+	if err != nil {
+		return err
+	}
+	defer p.closeSessionWithEvict(hostID, client, sess)
+
+	sess.Stdin = r
+	var stderr bytes.Buffer
+	sess.Stderr = &stderr
+	done := make(chan error, 1)
+	go func() { done <- sess.Run(command) }()
+	select {
+	case <-ctx.Done():
+		p.closeSessionWithEvict(hostID, client, sess)
+		return ctx.Err()
+	case err := <-done:
+		if err != nil {
+			if msg := strings.TrimSpace(stderr.String()); msg != "" {
+				return errors.New(msg)
+			}
 			return err
 		}
-		defer func() { _ = sess.Close() }()
-		sess.Stdin = r
-		var stderr bytes.Buffer
-		sess.Stderr = &stderr
-		done := make(chan error, 1)
-		go func() { done <- sess.Run(command) }()
-		select {
-		case <-ctx.Done():
-			_ = sess.Close()
-			return ctx.Err()
-		case err := <-done:
-			if err != nil {
-				if msg := strings.TrimSpace(stderr.String()); msg != "" {
-					return errors.New(msg)
-				}
-				return err
-			}
-			return nil
-		}
+		return nil
 	}
-	return run()
 }

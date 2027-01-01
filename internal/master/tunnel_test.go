@@ -665,3 +665,169 @@ func TestTransportPriorityMeshFirstDriveAndBackoffFallback(t *testing.T) {
 		t.Fatalf("expected reloaded Hub to preserve mesh_first from KV, got %q", reloadedHub.TransportPriority())
 	}
 }
+
+func TestAgentReconnectClosesOnlyReplacedWebSocketTunnels(t *testing.T) {
+	srv, ts, tok := newTestMaster(t)
+	defer func() { _ = srv.hub.CloseAll() }()
+
+	// Local echo server on loopback
+	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen echo: %v", err)
+	}
+	defer func() { _ = echoLn.Close() }()
+	echoPort := echoLn.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			c, err := echoLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(nc net.Conn) {
+				defer func() { _ = nc.Close() }()
+				_, _ = io.Copy(nc, nc)
+			}(c)
+		}
+	}()
+
+	nodeID := "node-reconnect-tun"
+	code, raw := apiDo(t, ts, tok, http.MethodPost, "/api/nodes/provision", map[string]any{
+		"node_id":  nodeID,
+		"alias":    "Mobile-Termux",
+		"ssh_port": echoPort,
+		"ssh_user": "android",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("provision failed (%d): %s", code, raw)
+	}
+	nodeSecret, exists, err := srv.store.GetNodeAuth("default", nodeID)
+	if err != nil || !exists {
+		t.Fatalf("GetNodeAuth failed: exists=%v err=%v", exists, err)
+	}
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/agent"
+
+	startAgent := func() (context.CancelFunc, chan error) {
+		agCfg := &config.AgentConfig{
+			NodeID:    nodeID,
+			NodeAlias: "Mobile-Termux",
+			Master: config.AgentMasterConfig{
+				URL:                  wsURL,
+				Secret:               nodeSecret,
+				HeartbeatIntervalSec: 60,
+				ReconnectMinSec:      30,
+				ReconnectMaxSec:      60,
+			},
+			Storage: config.AgentStorageConfig{DataDir: t.TempDir()},
+		}
+		agCfg.ApplyDefaults()
+		ag, err := agent.New(agCfg, agent.Options{
+			Version:            "1.0.0-test",
+			Logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+			InsecureSkipVerify: true,
+			FirewallDriver:     &firewall.MockDriver{},
+		})
+		if err != nil {
+			t.Fatalf("agent.New: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- ag.Run(ctx) }()
+		return cancel, done
+	}
+
+	// 1. First agent connects and opens tunnel c1
+	cancel1, done1 := startAgent()
+	agent1Stopped := false
+	stopAgent1 := func() {
+		if !agent1Stopped {
+			agent1Stopped = true
+			cancel1()
+			<-done1
+		}
+	}
+	defer stopAgent1()
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if srv.hub.NodeSupportsTunnel(nodeID) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !srv.hub.NodeSupportsTunnel(nodeID) {
+		t.Fatalf("agent 1 did not come online with tunnel support")
+	}
+
+	c1, err := srv.hub.DialNodeLoopback(context.Background(), nodeID, echoPort)
+	if err != nil {
+		t.Fatalf("DialNodeLoopback c1 failed: %v", err)
+	}
+	defer func() { _ = c1.Close() }()
+
+	// Verify c1 echoes before reconnect
+	if _, err := c1.Write([]byte("ping1")); err != nil {
+		t.Fatalf("c1 write: %v", err)
+	}
+	buf := make([]byte, 5)
+	_ = c1.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(c1, buf); err != nil || string(buf) != "ping1" {
+		t.Fatalf("c1 read failed: err=%v got=%q", err, string(buf))
+	}
+	_ = c1.SetReadDeadline(time.Time{})
+
+	// Record first agentConn pointer so we wait until second agent replaces it
+	srv.hub.mu.RLock()
+	ac1 := srv.hub.conns[nodeID]
+	srv.hub.mu.RUnlock()
+
+	// 2. Second agent connects (simulating mobile IP switch / overlapping WS reconnect)
+	cancel2, done2 := startAgent()
+	defer func() {
+		cancel2()
+		<-done2
+	}()
+
+	deadline = time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.hub.mu.RLock()
+		cur := srv.hub.conns[nodeID]
+		srv.hub.mu.RUnlock()
+		if cur != nil && cur != ac1 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// 3. Old tunnel c1 MUST receive EOF promptly instead of hanging forever!
+	readDone := make(chan error, 1)
+	go func() {
+		tmp := make([]byte, 16)
+		_, rErr := c1.Read(tmp)
+		readDone <- rErr
+	}()
+	select {
+	case rErr := <-readDone:
+		if rErr == nil {
+			t.Fatalf("expected EOF/error on replaced tunnel c1, got nil")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("old tunnel c1 hung after agent reconnected over new WebSocket")
+	}
+
+	// 4. Open a fresh tunnel c2 on the new WebSocket; stop agent 1 completely -> c2 MUST remain alive!
+	c2, err := srv.hub.DialNodeLoopback(context.Background(), nodeID, echoPort)
+	if err != nil {
+		t.Fatalf("DialNodeLoopback c2 failed: %v", err)
+	}
+	defer func() { _ = c2.Close() }()
+
+	stopAgent1()
+
+	if _, err := c2.Write([]byte("ping2")); err != nil {
+		t.Fatalf("c2 write after old agent exit failed: %v", err)
+	}
+	buf2 := make([]byte, 5)
+	_ = c2.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := io.ReadFull(c2, buf2); err != nil || string(buf2) != "ping2" {
+		t.Fatalf("c2 read after old agent exit failed: err=%v got=%q", err, string(buf2))
+	}
+}

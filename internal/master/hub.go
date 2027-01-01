@@ -848,14 +848,21 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	connIP := h.extractAgentConnIP(r)
 	nowConn := time.Now()
 	ac := &agentConn{nodeID: nodeID, conn: ws, clientIP: connIP, connectedAt: nowConn, lastSeen: nowConn.UTC()}
+	var replaced *agentConn
 	h.mu.Lock()
 	if old, exists := h.conns[nodeID]; exists {
+		replaced = old
 		_ = old.conn.Close()
 	}
 	h.conns[nodeID] = ac
 	wasOffline := h.offlineNot[nodeID]
 	h.offlineNot[nodeID] = false
 	h.mu.Unlock()
+	if replaced != nil {
+		// Immediately close all tunnels bound to the replaced WebSocket so pooled SSH clients
+		// receive EOF right away instead of hanging on half-open streams after mobile IP/reconnect changes.
+		h.closeNodeTunnelsForConn(nodeID, replaced, "agent reconnected")
+	}
 
 	h.logger.Info("agent connected via outbound WSS", "node_id", nodeID, "remote", r.RemoteAddr, "client_ip", connIP)
 	_ = h.store.SetNodeStatus(h.cfg.TenantID, nodeID, "online")
@@ -897,9 +904,8 @@ func (h *Hub) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 			removed = true
 		}
 		h.mu.Unlock()
-		if removed {
-			h.closeNodeTunnels(nodeID)
-		}
+		// Always tear down tunnels owned by this specific WebSocket (even if already replaced by a newer conn).
+		h.closeNodeTunnelsForConn(nodeID, ac, "agent disconnected")
 		_ = ws.Close()
 		h.logger.Info("agent disconnected", "node_id", nodeID)
 		if removed {
