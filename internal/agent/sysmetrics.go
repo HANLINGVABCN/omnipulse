@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HANLINGVABCN/omnipulse/internal/mesh"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 	"github.com/HANLINGVABCN/omnipulse/internal/proxydeploy"
 )
@@ -105,9 +106,21 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 	if !hasEasyTier && binDir != "" {
 		hasEasyTier = hasAnyBin(filepath.Join(binDir, "easytier-core"))
 	}
+	var easyTierVer string
+	if hasEasyTier {
+		if etInfo, ok := mesh.ProbeEasyTierBinary(binDir); ok {
+			easyTierVer = etInfo.Version
+		}
+	}
 	hasSingBox := hasAnyBin("sing-box")
 	if !hasSingBox && binDir != "" {
 		hasSingBox = hasAnyBin(filepath.Join(binDir, "sing-box"))
+	}
+	var singBoxVer string
+	if hasSingBox {
+		if sbInfo, ok := proxydeploy.ProbeSingBoxBinary(binDir); ok {
+			singBoxVer = sbInfo.Version
+		}
 	}
 	hasTsubasa := hasAnyBin("tsubasa-tun")
 	if !hasTsubasa && binDir != "" {
@@ -141,7 +154,9 @@ func (c *MetricsCollector) CollectWithPublic(pubV4, pubV6 string) *protocol.SysM
 		HasNft:           hasNft,
 		HasPython3:       hasPy3,
 		HasEasyTier:      hasEasyTier,
+		EasyTierVersion:  easyTierVer,
 		HasSingBox:       hasSingBox,
+		SingBoxVersion:   singBoxVer,
 		IsRoot:           isRoot,
 		TunnelSupported:  true,
 		PlatformEnv:      platformEnv,

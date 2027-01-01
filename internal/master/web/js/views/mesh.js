@@ -1,5 +1,6 @@
 import { api, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js';
 import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer, renderPlatformRoleBadges } from '../capabilities.js';
+import { openRuntimeKernelModal } from '../kernel_modal.js';
 
 let selectedMeshNodeID = '';
 
@@ -167,6 +168,7 @@ function renderMeshOverview(container, data, allNodes) {
   const wssRelayReady = !!data.wss_relay_ready;
   const wssRelayNodes = Array.isArray(data.wss_relay_nodes) ? data.wss_relay_nodes : [];
   const wssCustomURL = data.wss_custom_url || '';
+  const enableUDPFEC = !!data.enable_udp_fec;
   const wssAutoHint = data.wss_relay_url ? String(data.wss_relay_url).replace(/(\/ws\/mesh\/[a-f0-9]{6})[a-f0-9]+/i, '$1…') : 'wss://<当前域名>/ws/mesh/<随机路径>';
 
   container.innerHTML = `
@@ -174,6 +176,9 @@ function renderMeshOverview(container, data, allNodes) {
       <div>
         <div class="page-title">多机私有组网 (EasyTier · 可选)</div>
         <div class="page-desc">监控、防火墙、网盘、WebDAV、网页 SSH 均已统一走 Agent 加密专线；此处仅用于多台机器之间点对点内网直连（跨机互拷、数据库内网互访、本地电脑直连内网），单机可保持关闭</div>
+      </div>
+      <div class="btn-row">
+        <button class="btn sm" id="btnOpenEasyTierMgr" title="检查 EasyTier/EasyTier 最新稳定版、SHA256SUMS 校验缓存并滚动热更新全部节点">⚡ EasyTier 内核</button>
       </div>
     </div>
 
@@ -203,6 +208,13 @@ function renderMeshOverview(container, data, allNodes) {
         <div class="form-row" style="grid-column:1 / -1">
           <label>国内普通节点 WSS 443 伪装接入入口（可选；中继网关已自动就绪无需配置，留空即自动复用中枢 443 通道）</label>
           <input id="meshWssCustomUrl" class="input mono" value="${esc(wssCustomURL)}" placeholder="留空自动使用：${esc(wssAutoHint)}（高级用户也可填自建 Caddy 反代的 wss:// 地址）">
+        </div>
+        <div class="form-row" style="grid-column:1 / -1">
+          <label class="check-item" style="font-weight:600">
+            <input type="checkbox" id="meshEnableUDPFEC" ${enableUDPFEC ? 'checked' : ''}>
+            <span>⚡ 开启 UDP FEC 前向纠错抗丢包（<code>--enable-udp-fec</code> · 需全网节点升级至 EasyTier v2.7.1+）</span>
+          </label>
+          <div class="muted" style="font-size:11.5px;margin-top:3px">适合跨国/晚高峰高丢包 UDP 链路，通过补充冗余纠错包减少重传抖动（会略微增加带宽开销，默认关闭）。</div>
         </div>
       </div>
       <div class="btn-row" style="margin-top:10px">
@@ -307,6 +319,15 @@ function renderMeshOverview(container, data, allNodes) {
   `;
   bindModuleNodesDrawer(container, 'mesh', () => renderMeshView(container));
 
+  document.getElementById('btnOpenEasyTierMgr').onclick = () => openRuntimeKernelModal({
+    title: '⚡ EasyTier 内核版本管理与热更新',
+    componentLabel: 'EasyTier',
+    repoName: 'EasyTier/EasyTier',
+    versionEndpoint: '/api/mesh/easytier/version',
+    upgradeEndpoint: '/api/mesh/easytier/upgrade',
+    defaultFallback: '2.7.2',
+    onDone: () => renderMeshView(container),
+  });
   document.getElementById('btnCopyMeshSec').onclick = () => copyText(document.getElementById('meshSecret').value);
   document.getElementById('btnSaveMeshCfg').onclick = async () => {
     const formPayload = {
@@ -314,6 +335,7 @@ function renderMeshOverview(container, data, allNodes) {
       network_secret: document.getElementById('meshSecret').value.trim(),
       subnet: document.getElementById('meshSubnet').value.trim(),
       default_ip_mode: document.getElementById('meshDefIPMode').value,
+      enable_udp_fec: !!document.getElementById('meshEnableUDPFEC')?.checked,
       wss_custom_url: (document.getElementById('meshWssCustomUrl')?.value || '').trim(),
     };
     try {
@@ -525,7 +547,9 @@ function renderMeshNodeDetail(container, data, n) {
       <div class="card-head">
         <div class="card-title">局域网 IP 分配模式与监听配置</div>
         <div class="btn-row">
-          ${sm ? `<span class="badge ${sm.has_easytier ? 'ok' : ''}">easytier-core: ${sm.has_easytier ? '已安装' : '未安装 (0占用，开启时按需拉取)'}</span>` : ''}
+          ${sm ? `<span class="badge ${sm.has_easytier ? 'ok' : ''} mono">easytier-core: ${sm.has_easytier ? (sm.easytier_version ? 'v' + esc(sm.easytier_version) : '已安装') : '未安装 (0占用，开启时按需拉取)'}</span>` : ''}
+          ${sm?.has_easytier && !locked ? `<button id="btnUpgradeMesh" class="btn sm" title="从中枢 / 官方 SHA256SUMS 校验热更新 EasyTier（自动备份 .bak，启动失败自动回滚）">⬆️ 热更内核</button>` : ''}
+          ${sm?.has_easytier && !locked ? `<button id="btnRollbackMesh" class="btn sm" title="恢复上次备份的 easytier-core.bak 并重启">↩️ 回滚</button>` : ''}
           ${sm?.has_easytier && !locked ? `<button id="btnUninstallMesh" class="btn sm danger" title="退出组网并删除 easytier 程序文件">🗑 卸载 EasyTier</button>` : ''}
           <span class="badge mono">当前网段 ${esc(data.subnet || '10.66.0.0/16')}</span>
         </div>
@@ -811,6 +835,41 @@ function renderMeshNodeDetail(container, data, n) {
       toast(err.message, 'err');
     }
   };
+
+  const btnUpMesh = document.getElementById('btnUpgradeMesh');
+  if (btnUpMesh) {
+    btnUpMesh.onclick = async () => {
+      const orig = btnUpMesh.textContent;
+      btnUpMesh.disabled = true; btnUpMesh.textContent = '⏳ 热更自检中...';
+      try {
+        const res = await api(`/api/mesh/nodes/${encodeURIComponent(n.node_id)}/upgrade`, { method: 'POST', timeoutMs: 180000 });
+        const inf = res?.info || {};
+        toast(`EasyTier 已热更至 v${inf.version || '?'} 并通过启动自检`, 'ok');
+        await renderMeshView(container);
+        scheduleFollowUpRefresh('mesh-up', () => renderMeshView(container), [2500, 6000]);
+      } catch (err) {
+        btnUpMesh.disabled = false; btnUpMesh.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
+  const btnRbMesh = document.getElementById('btnRollbackMesh');
+  if (btnRbMesh) {
+    btnRbMesh.onclick = async () => {
+      if (!confirm('确定将该节点的 EasyTier 回滚到上次备份的 .bak 版本吗？')) return;
+      const orig = btnRbMesh.textContent;
+      btnRbMesh.disabled = true; btnRbMesh.textContent = '⏳ 回滚中...';
+      try {
+        const res = await api(`/api/mesh/nodes/${encodeURIComponent(n.node_id)}/rollback`, { method: 'POST' });
+        const inf = res?.info || {};
+        toast(`已回滚至 EasyTier v${inf.version || '?'}`, 'ok');
+        await renderMeshView(container);
+      } catch (err) {
+        btnRbMesh.disabled = false; btnRbMesh.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
 
   const btnUninstMesh = document.getElementById('btnUninstallMesh');
   if (btnUninstMesh) {

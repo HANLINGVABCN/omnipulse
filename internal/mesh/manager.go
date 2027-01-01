@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,8 +23,6 @@ import (
 	"github.com/HANLINGVABCN/omnipulse/internal/procadopt"
 	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
-
-const easytierFallbackVersion = "2.6.4"
 
 func hostSupportsIPv6Listen() bool {
 	ln, err := net.Listen("tcp6", "[::]:0")
@@ -97,6 +94,9 @@ func BuildEasyTierArgs(nodeID string, cfg protocol.MeshAgentConfig) []string {
 	if !cfg.StealthRelay && cfg.Role == "relay" && strings.TrimSpace(cfg.NetworkName) != "" {
 		args = append(args, "--relay-network-whitelist", strings.TrimSpace(cfg.NetworkName))
 	}
+	if cfg.EnableUDPFEC {
+		args = append(args, "--enable-udp-fec")
+	}
 	for _, peer := range cfg.RelayPeers {
 		p := strings.TrimSpace(peer)
 		if p != "" {
@@ -128,6 +128,7 @@ type Manager struct {
 	lastCLIFetch   time.Time
 	fwd            *Forwarder
 	onStateChange  func(running bool, meshIP string)
+	preflightDelay time.Duration
 }
 
 func (m *Manager) statePath() string {
@@ -485,7 +486,7 @@ func (m *Manager) stopLocked() {
 
 func (m *Manager) Status() *protocol.MeshRuntimeStatus {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	dataDir := m.dataDir
 	st := &protocol.MeshRuntimeStatus{
 		Running: m.running,
 		LastErr: m.lastErr,
@@ -502,6 +503,12 @@ func (m *Manager) Status() *protocol.MeshRuntimeStatus {
 		st.Enabled = m.cfg.Enabled
 		st.MeshIP = m.cfg.MeshIP
 		st.Role = m.cfg.Role
+	}
+	m.mu.Unlock()
+	if info, ok := ProbeEasyTierBinary(filepath.Join(dataDir, "bin")); ok && info.Version != "" {
+		st.EasyTierVersion = info.Version
+	} else if st.Self != nil && st.Self.Version != "" {
+		st.EasyTierVersion = ParseEasyTierVersion(st.Self.Version).Version
 	}
 	return st
 }
@@ -689,6 +696,7 @@ func equalMeshCfg(a, b protocol.MeshAgentConfig) bool {
 	if a.Enabled != b.Enabled || a.NetworkName != b.NetworkName || a.NetworkSecret != b.NetworkSecret ||
 		a.IPMode != b.IPMode || a.MeshIP != b.MeshIP || a.SubnetMask != b.SubnetMask || a.Role != b.Role ||
 		a.ListenPort != b.ListenPort || a.WSListenPort != b.WSListenPort || a.StealthRelay != b.StealthRelay ||
+		a.EnableUDPFEC != b.EnableUDPFEC ||
 		len(a.RelayPeers) != len(b.RelayPeers) {
 		return false
 	}
@@ -733,38 +741,7 @@ func easyTierLinuxArch(goarch string) (string, bool) {
 }
 
 func downloadOfficialEasyTier(ctx context.Context, binDir string) (string, error) {
-	arch, ok := easyTierLinuxArch(runtime.GOARCH)
-	if !ok {
-		return "", fmt.Errorf("unsupported arch for official EasyTier download: %s", runtime.GOARCH)
-	}
-	urlStr := fmt.Sprintf(
-		"https://github.com/EasyTier/EasyTier/releases/download/v%s/easytier-linux-%s-v%s.zip",
-		easytierFallbackVersion, arch, easytierFallbackVersion,
-	)
-	cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, urlStr, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "OmniPulse-Agent/1.0")
-	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GitHub HTTP %d", resp.StatusCode)
-	}
-	const maxZipBytes = 120 << 20
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxZipBytes+1))
-	if err != nil {
-		return "", err
-	}
-	if int64(len(raw)) > maxZipBytes {
-		return "", errors.New("easytier zip exceeds max allowed size")
-	}
-	corePath, _, err := extractEasyTierZip(raw, binDir)
+	corePath, _, err := DownloadOfficialEasyTierVersion(ctx, easytierFallbackVersion, runtime.GOARCH, binDir)
 	return corePath, err
 }
 

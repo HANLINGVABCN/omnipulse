@@ -24,6 +24,8 @@ func (s *Server) registerHubRoutes() {
 	s.mux.HandleFunc("/api/mesh/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleMeshOverview)))
 	s.mux.HandleFunc("/api/mesh/config", s.requireWebEnabled(s.requireAPIAuth(s.handleMeshConfig)))
 	s.mux.HandleFunc("/api/mesh/config/preview", s.requireWebEnabled(s.requireAPIAuth(s.handleMeshConfigPreview)))
+	s.mux.HandleFunc("/api/mesh/easytier/version", s.requireWebEnabled(s.requireAPIAuth(s.handleEasyTierVersion)))
+	s.mux.HandleFunc("/api/mesh/easytier/upgrade", s.requireWebEnabled(s.requireAPIAuth(s.handleEasyTierUpgrade)))
 	s.mux.HandleFunc("/api/mesh/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleMeshNodeAction)))
 
 	// Firewall & Global Defense
@@ -50,6 +52,8 @@ func (s *Server) registerHubRoutes() {
 	// One-Click Proxy Protocols & Subscription
 	s.mux.HandleFunc("/api/proxy/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyOverview)))
 	s.mux.HandleFunc("/api/proxy/catalog", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyCatalog)))
+	s.mux.HandleFunc("/api/proxy/singbox/version", s.requireWebEnabled(s.requireAPIAuth(s.handleSingBoxVersion)))
+	s.mux.HandleFunc("/api/proxy/singbox/upgrade", s.requireWebEnabled(s.requireAPIAuth(s.handleSingBoxUpgrade)))
 	s.mux.HandleFunc("/api/proxy/tsubasa/version", s.requireWebEnabled(s.requireAPIAuth(s.handleTsubasaVersion)))
 	s.mux.HandleFunc("/api/proxy/tsubasa/upgrade", s.requireWebEnabled(s.requireAPIAuth(s.handleTsubasaUpgrade)))
 	s.mux.HandleFunc("/api/proxy/nodes/", s.requireWebEnabled(s.requireAPIAuth(s.handleProxyNodeRoutes)))
@@ -86,6 +90,8 @@ func (s *Server) registerHubRoutes() {
 
 	// Lightweight Website Hosting (Caddy + Auto-HTTPS + Firewall/Fail2ban Integration)
 	s.mux.HandleFunc("/api/sites/overview", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesOverview)))
+	s.mux.HandleFunc("/api/sites/caddy/version", s.requireWebEnabled(s.requireAPIAuth(s.handleCaddyVersion)))
+	s.mux.HandleFunc("/api/sites/caddy/upgrade", s.requireWebEnabled(s.requireAPIAuth(s.handleCaddyUpgrade)))
 	s.mux.HandleFunc("/api/sites/cf-token", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCFToken)))
 	s.mux.HandleFunc("/api/sites/cf-token/test", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCFTokenTest)))
 	s.mux.HandleFunc("/api/sites/cf-token/reveal", s.requireWebEnabled(s.requireAPIAuth(s.handleSitesCFTokenReveal)))

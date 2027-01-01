@@ -1,8 +1,6 @@
 package sites
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -36,7 +34,6 @@ import (
 
 const (
 	DefaultAccessLogPath = "/var/log/omnipulse-sites/access.log"
-	caddyFallbackVersion = "2.9.1"
 )
 
 var safeCertIDRe = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
@@ -74,8 +71,10 @@ type Manager struct {
 	lastOccupancyScan time.Time
 	lastErr           string
 	lastHash          string
+	lastCfg           *protocol.SiteAgentConfig
 	rendered          string
 	accessLogPath     string
+	preflightDelay    time.Duration
 
 	sitesSnapshot       []protocol.SiteRecord
 	customCaddyfileMode bool
@@ -446,57 +445,8 @@ func readCaddyVersion(ctx context.Context, bin string) string {
 }
 
 func downloadOfficialCaddy(ctx context.Context, dstPath string) error {
-	urlStr := fmt.Sprintf("https://github.com/caddyserver/caddy/releases/download/v%s/caddy_%s_%s_%s.tar.gz",
-		caddyFallbackVersion, caddyFallbackVersion, runtime.GOOS, runtime.GOARCH)
-	cctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, urlStr, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "OmniPulse-Agent/1.0")
-	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GitHub HTTP %d", resp.StatusCode)
-	}
-	gz, err := gzip.NewReader(io.LimitReader(resp.Body, 100<<20))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = gz.Close() }()
-	tr := tar.NewReader(gz)
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if filepath.Base(hdr.Name) == "caddy" && hdr.Typeflag == tar.TypeReg {
-			if err := os.MkdirAll(filepath.Dir(dstPath), 0755); err != nil {
-				return err
-			}
-			tmp := dstPath + ".dl.tmp"
-			f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-			if err != nil {
-				return err
-			}
-			_, copyErr := io.Copy(f, io.LimitReader(tr, 100<<20))
-			_ = f.Close()
-			if copyErr != nil {
-				_ = os.Remove(tmp)
-				return copyErr
-			}
-			_ = os.Chmod(tmp, 0755)
-			return os.Rename(tmp, dstPath)
-		}
-	}
-	return errors.New("tarball missing caddy binary")
+	_, err := DownloadOfficialCaddyVersion(ctx, caddyFallbackVersion, runtime.GOOS, runtime.GOARCH, dstPath)
+	return err
 }
 
 var ssProcRe = regexp.MustCompile(`users:\(\("([^"]+)",pid=(\d+)`)
@@ -628,7 +578,10 @@ func (m *Manager) ValidateCaddyfileWithCerts(ctx context.Context, caddyfile stri
 		m.caddyVersion = ver
 	}
 	m.mu.Unlock()
+	return m.validateWithBinary(ctx, bin, caddyfile, tempCerts)
+}
 
+func (m *Manager) validateWithBinary(ctx context.Context, bin, caddyfile string, tempCerts map[string]TempCertPair) error {
 	tmpDir, err := os.MkdirTemp("", "op-caddy-check-*")
 	if err != nil {
 		return err
@@ -672,6 +625,8 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 		m.mu.Unlock()
 		return nil
 	}
+	cpCfg := *cfg
+	m.lastCfg = &cpCfg
 	m.snapshotSitesLocked(cfg)
 	defer m.triggerSiteHealthRefresh(true)
 
@@ -742,6 +697,18 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.SiteAgentConfig) erro
 		return errors.New(msg)
 	}
 	ver := readCaddyVersion(ctx, bin)
+	// On Caddy >= 2.11.2, auto-enable zstd log rolling compression on OmniPulse-managed fail2ban log blocks.
+	if !cfg.CustomCaddyfileMode && CaddySupportsRollCompressionZstd(ver) {
+		caddyfile = applyRollCompressionZstd(caddyfile)
+		hasher.Reset()
+		_, _ = hasher.Write([]byte(caddyfile))
+		for _, s := range cfg.Sites {
+			if s.Enabled && strings.TrimSpace(s.CustomCertPEM) != "" {
+				_, _ = hasher.Write([]byte("\n" + CertFileBaseForSite(s) + "\n" + s.CustomCertPEM + "\n" + s.CustomKeyPEM))
+			}
+		}
+		hashHex = hex.EncodeToString(hasher.Sum(nil))
+	}
 
 	if err := m.ValidateCaddyfile(ctx, caddyfile); err != nil {
 		m.mu.Lock()
@@ -1116,6 +1083,18 @@ func (m *Manager) dispatch(ctx context.Context, action string, raw json.RawMessa
 			return nil, err
 		}
 		return map[string]any{"ok": true}, nil
+	case "upgrade_caddy":
+		ver, err := m.UpgradeAndVerify(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "version": ver}, nil
+	case "rollback_caddy":
+		ver, err := m.Rollback(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "version": ver}, nil
 	case "validate":
 		var p struct {
 			Caddyfile string                  `json:"caddyfile"`

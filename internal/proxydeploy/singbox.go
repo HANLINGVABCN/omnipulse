@@ -159,6 +159,22 @@ func RenderSingBoxConfigWithWARP(specs []InboundSpec, certDir string, warp *WARP
 				},
 			})
 
+		case "anytls":
+			inbounds = append(inbounds, map[string]any{
+				"type":        "anytls",
+				"tag":         s.Tag,
+				"listen":      "::",
+				"listen_port": s.ListenPort,
+				"users": []map[string]any{
+					{"name": "omnipulse", "password": s.Password},
+				},
+				"tls": map[string]any{
+					"enabled":          true,
+					"certificate_path": filepath.Join(certDir, s.Tag+".crt"),
+					"key_path":         filepath.Join(certDir, s.Tag+".key"),
+				},
+			})
+
 		case "socks5":
 			inbounds = append(inbounds, map[string]any{
 				"type":        "socks",

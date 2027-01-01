@@ -30,11 +30,13 @@ type Manager struct {
 	adoptStop     chan struct{}
 	running       bool
 	protocols     []string
-	lastErr       string
-	lastHash      string
-	masterBaseURL string
-	certSHA256    string
-	insecureTLS   bool
+	lastErr        string
+	lastHash       string
+	lastCfg        *protocol.ProxyAgentConfig
+	masterBaseURL  string
+	certSHA256     string
+	insecureTLS    bool
+	preflightDelay time.Duration
 }
 
 func (m *Manager) statePath() string {
@@ -119,7 +121,138 @@ func (m *Manager) RollbackTsubasa(ctx context.Context) (TsubasaBinaryInfo, error
 	return m.tsubasa.Rollback(ctx)
 }
 
+// UpgradeSingBox hot-updates sing-box (backing up the current binary to sing-box.bak),
+// smoke-tests `sing-box version` and `sing-box check -c config.json`, restarts if running,
+// and automatically rolls back to sing-box.bak if verification or startup fails.
+func (m *Manager) UpgradeSingBox(ctx context.Context) (SingBoxBinaryInfo, error) {
+	m.mu.Lock()
+	dataDir := m.dataDir
+	wasRunning := m.running
+	cfgCopy := m.lastCfg
+	delay := m.preflightDelay
+	if delay <= 0 {
+		delay = 2200 * time.Millisecond
+	}
+	m.mu.Unlock()
+
+	dst := filepath.Join(dataDir, "bin", "sing-box")
+	bak := dst + ".bak"
+	hadBak := false
+	if _, err := os.Stat(dst); err == nil {
+		if copyFileAtomic(dst, bak, 0755) == nil {
+			hadBak = true
+		}
+	}
+	restoreBak := func() {
+		if hadBak {
+			_ = copyFileAtomic(bak, dst, 0755)
+		}
+	}
+
+	binRes, err := m.ensureSingBoxBinaryForce(ctx, true)
+	if err != nil {
+		restoreBak()
+		return SingBoxBinaryInfo{}, err
+	}
+	info, _ := ProbeSingBoxBinaryPath(binRes.Path)
+	if info.Version == "" {
+		restoreBak()
+		return SingBoxBinaryInfo{}, fmt.Errorf("新版本 sing-box 自检 (version) 失败，已自动回滚到旧版本")
+	}
+
+	cfgPath := filepath.Join(dataDir, "singbox", "config.json")
+	if st, sErr := os.Stat(cfgPath); sErr == nil && !st.IsDir() && st.Size() > 0 {
+		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		out, cErr := exec.CommandContext(cctx, binRes.Path, "check", "-c", cfgPath).CombinedOutput()
+		cancel()
+		if cErr != nil {
+			restoreBak()
+			oldInfo, _ := ProbeSingBoxBinaryPath(dst)
+			return oldInfo, fmt.Errorf("新版本 sing-box (v%s) 配置自检失败，已自动回滚至 v%s: %s", info.Version, oldInfo.Version, strings.TrimSpace(string(out)))
+		}
+	}
+
+	if !wasRunning || cfgCopy == nil {
+		return info, nil
+	}
+
+	m.mu.Lock()
+	m.stopLocked()
+	m.lastHash = ""
+	m.mu.Unlock()
+
+	cp := *cfgCopy
+	startErr := m.applyWithOptions(ctx, &cp, true)
+	if startErr == nil {
+		m.mu.Lock()
+		doneCh := m.done
+		m.mu.Unlock()
+		if doneCh != nil {
+			select {
+			case <-doneCh:
+				startErr = fmt.Errorf("新版本 sing-box 启动后立即退出")
+			case <-time.After(delay):
+			}
+		}
+	}
+	if startErr != nil {
+		m.mu.Lock()
+		errDetail := m.lastErr
+		m.mu.Unlock()
+		if errDetail == "" {
+			errDetail = startErr.Error()
+		}
+		if hadBak {
+			m.logger.Warn("sing-box upgrade failed preflight, rolling back to .bak", "error", errDetail)
+			restoreBak()
+			oldInfo, _ := ProbeSingBoxBinaryPath(dst)
+			m.mu.Lock()
+			m.stopLocked()
+			m.lastHash = ""
+			m.mu.Unlock()
+			_ = m.applyWithOptions(ctx, &cp, true)
+			return oldInfo, fmt.Errorf("新版本 sing-box 启动自检失败（%s），已自动回滚至 v%s", errDetail, oldInfo.Version)
+		}
+		return info, fmt.Errorf("新版本 sing-box 启动失败: %s", errDetail)
+	}
+	return info, nil
+}
+
+// RollbackSingBox restores sing-box.bak and restarts sing-box if active.
+func (m *Manager) RollbackSingBox(ctx context.Context) (SingBoxBinaryInfo, error) {
+	m.mu.Lock()
+	dataDir := m.dataDir
+	wasRunning := m.running
+	cfgCopy := m.lastCfg
+	m.mu.Unlock()
+
+	dst := filepath.Join(dataDir, "bin", "sing-box")
+	bak := dst + ".bak"
+	if _, err := os.Stat(bak); err != nil {
+		return SingBoxBinaryInfo{}, fmt.Errorf("未找到可回滚的旧版备份文件 (sing-box.bak)")
+	}
+	if err := copyFileAtomic(bak, dst, 0755); err != nil {
+		return SingBoxBinaryInfo{}, fmt.Errorf("恢复 sing-box 备份失败: %w", err)
+	}
+	info, _ := ProbeSingBoxBinaryPath(dst)
+	if wasRunning && cfgCopy != nil {
+		m.mu.Lock()
+		m.stopLocked()
+		m.lastHash = ""
+		m.mu.Unlock()
+		cp := *cfgCopy
+		if err := m.applyWithOptions(ctx, &cp, true); err != nil {
+			return info, err
+		}
+	}
+	return info, nil
+}
+
 func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) error {
+	return m.applyWithOptions(ctx, cfg, false)
+}
+
+func (m *Manager) applyWithOptions(ctx context.Context, cfg *protocol.ProxyAgentConfig, localBinaryOnly bool) error {
 	var singboxSpecs []InboundSpec
 	var singboxProtos []string
 	var tsubasaSpec *InboundSpec
@@ -149,6 +282,12 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	}
 
 	m.mu.Lock()
+	if cfg != nil {
+		cpCfg := *cfg
+		m.lastCfg = &cpCfg
+	} else {
+		m.lastCfg = nil
+	}
 	if len(singboxSpecs) == 0 {
 		m.stopLocked()
 		m.protocols = nil
@@ -191,7 +330,24 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 
 	m.mu.Unlock()
 
-	binRes, err := m.ensureSingBoxBinary(ctx)
+	var binPath string
+	var binUpdated bool
+	if localBinaryOnly {
+		dst := filepath.Join(m.dataDir, "bin", "sing-box")
+		if st, sErr := os.Stat(dst); sErr != nil || st.IsDir() {
+			err = fmt.Errorf("local sing-box binary not found at %s", dst)
+		} else {
+			binPath = dst
+		}
+	} else {
+		binRes, bErr := m.ensureSingBoxBinary(ctx)
+		if bErr != nil {
+			err = bErr
+		} else {
+			binPath = binRes.Path
+			binUpdated = binRes.Updated
+		}
+	}
 	if err != nil {
 		m.mu.Lock()
 		m.protocols = singboxProtos
@@ -204,7 +360,7 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	hashParts := []string{binRes.Path, cfgHash}
+	hashParts := []string{binPath, cfgHash}
 	for _, sp := range singboxSpecs {
 		if sp.CertPEM != "" || sp.KeyPEM != "" {
 			hashParts = append(hashParts, sp.CertPEM, sp.KeyPEM)
@@ -213,20 +369,20 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	stateHash := procadopt.HashStrings(hashParts...)
 
 	// Zero-downtime OTA adopt: if sing-box survived agent syscall.Exec with identical config, binary & certs, adopt it untouched!
-	if !m.running && !binRes.Updated {
-		if pid, ok := procadopt.TryAdopt(m.statePath(), binRes.Path, stateHash); ok {
+	if !m.running && !binUpdated {
+		if pid, ok := procadopt.TryAdopt(m.statePath(), binPath, stateHash); ok {
 			m.running = true
 			m.protocols = singboxProtos
 			m.lastHash = cfgHash
 			m.lastErr = ""
-			m.watchAdoptedLocked(pid, binRes.Path)
+			m.watchAdoptedLocked(pid, binPath)
 			m.logger.Info("adopted running sing-box across OTA restart (zero-downtime)", "pid", pid, "protocols", len(singboxProtos))
 			return tsubasaErr
 		}
 	}
 
 	m.stopLocked()
-	cmd := exec.Command(binRes.Path, "run", "-c", cfgPath)
+	cmd := exec.Command(binPath, "run", "-c", cfgPath)
 	cmd.Stdout = os.Stdout
 	var logFile *os.File
 	if lf, lfErr := procadopt.OpenLogFile(m.dataDir, "singbox"); lfErr == nil {
@@ -248,7 +404,7 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 	_ = procadopt.SaveState(m.statePath(), procadopt.State{
 		Name:       "singbox",
 		PID:        cmd.Process.Pid,
-		BinPath:    binRes.Path,
+		BinPath:    binPath,
 		ConfigHash: stateHash,
 	})
 	done := make(chan struct{})
@@ -358,6 +514,7 @@ func (m *Manager) stopLocked() {
 
 func (m *Manager) Status() *protocol.ProxyRuntimeStatus {
 	m.mu.Lock()
+	dataDir := m.dataDir
 	running := m.running
 	protos := append([]string(nil), m.protocols...)
 	lastErr := m.lastErr
@@ -368,6 +525,9 @@ func (m *Manager) Status() *protocol.ProxyRuntimeStatus {
 		ActiveCount: len(protos),
 		Protocols:   protos,
 		LastErr:     lastErr,
+	}
+	if info, ok := ProbeSingBoxBinary(filepath.Join(dataDir, "bin")); ok && info.Version != "" {
+		st.SingBoxVersion = info.Version
 	}
 	if m.tsubasa != nil {
 		ts := m.tsubasa.Snapshot()

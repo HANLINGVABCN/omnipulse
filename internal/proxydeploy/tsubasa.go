@@ -147,6 +147,56 @@ func normalizeTsubasaObfs(raw string) string {
 	}
 }
 
+func normalizeTsubasaTransport(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto", "faketcp-auto":
+		return "auto"
+	case "faketcp":
+		return "faketcp"
+	default:
+		return "udp"
+	}
+}
+
+// TsubasaVersionAtLeast reports whether a parsed Tsubasa version string (e.g. "314.67")
+// is greater than or equal to (major, minor). Returns true when ver is empty (optimistic default).
+func TsubasaVersionAtLeast(ver string, major, minor int) bool {
+	v := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(ver), "v"), "V")
+	if v == "" {
+		return true
+	}
+	if idx := strings.IndexAny(v, "-+"); idx > 0 {
+		v = v[:idx]
+	}
+	parts := strings.Split(v, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if maj != major {
+		return maj > major
+	}
+	return min >= minor
+}
+
+func validateTsubasaLookSite(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if tsubasaExtraBan.MatchString(s) || strings.ContainsAny(s, " \t") {
+		return "", errors.New("Tsubasa QUIC 回落站点 (-look-site) 包含非法字符，示例: www.bing.com:443")
+	}
+	if !strings.Contains(s, ":") {
+		s += ":443"
+	}
+	return s, nil
+}
+
 func validateTsubasaExtraArgs(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -198,6 +248,23 @@ func applyTsubasaOptions(spec *InboundSpec, opts InboundOptions) error {
 		}
 		spec.MaxRate = mr
 	}
+	if opts.TsubasaTransport != "" {
+		spec.TsubasaTransport = normalizeTsubasaTransport(opts.TsubasaTransport)
+	}
+	if spec.TsubasaTransport == "" {
+		spec.TsubasaTransport = "udp"
+	}
+	if opts.LookSite != nil {
+		clean, err := validateTsubasaLookSite(*opts.LookSite)
+		if err != nil {
+			return err
+		}
+		spec.LookSite = clean
+	}
+	if opts.ManageFirewall != nil {
+		v := *opts.ManageFirewall
+		spec.ManageFirewall = &v
+	}
 	if opts.ExtraArgs != nil {
 		clean, err := validateTsubasaExtraArgs(*opts.ExtraArgs)
 		if err != nil {
@@ -205,6 +272,7 @@ func applyTsubasaOptions(spec *InboundSpec, opts InboundOptions) error {
 		}
 		spec.ExtraArgs = clean
 	}
+	spec.Transport = spec.EffectiveTransport()
 	return nil
 }
 
@@ -227,9 +295,15 @@ func TsubasaPortRangeLabel(spec InboundSpec) string {
 	return ""
 }
 
-// BuildTsubasaServerArgs constructs the stable server CLI flags for tsubasa-tun.
+// BuildTsubasaServerArgs constructs the stable server CLI flags for tsubasa-tun (assuming latest version).
 // The PSK password is passed via the TSUBASA_PASSWORD environment variable instead of argv.
 func BuildTsubasaServerArgs(spec InboundSpec) ([]string, error) {
+	return BuildTsubasaServerArgsForVersion(spec, DefaultTsubasaVersion)
+}
+
+// BuildTsubasaServerArgsForVersion constructs server CLI flags tailored to the installed tsubasa-tun version
+// so nodes still on v312.25 do not receive v313.05+ flags like `-firewall`.
+func BuildTsubasaServerArgsForVersion(spec InboundSpec, binVersion string) ([]string, error) {
 	if spec.ListenPort <= 0 || spec.ListenPort > 65535 {
 		return nil, fmt.Errorf("invalid tsubasa listen port %d", spec.ListenPort)
 	}
@@ -252,8 +326,23 @@ func BuildTsubasaServerArgs(spec InboundSpec) ([]string, error) {
 		"-multi",
 		"-conn-window", connWin,
 	}
+	if TsubasaVersionAtLeast(binVersion, 313, 5) {
+		if spec.EffectiveTsubasaManageFirewall() {
+			args = append(args, "-firewall=true")
+		} else {
+			// Default false when managed by OmniPulse so tsubasa-tun does not inject rogue nftables rules
+			// or redirect 64 random UDP ports (10000-32767) bypassing OmniPulse's firewall policy.
+			args = append(args, "-firewall=false")
+		}
+	}
+	if tr := normalizeTsubasaTransport(spec.TsubasaTransport); tr != "udp" {
+		args = append(args, "-transport", tr)
+	}
 	if normalizeTsubasaObfs(spec.ObfsPrefix) == "tls" {
 		args = append(args, "-obfs", "-obfs-prefix", "tls")
+	}
+	if ls := strings.TrimSpace(spec.LookSite); ls != "" {
+		args = append(args, "-look-site", ls)
 	}
 	if mr := strings.TrimSpace(spec.MaxRate); mr != "" {
 		args = append(args, "-max-rate", mr)
@@ -397,7 +486,17 @@ func (t *TsubasaSidecar) Apply(ctx context.Context, spec *InboundSpec) error {
 		return tunErr
 	}
 
-	args, err := BuildTsubasaServerArgs(*spec)
+	binRes, err := t.ensureTsubasaBinary(ctx, false)
+	if err != nil {
+		t.mu.Lock()
+		cp := *spec
+		t.lastSpec = &cp
+		t.lastErr = err.Error()
+		t.mu.Unlock()
+		return err
+	}
+	info, _ := ProbeTsubasaBinary(filepath.Dir(binRes.Path))
+	args, err := BuildTsubasaServerArgsForVersion(*spec, info.Version)
 	if err != nil {
 		t.mu.Lock()
 		t.lastErr = err.Error()
@@ -410,21 +509,12 @@ func (t *TsubasaSidecar) Apply(ctx context.Context, spec *InboundSpec) error {
 	if t.running && t.lastHash == cfgHash {
 		cp := *spec
 		t.lastSpec = &cp
+		t.binInfo = info
 		t.mu.Unlock()
 		return nil
 	}
 	t.mu.Unlock()
 
-	binRes, err := t.ensureTsubasaBinary(ctx, false)
-	if err != nil {
-		t.mu.Lock()
-		cp := *spec
-		t.lastSpec = &cp
-		t.lastErr = err.Error()
-		t.mu.Unlock()
-		return err
-	}
-	info, _ := ProbeTsubasaBinary(filepath.Dir(binRes.Path))
 	stateHash := procadopt.HashStrings(binRes.Path, binRes.SHA256, cfgHash)
 
 	t.mu.Lock()
@@ -510,12 +600,14 @@ func (t *TsubasaSidecar) startLocked(binPath string, args []string, password, cf
 }
 
 // UpgradeAndVerify hot-updates tsubasa-tun (backing up the current working binary to `.bak` first),
-// verifies `-version`, restarts the sidecar if active, and AUTOMATICALLY rolls back to `.bak`
-// if the new binary crashes or rejects CLI flags within the preflight window.
+// verifies `-version` (and `-check` on v313.05+), performs zero-downtime `SIGHUP` in-place handoff
+// when both old and new versions support it with identical CLI flags (otherwise cleanly restarts),
+// and AUTOMATICALLY rolls back to `.bak` if the new binary crashes or rejects CLI flags.
 func (t *TsubasaSidecar) UpgradeAndVerify(ctx context.Context) (TsubasaBinaryInfo, error) {
 	dst := t.binPath()
 	bak := t.backupBinPath()
 
+	oldProbed, _ := ProbeTsubasaBinary(filepath.Dir(dst))
 	hadBackup := false
 	if _, err := os.Stat(dst); err == nil {
 		if err := copyFileAtomic(dst, bak, 0755); err == nil {
@@ -540,6 +632,11 @@ func (t *TsubasaSidecar) UpgradeAndVerify(ctx context.Context) (TsubasaBinaryInf
 	t.mu.Lock()
 	specCopy := t.lastSpec
 	wasRunning := t.running || specCopy != nil
+	activePID := t.adoptedPID
+	if activePID <= 0 && t.cmd != nil && t.cmd.Process != nil {
+		activePID = t.cmd.Process.Pid
+	}
+	prevHash := t.lastHash
 	delay := t.preflightDelay
 	if delay <= 0 {
 		delay = 2200 * time.Millisecond
@@ -553,27 +650,95 @@ func (t *TsubasaSidecar) UpgradeAndVerify(ctx context.Context) (TsubasaBinaryInf
 		return info, nil
 	}
 
-	args, err := BuildTsubasaServerArgs(*specCopy)
+	args, err := BuildTsubasaServerArgsForVersion(*specCopy, info.Version)
 	if err != nil {
 		return info, err
 	}
+	// Run `-check` preflight on v313.05+ before disturbing the live process!
+	if TsubasaVersionAtLeast(info.Version, 313, 5) {
+		checkArgs := append([]string{"-check"}, args...)
+		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		cCmd := exec.CommandContext(cctx, binRes.Path, checkArgs...)
+		cCmd.Env = append(os.Environ(), "TSUBASA_PASSWORD="+specCopy.Password)
+		cOut, cErr := cCmd.CombinedOutput()
+		cancel()
+		if cErr != nil {
+			errMsg := strings.TrimSpace(string(cOut))
+			if errMsg == "" {
+				errMsg = cErr.Error()
+			}
+			if hadBackup {
+				_ = copyFileAtomic(bak, dst, 0755)
+				oldInfo, _ := ProbeTsubasaBinary(filepath.Dir(dst))
+				return oldInfo, fmt.Errorf("新版本 tsubasa-tun (v%s) 预检 (-check) 失败，已自动回滚至 v%s（%s）", info.Version, oldInfo.Version, errMsg)
+			}
+			return info, fmt.Errorf("新版本 tsubasa-tun 预检 (-check) 失败: %s", errMsg)
+		}
+	}
+
 	cfgHash := procadopt.HashStrings(append([]string{specCopy.Password}, args...)...)
 	stateHash := procadopt.HashStrings(binRes.Path, binRes.SHA256, cfgHash)
 
-	t.mu.Lock()
-	startErr := t.startLocked(binRes.Path, args, specCopy.Password, cfgHash, stateHash)
-	doneCh := t.done
-	t.binInfo = info
-	t.mu.Unlock()
+	// Zero-downtime SIGHUP in-place handoff (tsubasa v313.05+ `anew` keeps active client connections alive!)
+	// Eligible when Linux + already running + old binary >= 313.05 + CLI args unchanged (so syscall.Exec keeps exact args).
+	usedSIGHUP := false
+	if runtime.GOOS == "linux" && activePID > 0 && oldProbed.Version != "" &&
+		TsubasaVersionAtLeast(oldProbed.Version, 313, 5) &&
+		TsubasaVersionAtLeast(info.Version, 313, 5) &&
+		prevHash == cfgHash {
+		if sigErr := sendSIGHUP(activePID); sigErr == nil {
+			usedSIGHUP = true
+			t.mu.Lock()
+			doneCh := t.done
+			t.binInfo = info
+			t.mu.Unlock()
 
-	if startErr == nil && doneCh != nil {
-		select {
-		case <-doneCh:
-			// Process exited immediately during preflight window!
-			startErr = errors.New("新内核启动后立即退出")
-		case <-time.After(delay):
-			// Healthy for entire preflight window!
+			var hupErr error
+			if doneCh != nil {
+				select {
+				case <-doneCh:
+					hupErr = errors.New("SIGHUP 热重载后进程异常退出")
+				case <-time.After(delay):
+				}
+			} else {
+				time.Sleep(delay)
+				if !procadopt.VerifyAlive(activePID, dst) {
+					hupErr = errors.New("SIGHUP 热重载后托管进程已退出")
+				}
+			}
+			if hupErr == nil {
+				_ = procadopt.SaveState(t.statePath(), procadopt.State{
+					Name:       "tsubasa",
+					PID:        activePID,
+					BinPath:    dst,
+					ConfigHash: stateHash,
+				})
+				t.logger.Info("tsubasa-tun zero-downtime SIGHUP upgrade succeeded", "pid", activePID, "from", oldProbed.Version, "to", info.Version)
+				return info, nil
+			}
+			t.logger.Warn("tsubasa-tun SIGHUP reload exited, falling back to full restart/rollback", "error", hupErr)
 		}
+	}
+
+	var startErr error
+	if !usedSIGHUP {
+		t.mu.Lock()
+		startErr = t.startLocked(binRes.Path, args, specCopy.Password, cfgHash, stateHash)
+		doneCh := t.done
+		t.binInfo = info
+		t.mu.Unlock()
+
+		if startErr == nil && doneCh != nil {
+			select {
+			case <-doneCh:
+				// Process exited immediately during preflight window!
+				startErr = errors.New("新内核启动后立即退出")
+			case <-time.After(delay):
+				// Healthy for entire preflight window!
+			}
+		}
+	} else {
+		startErr = errors.New("SIGHUP 热重载自检失败")
 	}
 
 	if startErr != nil {
@@ -586,10 +751,12 @@ func (t *TsubasaSidecar) UpgradeAndVerify(ctx context.Context) (TsubasaBinaryInf
 			t.logger.Warn("tsubasa-tun upgrade failed preflight, rolling back to .bak", "error", errDetail)
 			if rbErr := copyFileAtomic(bak, dst, 0755); rbErr == nil {
 				oldInfo, _ := ProbeTsubasaBinary(filepath.Dir(dst))
+				oldArgs, _ := BuildTsubasaServerArgsForVersion(*specCopy, oldInfo.Version)
+				oldCfgHash := procadopt.HashStrings(append([]string{specCopy.Password}, oldArgs...)...)
 				oldSHA, _ := fileSHA256Hex(dst)
-				oldStateHash := procadopt.HashStrings(dst, oldSHA, cfgHash)
+				oldStateHash := procadopt.HashStrings(dst, oldSHA, oldCfgHash)
 				t.mu.Lock()
-				_ = t.startLocked(dst, args, specCopy.Password, cfgHash, oldStateHash)
+				_ = t.startLocked(dst, oldArgs, specCopy.Password, oldCfgHash, oldStateHash)
 				t.binInfo = oldInfo
 				t.lastErr = fmt.Sprintf("升级自检失败已自动回滚至 %s（原因: %s）", oldInfo.Version, errDetail)
 				t.mu.Unlock()
@@ -623,7 +790,7 @@ func (t *TsubasaSidecar) Rollback(ctx context.Context) (TsubasaBinaryInfo, error
 	t.mu.Unlock()
 
 	if specCopy != nil {
-		args, err := BuildTsubasaServerArgs(*specCopy)
+		args, err := BuildTsubasaServerArgsForVersion(*specCopy, info.Version)
 		if err != nil {
 			return info, err
 		}

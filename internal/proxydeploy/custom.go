@@ -268,7 +268,8 @@ func tryParseClashYAML(raw string) ([]CustomEntry, bool) {
 	if strings.HasPrefix(raw, "vless://") || strings.HasPrefix(raw, "vmess://") ||
 		strings.HasPrefix(raw, "trojan://") || strings.HasPrefix(raw, "ss://") ||
 		strings.HasPrefix(raw, "hy2://") || strings.HasPrefix(raw, "hysteria2://") ||
-		strings.HasPrefix(raw, "tuic://") || strings.HasPrefix(raw, "socks5://") {
+		strings.HasPrefix(raw, "tuic://") || strings.HasPrefix(raw, "socks5://") ||
+		strings.HasPrefix(raw, "anytls://") {
 		return nil, false
 	}
 
@@ -735,6 +736,8 @@ func parseSingleShareURI(raw string) (CustomHop, bool) {
 		return parseHysteria2URI(raw)
 	case strings.HasPrefix(low, "tuic://"):
 		return parseTUICURI(raw)
+	case strings.HasPrefix(low, "anytls://"):
+		return parseAnyTLSURI(raw)
 	case strings.HasPrefix(low, "socks5://"), strings.HasPrefix(low, "socks://"):
 		return parseSocksOrHTTPURI(raw, "socks5")
 	case strings.HasPrefix(low, "http://"), strings.HasPrefix(low, "https://"):
@@ -926,6 +929,52 @@ func parseTrojanURI(raw string) (CustomHop, bool) {
 		Server:      u.Hostname(),
 		Port:        port,
 		Fingerprint: ComputeHopFingerprint("trojan", u.Hostname(), port, cp),
+		ClashProxy:  cp,
+		ShareURI:    raw,
+	}, true
+}
+
+func parseAnyTLSURI(raw string) (CustomHop, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return CustomHop{}, false
+	}
+	port, _ := strconv.Atoi(u.Port())
+	if port <= 0 {
+		port = 443
+	}
+	pw := u.User.Username()
+	if p2, ok := u.User.Password(); ok && p2 != "" {
+		pw = pw + ":" + p2
+	}
+	q := u.Query()
+	name, _ := url.QueryUnescape(u.Fragment)
+	if name == "" {
+		name = fmt.Sprintf("anytls-%s:%d", u.Hostname(), port)
+	}
+	cp := map[string]any{
+		"type":     "anytls",
+		"server":   u.Hostname(),
+		"port":     port,
+		"password": pw,
+		"udp":      true,
+	}
+	if sni := q.Get("sni"); sni != "" {
+		cp["sni"] = sni
+	}
+	if fp := q.Get("fp"); fp != "" {
+		cp["client-fingerprint"] = fp
+	}
+	if q.Get("insecure") == "1" || q.Get("allowInsecure") == "1" {
+		cp["skip-cert-verify"] = true
+	}
+	return CustomHop{
+		Source:      "custom",
+		Name:        name,
+		Protocol:    "anytls",
+		Server:      u.Hostname(),
+		Port:        port,
+		Fingerprint: ComputeHopFingerprint("anytls", u.Hostname(), port, cp),
 		ClashProxy:  cp,
 		ShareURI:    raw,
 	}, true
@@ -1259,6 +1308,18 @@ func BuildShareURIFromClashProxy(name string, cp map[string]any) string {
 			q.Set("allowInsecure", "1")
 		}
 		return fmt.Sprintf("trojan://%s@%s?%s#%s", url.PathEscape(mapStr(cp, "password")), hostPort, q.Encode(), frag)
+	case "anytls":
+		q := url.Values{}
+		if sni := mapStr(cp, "sni", "servername"); sni != "" {
+			q.Set("sni", sni)
+		}
+		if fp := mapStr(cp, "client-fingerprint"); fp != "" {
+			q.Set("fp", fp)
+		}
+		if ins, _ := mapBool(cp, "skip-cert-verify"); ins {
+			q.Set("insecure", "1")
+		}
+		return fmt.Sprintf("anytls://%s@%s/?%s#%s", url.PathEscape(mapStr(cp, "password")), hostPort, q.Encode(), frag)
 	case "ss":
 		cred := base64.RawURLEncoding.EncodeToString([]byte(mapStr(cp, "cipher") + ":" + mapStr(cp, "password")))
 		return fmt.Sprintf("ss://%s@%s#%s", cred, hostPort, frag)

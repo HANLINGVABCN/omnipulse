@@ -195,6 +195,22 @@ func toClashProxy(it SubItem) map[string]any {
 			"sni":              s.SNI,
 			"skip-cert-verify": !s.CertTrusted,
 		}
+	case "anytls":
+		fp := s.Fingerprint
+		if fp == "" {
+			fp = "chrome"
+		}
+		return map[string]any{
+			"name":               name,
+			"type":               "anytls",
+			"server":             it.ServerHost,
+			"port":               port,
+			"password":           s.Password,
+			"sni":                s.SNI,
+			"client-fingerprint": fp,
+			"udp":                true,
+			"skip-cert-verify":   !s.CertTrusted,
+		}
 	case "socks5":
 		return map[string]any{
 			"name":     name,

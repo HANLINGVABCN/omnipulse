@@ -83,6 +83,9 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 					"tun_addr":                spec.TunAddr,
 					"conn_window":             spec.ConnWindow,
 					"obfs_prefix":             spec.ObfsPrefix,
+					"tsubasa_transport":       spec.TsubasaTransport,
+					"look_site":               spec.LookSite,
+					"manage_firewall":         spec.EffectiveTsubasaManageFirewall(),
 					"max_rate":                spec.MaxRate,
 					"extra_args":              spec.ExtraArgs,
 				}
@@ -167,6 +170,29 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 		timeout := 180 * time.Second
 		if parts[2] == "rollback" {
 			method = "tsubasa_rollback"
+			timeout = 35 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		raw, err := s.callNodeJSONRPC(ctx, nodeID, "proxy", method, nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+	}
+
+	if len(parts) == 3 && parts[1] == "singbox" && (parts[2] == "upgrade" || parts[2] == "rollback") && r.Method == http.MethodPost {
+		if _, ok := s.checkProtectedLock(w, nodeID); !ok {
+			return
+		}
+		method := "singbox_upgrade"
+		timeout := 180 * time.Second
+		if parts[2] == "rollback" {
+			method = "singbox_rollback"
 			timeout = 35 * time.Second
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
@@ -431,6 +457,9 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			TunAddr               string  `json:"tun_addr"`
 			ConnWindow            string  `json:"conn_window"`
 			ObfsPrefix            *string `json:"obfs_prefix"`
+			TsubasaTransport      string  `json:"tsubasa_transport"`
+			LookSite              *string `json:"look_site"`
+			ManageFirewall        *bool   `json:"manage_firewall"`
 			MaxRate               *string `json:"max_rate"`
 			ExtraArgs             *string `json:"extra_args"`
 			Regenerate            bool    `json:"regenerate"`
@@ -469,6 +498,9 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 			TunAddr:               strings.TrimSpace(req.TunAddr),
 			ConnWindow:            strings.TrimSpace(req.ConnWindow),
 			ObfsPrefix:            req.ObfsPrefix,
+			TsubasaTransport:      strings.TrimSpace(req.TsubasaTransport),
+			LookSite:              req.LookSite,
+			ManageFirewall:        req.ManageFirewall,
 			MaxRate:               req.MaxRate,
 			ExtraArgs:             req.ExtraArgs,
 		}
@@ -578,6 +610,17 @@ func (s *Server) handleProxyNodeRoutes(w http.ResponseWriter, r *http.Request) {
 						v := prevSpec.ObfsPrefix
 						opts.ObfsPrefix = &v
 					}
+					if opts.TsubasaTransport == "" {
+						opts.TsubasaTransport = prevSpec.TsubasaTransport
+					}
+					if opts.LookSite == nil && prevSpec.LookSite != "" {
+						v := prevSpec.LookSite
+						opts.LookSite = &v
+					}
+					if opts.ManageFirewall == nil && prevSpec.ManageFirewall != nil {
+						v := *prevSpec.ManageFirewall
+						opts.ManageFirewall = &v
+					}
 					if opts.MaxRate == nil && prevSpec.MaxRate != "" {
 						v := prevSpec.MaxRate
 						opts.MaxRate = &v
@@ -666,6 +709,8 @@ func deriveSNIFromCertDomains(domainsRaw, proto string) string {
 			sub = "tuic"
 		case "trojan":
 			sub = "tr"
+		case "anytls":
+			sub = "anytls"
 		case "vmess_ws":
 			sub = "ws"
 		}
@@ -691,11 +736,17 @@ func (s *Server) syncProxyFirewallPorts(nodeID string) {
 			continue
 		}
 		portEnd := 0
-		if spec, pErr := proxydeploy.ParseInboundSpec(inb.ConfigJSON); pErr == nil && spec.PortEnd > inb.ListenPort {
-			portEnd = spec.PortEnd
+		protoTransport := proxydeploy.TransportForProtocol(inb.Protocol)
+		if spec, pErr := proxydeploy.ParseInboundSpec(inb.ConfigJSON); pErr == nil {
+			if spec.PortEnd > inb.ListenPort {
+				portEnd = spec.PortEnd
+			}
+			if et := spec.EffectiveTransport(); et != "" {
+				protoTransport = et
+			}
 		}
 		kept = append(kept, protocol.FirewallPortRule{
-			Proto:   proxydeploy.TransportForProtocol(inb.Protocol),
+			Proto:   protoTransport,
 			Port:    inb.ListenPort,
 			PortEnd: portEnd,
 			Action:  "accept",

@@ -8,7 +8,10 @@ SERVICE_FILE="/etc/systemd/system/omnipulse-master.service"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." 2>/dev/null && pwd || echo "${SCRIPT_DIR}")"
 VERSION="latest"
-SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.9}"
+SINGBOX_VERSION="${SINGBOX_VERSION:-1.14.13}"
+EASYTIER_VERSION="${EASYTIER_VERSION:-2.7.2}"
+CADDY_VERSION="${CADDY_VERSION:-2.11.9}"
+TSUBASA_VERSION="${TSUBASA_VERSION:-314.67}"
 ACTION="install"
 FORCE_REMOTE=0
 SYNC_DEPS=0
@@ -20,7 +23,7 @@ OmniPulse Master 本地安装 / 升级 / 卸载脚本
 用法:
   sudo bash scripts/install-master.sh                    # 安装（优先使用本地 dist/ 文件；无本地文件时自动拉取 Release）
   sudo bash scripts/install-master.sh --upgrade          # 从 GitHub Releases 拉取最新版升级（保留全部数据与配置）
-  sudo bash scripts/install-master.sh --sync-deps        # 同步/更新 dist/ 中第三方运行组件（如 sing-box 双架构）
+  sudo bash scripts/install-master.sh --sync-deps        # 同步/更新 dist/ 中第三方运行组件（sing-box / EasyTier / Caddy / Tsubasa 双架构）
   sudo bash scripts/install-master.sh --version v1.0.1   # 安装或升级到指定 Release 版本
   sudo bash scripts/install-master.sh --uninstall        # 卸载服务与二进制（默认保留 /opt/omnipulse/data 数据）
 USAGE
@@ -212,6 +215,104 @@ if command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
       merge_checksums "$SB_SUMS" "${BASE_DIR}/dist/checksums.sha256"
     fi
     rm -rf "$SB_TMP"
+  fi
+
+  # 显式 --sync-deps 时，同步补齐 EasyTier / Caddy / Tsubasa 双架构（带 SHA256 校验）
+  if [ "$SYNC_DEPS" -eq 1 ]; then
+    DEP_TMP="$(mktemp -d)"
+    DEP_SUMS="${DEP_TMP}/deps.sha256"
+    : > "$DEP_SUMS"
+
+    if command -v unzip >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then
+      echo "📦 正在同步 EasyTier v${EASYTIER_VERSION} (amd64 / arm64)..."
+      if curl -fL --retry 3 --connect-timeout 15 --max-time 60 -o "${DEP_TMP}/et.sums" "https://github.com/EasyTier/EasyTier/releases/download/v${EASYTIER_VERSION}/SHA256SUMS"; then
+        for ET_PAIR in "amd64:x86_64" "arm64:aarch64"; do
+          ET_GO="${ET_PAIR%%:*}"
+          ET_UP="${ET_PAIR##*:}"
+          ET_ZIP="easytier-linux-${ET_UP}-v${EASYTIER_VERSION}.zip"
+          ET_URL="https://github.com/EasyTier/EasyTier/releases/download/v${EASYTIER_VERSION}/${ET_ZIP}"
+          echo "   ↓ easytier-linux-${ET_GO}"
+          if curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${DEP_TMP}/${ET_ZIP}" "$ET_URL" \
+            && (cd "$DEP_TMP" && grep -E "[ *]${ET_ZIP}$" et.sums | sha256sum -c - >/dev/null); then
+            mkdir -p "${DEP_TMP}/et-${ET_GO}"
+            if command -v unzip >/dev/null 2>&1; then
+              unzip -qo "${DEP_TMP}/${ET_ZIP}" -d "${DEP_TMP}/et-${ET_GO}"
+            else
+              python3 -m zipfile -e "${DEP_TMP}/${ET_ZIP}" "${DEP_TMP}/et-${ET_GO}"
+            fi
+            ET_CORE="$(find "${DEP_TMP}/et-${ET_GO}" -type f -name easytier-core | head -n 1)"
+            ET_CLI="$(find "${DEP_TMP}/et-${ET_GO}" -type f -name easytier-cli | head -n 1)"
+            if [ -n "$ET_CORE" ]; then
+              install -m 0755 "$ET_CORE" "${BASE_DIR}/dist/easytier-linux-${ET_GO}.new"
+              mv -f "${BASE_DIR}/dist/easytier-linux-${ET_GO}.new" "${BASE_DIR}/dist/easytier-linux-${ET_GO}"
+              (cd "${BASE_DIR}/dist" && sha256sum "easytier-linux-${ET_GO}") >> "$DEP_SUMS"
+            fi
+            if [ -n "$ET_CLI" ]; then
+              install -m 0755 "$ET_CLI" "${BASE_DIR}/dist/easytier-cli-linux-${ET_GO}.new"
+              mv -f "${BASE_DIR}/dist/easytier-cli-linux-${ET_GO}.new" "${BASE_DIR}/dist/easytier-cli-linux-${ET_GO}"
+              (cd "${BASE_DIR}/dist" && sha256sum "easytier-cli-linux-${ET_GO}") >> "$DEP_SUMS"
+            fi
+          else
+            echo "   ⚠️  EasyTier (${ET_GO}) 拉取或校验失败，跳过" >&2
+          fi
+        done
+      fi
+    fi
+
+    echo "📦 正在同步 Caddy v${CADDY_VERSION} (amd64 / arm64)..."
+    if curl -fL --retry 3 --connect-timeout 15 --max-time 60 -o "${DEP_TMP}/caddy.sums" "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_checksums.txt"; then
+      for C_ARCH in amd64 arm64; do
+        C_TGZ="caddy_${CADDY_VERSION}_linux_${C_ARCH}.tar.gz"
+        C_URL="https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/${C_TGZ}"
+        echo "   ↓ caddy-linux-${C_ARCH}"
+        if curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${DEP_TMP}/${C_TGZ}" "$C_URL" \
+          && (cd "$DEP_TMP" && C_LINE="$(grep -E "[ *]${C_TGZ}$" caddy.sums | head -n 1)" && [ -n "$C_LINE" ] && {
+            C_HASH="$(printf '%s' "$C_LINE" | awk '{print $1}')"
+            if [ "${#C_HASH}" -eq 128 ]; then
+              printf '%s\n' "$C_LINE" | sha512sum -c - >/dev/null
+            else
+              printf '%s\n' "$C_LINE" | sha256sum -c - >/dev/null
+            fi
+          }); then
+          mkdir -p "${DEP_TMP}/caddy-${C_ARCH}"
+          tar -xzf "${DEP_TMP}/${C_TGZ}" -C "${DEP_TMP}/caddy-${C_ARCH}"
+          if [ -f "${DEP_TMP}/caddy-${C_ARCH}/caddy" ]; then
+            install -m 0755 "${DEP_TMP}/caddy-${C_ARCH}/caddy" "${BASE_DIR}/dist/caddy-linux-${C_ARCH}.new"
+            mv -f "${BASE_DIR}/dist/caddy-linux-${C_ARCH}.new" "${BASE_DIR}/dist/caddy-linux-${C_ARCH}"
+            (cd "${BASE_DIR}/dist" && sha256sum "caddy-linux-${C_ARCH}") >> "$DEP_SUMS"
+          fi
+        else
+          echo "   ⚠️  Caddy (${C_ARCH}) 拉取或校验失败，跳过" >&2
+        fi
+      done
+    fi
+
+    echo "📦 正在同步 Tsubasa v${TSUBASA_VERSION} (amd64 / arm64)..."
+    if curl -fL --retry 3 --connect-timeout 15 --max-time 60 -o "${DEP_TMP}/tsubasa.sums" "https://github.com/AFK-in-RL/tsubasa/releases/download/v${TSUBASA_VERSION}/SHA256SUMS-${TSUBASA_VERSION}"; then
+      for T_ARCH in amd64 arm64; do
+        T_TGZ="tsubasa-${TSUBASA_VERSION}-linux-${T_ARCH}.tar.gz"
+        T_URL="https://github.com/AFK-in-RL/tsubasa/releases/download/v${TSUBASA_VERSION}/${T_TGZ}"
+        echo "   ↓ tsubasa-tun-linux-${T_ARCH}"
+        if curl -fL --retry 3 --connect-timeout 15 --max-time 180 -o "${DEP_TMP}/${T_TGZ}" "$T_URL" \
+          && (cd "$DEP_TMP" && grep -E "[ *]${T_TGZ}$" tsubasa.sums | sha256sum -c - >/dev/null); then
+          mkdir -p "${DEP_TMP}/tsubasa-${T_ARCH}"
+          tar -xzf "${DEP_TMP}/${T_TGZ}" -C "${DEP_TMP}/tsubasa-${T_ARCH}"
+          T_BIN="$(find "${DEP_TMP}/tsubasa-${T_ARCH}" -type f -name tsubasa-tun | head -n 1)"
+          if [ -n "$T_BIN" ]; then
+            install -m 0755 "$T_BIN" "${BASE_DIR}/dist/tsubasa-tun-linux-${T_ARCH}.new"
+            mv -f "${BASE_DIR}/dist/tsubasa-tun-linux-${T_ARCH}.new" "${BASE_DIR}/dist/tsubasa-tun-linux-${T_ARCH}"
+            (cd "${BASE_DIR}/dist" && sha256sum "tsubasa-tun-linux-${T_ARCH}") >> "$DEP_SUMS"
+          fi
+        else
+          echo "   ⚠️  Tsubasa (${T_ARCH}) 拉取或校验失败，跳过" >&2
+        fi
+      done
+    fi
+
+    if [ -s "$DEP_SUMS" ]; then
+      merge_checksums "$DEP_SUMS" "${BASE_DIR}/dist/checksums.sha256"
+    fi
+    rm -rf "$DEP_TMP"
   fi
 fi
 

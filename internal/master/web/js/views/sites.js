@@ -1,5 +1,6 @@
 import { api, bindSecretReveal, closeModal, copyText, esc, navigateTo, scheduleFollowUpRefresh, showModal, syncHashRoute, toast } from '../api.js';
 import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js';
+import { openRuntimeKernelModal } from '../kernel_modal.js';
 import { bindHealthHoverPopover, renderAllSitesMonitorPage } from './health_popover.js';
 
 let sitesNodeID = '';
@@ -579,6 +580,7 @@ function renderSitesNodeList(container, rawNodes) {
       </div>
       <div class="btn-row">
         <span class="badge ${cachedCerts.length ? 'ok' : ''}">🔐 证书库 ${cachedCerts.length} 张</span>
+        <button class="btn sm" id="btnOpenCaddyMgr" title="检查 caddyserver/caddy 最新稳定版、SHA256 校验缓存并滚动热更新全部节点">⚡ Caddy 内核</button>
         <button class="btn sm" id="btnSitesListRef">↻ 刷新</button>
       </div>
     </div>
@@ -651,6 +653,18 @@ function renderSitesNodeList(container, rawNodes) {
   `;
   bindModuleNodesDrawer(container, 'sites', () => renderSitesView(container));
   container.querySelector('#btnSitesListRef').onclick = () => renderSitesView(container);
+  const caddyMgrBtn = container.querySelector('#btnOpenCaddyMgr');
+  if (caddyMgrBtn) {
+    caddyMgrBtn.onclick = () => openRuntimeKernelModal({
+      title: '⚡ Caddy 内核版本管理与热更新',
+      componentLabel: 'Caddy',
+      repoName: 'caddyserver/caddy',
+      versionEndpoint: '/api/sites/caddy/version',
+      upgradeEndpoint: '/api/sites/caddy/upgrade',
+      defaultFallback: '2.11.9',
+      onDone: () => renderSitesView(container),
+    });
+  }
 
   // Wire hover/touch-hold green/red dot popover + click-through to all-sites availability monitor
   const healthCard = container.querySelector('#sitesAllHealthCard');
@@ -790,6 +804,8 @@ function renderSitesNodeDetail(container, nv) {
         <a class="btn sm" data-nav href="/firewall/${encodeURIComponent(nv.node_id)}/ports">🛡️ 该机防火墙</a>
         ${caddyInstalled ? `<button class="btn sm primary" id="btnNewSite">＋ 新建网站</button>` : ''}
         ${nv.online && !caddyInstalled ? `<button class="btn sm primary" id="btnInstallCaddy">⬇ 安装 Caddy</button>` : ''}
+        ${nv.online && caddyInstalled ? `<button class="btn sm" id="btnUpgradeCaddy" title="从中枢 / 官方 checksums.txt 校验热更新 Caddy（自动备份 .bak 并通过 caddy validate，失败自动回滚）">⬆️ 热更 Caddy</button>` : ''}
+        ${nv.online && caddyInstalled ? `<button class="btn sm" id="btnRollbackCaddy" title="恢复上次备份的 caddy.bak 并重启">↩️ 回滚</button>` : ''}
         ${nv.online && caddyInstalled ? `<button class="btn sm danger" id="btnUninstallCaddy" title="停止 Caddy 并删除程序文件释放硬盘空间">🗑 卸载 Caddy</button>` : ''}
         <button class="btn sm" id="btnSiteRefresh">↻ 刷新</button>
       </div>
@@ -850,6 +866,39 @@ function renderSitesNodeDetail(container, nv) {
   const instBtn = container.querySelector('#btnInstallCaddy');
   if (instBtn) instBtn.onclick = doInstallCaddy;
 
+  const upCaddyBtn = container.querySelector('#btnUpgradeCaddy');
+  if (upCaddyBtn) {
+    upCaddyBtn.onclick = async () => {
+      const orig = upCaddyBtn.textContent;
+      upCaddyBtn.disabled = true; upCaddyBtn.textContent = '⏳ 热更自检中...';
+      try {
+        const res = await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/upgrade`, { method: 'POST', timeoutMs: 180000 });
+        toast(`Caddy 已热更至 ${res?.version || '最新版本'} 并通过配置校验`, 'ok');
+        await renderSitesView(container);
+        scheduleFollowUpRefresh('sites-upgrade', () => renderSitesView(container), [2000, 5000]);
+      } catch (err) {
+        upCaddyBtn.disabled = false; upCaddyBtn.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
+  const rbCaddyBtn = container.querySelector('#btnRollbackCaddy');
+  if (rbCaddyBtn) {
+    rbCaddyBtn.onclick = async () => {
+      if (!confirm('确定将该节点的 Caddy 回滚到上次备份的 caddy.bak 版本吗？')) return;
+      const orig = rbCaddyBtn.textContent;
+      rbCaddyBtn.disabled = true; rbCaddyBtn.textContent = '⏳ 回滚中...';
+      try {
+        const res = await api(`/api/sites/nodes/${encodeURIComponent(nv.node_id)}/rollback`, { method: 'POST' });
+        toast(`已回滚至 Caddy ${res?.version || ''}`, 'ok');
+        await renderSitesView(container);
+      } catch (err) {
+        rbCaddyBtn.disabled = false; rbCaddyBtn.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
+
   const uninstBtn = container.querySelector('#btnUninstallCaddy');
   if (uninstBtn) {
     uninstBtn.onclick = async () => {
@@ -880,7 +929,7 @@ function renderSitesNodeDetail(container, nv) {
           <div class="muted" style="font-size:12.5px;max-width:560px;line-height:1.6">
             未安装时不占任何 CPU / 内存 / 硬盘空间；点击下方按需安装后即可在此机器建站和编辑 Caddyfile（证书管理页可提前配置 Cloudflare Token 和泛域名证书）。
           </div>
-          <button class="btn primary" id="btnInstallCaddyHero" ${!nv.online ? 'disabled' : ''}>⬇ 在 ${esc(nv.alias || nv.node_id)} 安装 Caddy (v2.9.1)</button>
+          <button class="btn primary" id="btnInstallCaddyHero" ${!nv.online ? 'disabled' : ''}>⬇ 在 ${esc(nv.alias || nv.node_id)} 安装 Caddy (v2.11.9)</button>
         </div>
       `;
       const hero = svBody.querySelector('#btnInstallCaddyHero');

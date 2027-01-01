@@ -276,10 +276,15 @@ func (s *Server) handleMeshOverview(w http.ResponseWriter, r *http.Request) {
 	if v, ok, _ := s.store.GetKV("mesh_default_ip_mode"); ok && v != "" {
 		defIPMode = v
 	}
+	enableUDPFEC := false
+	if v, ok, _ := s.store.GetKV("mesh_enable_udp_fec"); ok && (v == "1" || strings.EqualFold(v, "true")) {
+		enableUDPFEC = true
+	}
 	wssCands, wssRelayNames := s.activeMeshWSSRelayCandidates()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"subnet":          subnet,
 		"default_ip_mode": defIPMode,
+		"enable_udp_fec":  enableUDPFEC,
 		"network_name":    netName,
 		"network_secret":  s.hub.ensureMeshSecret(),
 		"wss_relay_url":   s.hub.MeshWSSPublicURL(),
@@ -338,6 +343,7 @@ func (s *Server) handleMeshConfig(w http.ResponseWriter, r *http.Request) {
 		NetworkSecret string  `json:"network_secret"`
 		Subnet        string  `json:"subnet"`
 		DefaultIPMode string  `json:"default_ip_mode"`
+		EnableUDPFEC  *bool   `json:"enable_udp_fec,omitempty"`
 		WSSCustomURL  *string `json:"wss_custom_url,omitempty"`
 		MigrateIPAM   bool    `json:"migrate_ipam"`
 		MigrateManual bool    `json:"migrate_manual"`
@@ -373,6 +379,13 @@ func (s *Server) handleMeshConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if dm := strings.TrimSpace(req.DefaultIPMode); dm == "ipam" || dm == "dhcp" {
 		_ = s.store.SetKV("mesh_default_ip_mode", dm)
+	}
+	if req.EnableUDPFEC != nil {
+		if *req.EnableUDPFEC {
+			_ = s.store.SetKV("mesh_enable_udp_fec", "true")
+		} else {
+			_ = s.store.SetKV("mesh_enable_udp_fec", "false")
+		}
 	}
 	if strings.TrimSpace(req.NetworkName) != "" {
 		newNetName = strings.TrimSpace(req.NetworkName)
@@ -413,6 +426,32 @@ func (s *Server) handleMeshNodeAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch action {
+	case "upgrade":
+		ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+		defer cancel()
+		raw, err := s.callNodeJSONRPC(ctx, nodeID, "mesh", "upgrade", nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+
+	case "rollback":
+		ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+		defer cancel()
+		raw, err := s.callNodeJSONRPC(ctx, nodeID, "mesh", "rollback", nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+
 	case "uninstall":
 		if mn, err := s.store.GetMeshNode(nodeID); err == nil && mn != nil {
 			mn.Enabled = false

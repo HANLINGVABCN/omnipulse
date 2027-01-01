@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/HANLINGVABCN/omnipulse/internal/procadopt"
 )
 
 func TestParseTsubasaVersion(t *testing.T) {
@@ -63,20 +65,34 @@ func TestTsubasaInboundLifecycleAndSubscriptionIsolation(t *testing.T) {
 	if strings.Contains(joined, spec.Password) {
 		t.Fatalf("password leaked into CLI args: %s", joined)
 	}
-	for _, want := range []string{"-mode server", "-listen :45300-45307", "-tun tsub0", "-tun-addr 10.99.0.1/24", "-gateway", "-fec", "-streams", "-multi", "-conn-window 64M", "-obfs", "-obfs-prefix tls"} {
+	for _, want := range []string{"-mode server", "-listen :45300-45307", "-tun tsub0", "-tun-addr 10.99.0.1/24", "-gateway", "-fec", "-streams", "-multi", "-conn-window 64M", "-firewall=false", "-obfs", "-obfs-prefix tls"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args missing %q: %s", want, joined)
 		}
 	}
 
-	// ApplyInboundOptions preserves password, shifts port span, and validates extra_args
+	// Legacy v312.25 binary must NOT receive v313.05+ `-firewall` flag
+	args312, err := BuildTsubasaServerArgsForVersion(spec, "312.25")
+	if err != nil {
+		t.Fatalf("BuildTsubasaServerArgsForVersion(312.25): %v", err)
+	}
+	if strings.Contains(strings.Join(args312, " "), "-firewall") {
+		t.Fatalf("v312.25 args must not include -firewall: %v", args312)
+	}
+
+	// ApplyInboundOptions preserves password, shifts port span, and validates v314 options & extra_args
 	extra := "-mtu 1380 -fec-min 1"
 	obfsQuic := "quic"
+	lookSite := "www.bing.com:443"
+	manageFW := true
 	spec2, uri2, err := ApplyInboundOptions(spec, "牛马云LAX", "192.255.178.90", InboundOptions{
-		Port:       46000,
-		ObfsPrefix: &obfsQuic,
-		SNI:        "www.bing.com",
-		ExtraArgs:  &extra,
+		Port:             46000,
+		ObfsPrefix:       &obfsQuic,
+		TsubasaTransport: "auto",
+		LookSite:         &lookSite,
+		ManageFirewall:   &manageFW,
+		SNI:              "www.bing.com",
+		ExtraArgs:        &extra,
 	})
 	if err != nil {
 		t.Fatalf("ApplyInboundOptions: %v", err)
@@ -87,8 +103,21 @@ func TestTsubasaInboundLifecycleAndSubscriptionIsolation(t *testing.T) {
 	if spec2.ListenPort != 46000 || spec2.PortEnd != 46007 {
 		t.Fatalf("expected shifted 8-port range 46000-46007, got %d-%d", spec2.ListenPort, spec2.PortEnd)
 	}
-	if !strings.Contains(uri2, "look=quic") || !strings.Contains(uri2, "sni=www.bing.com") {
-		t.Fatalf("expected quic look URI, got %s", uri2)
+	if spec2.EffectiveTransport() != "both" {
+		t.Fatalf("expected EffectiveTransport()=both for auto, got %q", spec2.EffectiveTransport())
+	}
+	if !strings.Contains(uri2, "look=quic") || !strings.Contains(uri2, "sni=www.bing.com") || !strings.Contains(uri2, "transport=faketcp-auto") {
+		t.Fatalf("expected quic look + faketcp-auto URI, got %s", uri2)
+	}
+	args2, err := BuildTsubasaServerArgs(spec2)
+	if err != nil {
+		t.Fatalf("BuildTsubasaServerArgs(spec2): %v", err)
+	}
+	joined2 := strings.Join(args2, " ")
+	for _, want := range []string{"-firewall=true", "-transport auto", "-look-site www.bing.com:443"} {
+		if !strings.Contains(joined2, want) {
+			t.Fatalf("spec2 args missing %q: %s", want, joined2)
+		}
 	}
 
 	// Reject shell injection in extra_args
@@ -208,8 +237,8 @@ func TestTsubasaSidecarUpgradeAutoRollback(t *testing.T) {
 		t.Fatalf("write old mock: %v", err)
 	}
 
-	// Serve a broken v313.0 binary that prints -version OK but crashes immediately on start (flag mismatch)
-	badScript := []byte("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'tsubasa-tun 313.0 (wire protocol 3; go1.27.5 linux/amd64; fec avx2)'\n  exit 0\nfi\necho 'flag provided but not defined: -obfs-prefix' >&2\nexit 2\n")
+	// Serve a broken v314.67 binary that prints -version OK but fails -check / crashes on start
+	badScript := []byte("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'tsubasa-tun 314.67 (wire protocol 2; go1.27.5 linux/amd64; fec avx2)'\n  exit 0\nfi\necho 'flag provided but not defined: -obfs-prefix' >&2\nexit 2\n")
 	badSum := sha256.Sum256(badScript)
 	badHex := hex.EncodeToString(badSum[:])
 	remoteName := fmt.Sprintf("tsubasa-tun-linux-%s", runtime.GOARCH)
@@ -260,8 +289,86 @@ func TestTsubasaSidecarUpgradeAutoRollback(t *testing.T) {
 	if !strings.Contains(string(restored), "312.25") {
 		t.Fatalf("expected disk binary restored to 312.25")
 	}
-	// Verify sidecar is running again with rolled-back binary!
+	// Verify sidecar is running again with rolled-back binary (when rolled back from -check before stop, old running flag stays intact)!
 	if snap := sc.Snapshot(); !snap.Running {
 		t.Fatalf("expected sidecar running after rollback, got %+v", snap)
+	}
+}
+
+func TestTsubasaSidecarSIGHUPZeroDowntimeUpgrade(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only SIGHUP upgrade test")
+	}
+	dataDir := t.TempDir()
+	binDir := filepath.Join(dataDir, "bin")
+	_ = os.MkdirAll(binDir, 0755)
+	dst := filepath.Join(binDir, "tsubasa-tun")
+	hupMarker := filepath.Join(dataDir, "got_sighup")
+
+	// Mock v314.03 binary that traps SIGHUP (simulating anew zero-downtime handoff without exiting)
+	// Use `sleep 1 & wait` so POSIX /bin/sh (dash) interrupts wait and executes the HUP trap immediately.
+	oldScript := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'tsubasa-tun 314.03 (wire protocol 2; go1.27.5 linux/amd64; fec avx2)'\n  exit 0\nfi\nif [ \"$1\" = \"-check\" ]; then\n  exit 0\nfi\ntrap 'touch %s' HUP\nwhile true; do sleep 1 & wait; done\n", hupMarker)
+	if err := os.WriteFile(dst, []byte(oldScript), 0755); err != nil {
+		t.Fatalf("write old mock: %v", err)
+	}
+
+	newScript := []byte("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'tsubasa-tun 314.67 (wire protocol 2; go1.27.5 linux/amd64; fec avx2)'\n  exit 0\nfi\nif [ \"$1\" = \"-check\" ]; then\n  exit 0\nfi\nsleep 30\n")
+	newSum := sha256.Sum256(newScript)
+	newHex := hex.EncodeToString(newSum[:])
+	remoteName := fmt.Sprintf("tsubasa-tun-linux-%s", runtime.GOARCH)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dl/checksums.sha256":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", newHex, remoteName)
+		case "/dl/" + remoteName:
+			_, _ = w.Write(newScript)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sc := NewTsubasaSidecar(dataDir, nil)
+	sc.preflightDelay = 300 * time.Millisecond
+	sc.SetMasterFetch(srv.URL, "", true)
+	defer sc.Stop()
+
+	spec := InboundSpec{
+		Protocol:   "tsubasa",
+		ListenPort: 45300,
+		PortEnd:    45307,
+		Password:   "testpass",
+		TunAddr:    "10.99.0.1/24",
+		ConnWindow: "64M",
+		ObfsPrefix: "tls",
+	}
+	args, _ := BuildTsubasaServerArgsForVersion(spec, "314.03")
+	cfgHash := procadopt.HashStrings(append([]string{spec.Password}, args...)...)
+	sc.mu.Lock()
+	sc.lastSpec = &spec
+	if err := sc.startLocked(dst, args, spec.Password, cfgHash, "st"); err != nil {
+		sc.mu.Unlock()
+		t.Fatalf("start old mock: %v", err)
+	}
+	origPID := sc.cmd.Process.Pid
+	sc.mu.Unlock()
+
+	time.Sleep(150 * time.Millisecond)
+	info, err := sc.UpgradeAndVerify(context.Background())
+	if err != nil {
+		t.Fatalf("SIGHUP upgrade failed: %v", err)
+	}
+	if info.Version != "314.67" {
+		t.Fatalf("expected upgraded version 314.67, got %q", info.Version)
+	}
+	if _, err := os.Stat(hupMarker); err != nil {
+		t.Fatalf("expected SIGHUP delivered to running PID %d: %v", origPID, err)
+	}
+	sc.mu.Lock()
+	samePID := sc.cmd != nil && sc.cmd.Process != nil && sc.cmd.Process.Pid == origPID
+	sc.mu.Unlock()
+	if !samePID {
+		t.Fatalf("expected PID %d preserved across zero-downtime SIGHUP upgrade", origPID)
 	}
 }

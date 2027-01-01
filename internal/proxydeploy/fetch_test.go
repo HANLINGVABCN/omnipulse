@@ -13,7 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 func buildTestTarGz(t *testing.T, entries []struct {
@@ -175,5 +177,121 @@ func TestExtractSingBoxTarGzRejectsSymlinkAndMissingBinary(t *testing.T) {
 	}
 	if _, err := os.Stat(dst); !os.IsNotExist(err) {
 		t.Fatalf("expected no output file created on rejected archive")
+	}
+}
+
+func TestParseSingBoxVersion(t *testing.T) {
+	info := ParseSingBoxVersion("sing-box version 1.14.13\n\nEnvironment: go1.27.5 linux/amd64\n")
+	if info.Version != "1.14.13" {
+		t.Fatalf("got version %q, want 1.14.13", info.Version)
+	}
+}
+
+func TestDownloadOfficialSingBoxSHA256Verification(t *testing.T) {
+	sbBin := []byte("#!/bin/sh\necho 'sing-box version 1.14.13'\n")
+	tarBytes := buildTestTarGz(t, []struct {
+		name     string
+		body     []byte
+		typeflag byte
+		linkname string
+	}{
+		{name: "sing-box-1.14.13-linux-amd64/sing-box", body: sbBin},
+	})
+	sum := sha256.Sum256(tarBytes)
+	goodHex := hex.EncodeToString(sum[:])
+
+	tamper := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/SagerNet/sing-box/releases/tags/v1.14.13":
+			digest := goodHex
+			if tamper {
+				digest = strings.Repeat("0", 64)
+			}
+			_, _ = fmt.Fprintf(w, `{"tag_name":"v1.14.13","assets":[{"name":"sing-box-1.14.13-linux-amd64.tar.gz","digest":"sha256:%s"}]}`, digest)
+		case "/v1.14.13/sing-box-1.14.13-linux-amd64.tar.gz":
+			_, _ = w.Write(tarBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	origAPI := singboxGitHubAPIBase
+	origRel := singboxReleaseBaseURL
+	singboxGitHubAPIBase = srv.URL
+	singboxReleaseBaseURL = srv.URL
+	defer func() {
+		singboxGitHubAPIBase = origAPI
+		singboxReleaseBaseURL = origRel
+	}()
+
+	dst := filepath.Join(t.TempDir(), "sing-box")
+	if _, err := DownloadOfficialSingBox(context.Background(), "1.14.13", "amd64", dst); err != nil {
+		t.Fatalf("valid sing-box download failed: %v", err)
+	}
+	if got, _ := os.ReadFile(dst); !bytes.Equal(got, sbBin) {
+		t.Fatalf("sing-box binary mismatch")
+	}
+
+	tamper = true
+	dstBad := filepath.Join(t.TempDir(), "sing-box-bad")
+	if _, err := DownloadOfficialSingBox(context.Background(), "1.14.13", "amd64", dstBad); err == nil {
+		t.Fatalf("expected SHA256 mismatch error")
+	}
+	if _, err := os.Stat(dstBad); err == nil {
+		t.Fatalf("tampered sing-box should not be installed")
+	}
+}
+
+func TestSingBoxUpgradeCheckAutoRollback(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only upgrade rollback test")
+	}
+	dataDir := t.TempDir()
+	binDir := filepath.Join(dataDir, "bin")
+	sbDir := filepath.Join(dataDir, "singbox")
+	_ = os.MkdirAll(binDir, 0755)
+	_ = os.MkdirAll(sbDir, 0755)
+	dst := filepath.Join(binDir, "sing-box")
+	_ = os.WriteFile(filepath.Join(sbDir, "config.json"), []byte(`{"inbounds":[]}`), 0600)
+
+	oldScript := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo 'sing-box version 1.14.9'\n  exit 0\nfi\nexit 0\n"
+	if err := os.WriteFile(dst, []byte(oldScript), 0755); err != nil {
+		t.Fatalf("write old mock: %v", err)
+	}
+
+	// New binary prints version OK, but fails `sing-box check -c ...`
+	badScript := []byte("#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo 'sing-box version 1.14.13'\n  exit 0\nfi\nif [ \"$1\" = \"check\" ]; then\n  echo 'FATAL decode config: invalid field' >&2\n  exit 1\nfi\nexit 0\n")
+	badSum := sha256.Sum256(badScript)
+	badHex := hex.EncodeToString(badSum[:])
+	remoteName := fmt.Sprintf("sing-box-linux-%s", runtime.GOARCH)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dl/checksums.sha256":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", badHex, remoteName)
+		case "/dl/" + remoteName:
+			_, _ = w.Write(badScript)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(dataDir, nil)
+	mgr.preflightDelay = 200 * time.Millisecond
+	mgr.SetMasterFetch(srv.URL, "", true)
+
+	info, err := mgr.UpgradeSingBox(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "自动回滚") {
+		t.Fatalf("expected auto-rollback error, got info=%+v err=%v", info, err)
+	}
+	if info.Version != "1.14.9" {
+		t.Fatalf("expected rolled-back version 1.14.9, got %q", info.Version)
+	}
+	restored, _ := os.ReadFile(dst)
+	if !strings.Contains(string(restored), "1.14.9") {
+		t.Fatalf("expected disk binary restored to 1.14.9")
 	}
 }

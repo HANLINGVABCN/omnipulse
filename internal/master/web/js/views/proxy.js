@@ -1,5 +1,6 @@
 import { api, closeModal, copyText, esc, fmtBytes, navigateTo, renderIPHealthBadges, showModal, syncHashRoute, toast } from '../api.js';
 import { bindModuleNodesDrawer, partitionNodesForModule, renderModuleNodesDrawer } from '../capabilities.js';
+import { openRuntimeKernelModal } from '../kernel_modal.js';
 import { renderQRSvg } from '../qrcode.js';
 import { renderCustomProxyEditorView, renderCustomProxyManagerView } from './proxy_custom.js';
 import { bindHealthHoverPopover, renderAllProxiesMonitorPage } from './health_popover.js';
@@ -141,7 +142,8 @@ function renderEnvBadges(sm, natRange, natCfg = null, publicIPv6 = '') {
       badges.push(`<span class="badge">非 root (端口 >1024)</span>`);
     }
     if (sm.has_singbox) {
-      badges.push(`<span class="badge ok">sing-box 已安装</span>`);
+      const sbVer = sm.singbox_version ? ` (v${sm.singbox_version})` : '';
+      badges.push(`<span class="badge ok mono">sing-box 已安装${esc(sbVer)}</span>`);
     } else {
       badges.push(`<span class="badge">sing-box 未安装 (0占用)</span>`);
     }
@@ -302,6 +304,7 @@ function getProtoBadge(protoID) {
     case 'ss2022': return `<span class="badge">轻量极速</span>`;
     case 'vmess_ws': return `<span class="badge">可套 CDN</span>`;
     case 'trojan': return `<span class="badge">兼容性好</span>`;
+    case 'anytls': return `<span class="badge accent">动态填充抗指纹</span>`;
     case 'socks5': return `<span class="badge warn">无加密</span>`;
     case 'tsubasa': return `<span class="badge accent">FEC 抗丢包</span>`;
     default: return '';
@@ -316,6 +319,7 @@ function getProtoPlainDesc(p) {
     case 'ss2022': return '纯加密高速隧道，无需填任何域名或证书';
     case 'vmess_ws': return '兼容老客户端，支持套 Cloudflare CDN 中转';
     case 'trojan': return '标准 HTTPS 伪装，全平台客户端兼容性最好';
+    case 'anytls': return 'sing-box 原生动态填充 TLS 代理，抗 TLS-in-TLS 长度特征（支持 Mihomo / sing-box）';
     case 'socks5': return '标准带账号密码的代理入口（无 TLS 加密）';
     case 'tsubasa': return '独立进程 FEC 抗丢包 + 多路径 UDP 隧道（需 root + TUN，适配 Yamabiko 客户端）';
     default: return p.description || '';
@@ -514,6 +518,28 @@ function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
       `;
     }
 
+    case 'anytls': {
+      const fp = spec.fingerprint || 'chrome';
+      return `
+        <div class="proxy-row-2">
+          ${portField}
+          <div class="proxy-field">
+            <label><span>客户端指纹</span><span class="proxy-field-tag">默认 Chrome</span></label>
+            <select class="input proxy-mini-input proto-fp-select" data-proto="${esc(p.id)}" ${dis}>
+              <option value="chrome" ${fp === 'chrome' ? 'selected' : ''}>Chrome（推荐默认）</option>
+              <option value="firefox" ${fp === 'firefox' ? 'selected' : ''}>Firefox</option>
+              <option value="safari" ${fp === 'safari' ? 'selected' : ''}>Safari</option>
+              <option value="ios" ${fp === 'ios' ? 'selected' : ''}>iOS</option>
+              <option value="edge" ${fp === 'edge' ? 'selected' : ''}>Edge</option>
+              <option value="random" ${fp === 'random' ? 'selected' : ''}>Random 随机</option>
+            </select>
+          </div>
+        </div>
+        ${renderCertDomainPair(p.id, spec, siteCerts, locked)}
+        <div class="proxy-hint">💡 sing-box 1.12+ 原生 AnyTLS 协议，默认启用官方动态 Padding 策略；支持 Mihomo / sing-box 客户端。</div>
+      `;
+    }
+
     case 'socks5': {
       return `
         <div class="callout-warn" style="margin:0;padding:7px 10px;font-size:11.5px">
@@ -531,6 +557,9 @@ function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
       const tunAddr = spec.tun_addr || '10.99.0.1/24';
       const connWin = spec.conn_window || '64M';
       const obfsPref = spec.obfs_prefix || 'tls';
+      const tsubTr = spec.tsubasa_transport || 'udp';
+      const lookSite = spec.look_site || '';
+      const manageFW = !!spec.manage_firewall;
       const maxRate = spec.max_rate || '';
       const extraArgs = spec.extra_args || '';
       const prt = natCtx.proxyRuntime || {};
@@ -586,8 +615,22 @@ function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
           </div>
         </div>
         <details class="proxy-adv-box">
-          <summary>高级参数（TUN 网段 / 限速 / 上游新参数透传）</summary>
+          <summary>高级参数（Fake-TCP 传输 / QUIC 回落 / 防火墙模式 / TUN / 限速 / 参数透传）</summary>
           <div class="proxy-adv-body">
+            <div class="proxy-row-2">
+              <div class="proxy-field">
+                <label><span>底层传输模式 (-transport)</span><span class="proxy-field-tag">v314+</span></label>
+                <select class="input proxy-mini-input proto-tsubasa-transport" data-proto="${esc(p.id)}" ${tDis}>
+                  <option value="udp" ${tsubTr === 'udp' ? 'selected' : ''}>纯 UDP（默认 · 最高性能）</option>
+                  <option value="auto" ${tsubTr === 'auto' ? 'selected' : ''}>UDP + Fake-TCP 自动择优 (auto · 防 UDP 限速)</option>
+                  <option value="faketcp" ${tsubTr === 'faketcp' ? 'selected' : ''}>纯 Fake-TCP (faketcp · 仅限阻断 UDP 环境)</option>
+                </select>
+              </div>
+              <div class="proxy-field">
+                <label><span>QUIC 主动探测回落 (-look-site)</span><span class="proxy-field-tag">可选</span></label>
+                <input class="input mono proxy-mini-input proto-tsubasa-looksite" data-proto="${esc(p.id)}" value="${esc(lookSite)}" placeholder="例如 www.bing.com:443（留空默认）" ${tDis}>
+              </div>
+            </div>
             <div class="proxy-row-2">
               <div class="proxy-field">
                 <label><span>TUN 虚拟网段 (-tun-addr)</span><span class="proxy-field-tag">tsub0</span></label>
@@ -599,9 +642,15 @@ function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
               </div>
             </div>
             <div class="proxy-field">
+              <label class="proxy-toggle-tile" title="默认关闭 (-firewall=false)：由 OmniPulse 防火墙严格按端口段管控；开启后允许 tsubasa-tun v313+ 自建 nftables 规则并动态借用 64 个空闲 UDP 端口（10000-32767）">
+                <input type="checkbox" class="proto-tsubasa-managefw" data-proto="${esc(p.id)}" ${manageFW ? 'checked' : ''} ${tDis}>
+                <span>允许 Tsubasa 自管 nftables 规则与空闲 UDP 端口导流（默认关闭，推荐保持由 OmniPulse 防火墙管控）</span>
+              </label>
+            </div>
+            <div class="proxy-field">
               <label><span>透传附加 CLI 参数</span><span class="proxy-field-tag">兼容上游高频更新</span></label>
               <input class="input mono proxy-mini-input proto-tsubasa-extra" data-proto="${esc(p.id)}" value="${esc(extraArgs)}" placeholder="例如：-mtu 1380 -fec-min 1（直接透传给 tsubasa-tun）" ${tDis}>
-              <div class="proxy-hint">上游新增参数无需等面板发版，可在此直接透传；防火墙已自动按 UDP 端口段联动放行。</div>
+              <div class="proxy-hint">上游新增参数无需等面板发版，可在此直接透传；防火墙已按所选传输模式自动放行对应端口段。</div>
             </div>
           </div>
         </details>
@@ -650,7 +699,7 @@ function collectProtocolPayload(container, proto, transport, natCtx) {
     }
   }
 
-  if (proto === 'vless_reality') {
+  if (proto === 'vless_reality' || proto === 'anytls') {
     const fpSel = container.querySelector(`.proto-fp-select[data-proto="${proto}"]`);
     if (fpSel) payload.fingerprint = fpSel.value;
   } else if (proto === 'hysteria2') {
@@ -706,6 +755,12 @@ function collectProtocolPayload(container, proto, transport, natCtx) {
     if (winEl && winEl.value.trim()) payload.conn_window = winEl.value.trim();
     const obfsEl = container.querySelector(`.proto-tsubasa-obfs[data-proto="${proto}"]`);
     if (obfsEl) payload.obfs_prefix = obfsEl.value;
+    const trEl = container.querySelector(`.proto-tsubasa-transport[data-proto="${proto}"]`);
+    if (trEl && trEl.value.trim()) payload.tsubasa_transport = trEl.value.trim();
+    const lsEl = container.querySelector(`.proto-tsubasa-looksite[data-proto="${proto}"]`);
+    if (lsEl) payload.look_site = lsEl.value.trim();
+    const mfwEl = container.querySelector(`.proto-tsubasa-managefw[data-proto="${proto}"]`);
+    if (mfwEl) payload.manage_firewall = !!mfwEl.checked;
     const mrEl = container.querySelector(`.proto-tsubasa-maxrate[data-proto="${proto}"]`);
     if (mrEl) payload.max_rate = mrEl.value.trim();
     const exEl = container.querySelector(`.proto-tsubasa-extra[data-proto="${proto}"]`);
@@ -735,7 +790,7 @@ async function openTsubasaKernelModal(onDone) {
     try {
       const st = await api(`/api/proxy/tsubasa/version${checkRemote ? '?check_remote=1' : ''}`);
       const remote = st.remote || null;
-      const defaultVer = remote?.version || st.cached_version || st.default_version || '312.25';
+      const defaultVer = remote?.version || st.cached_version || st.default_version || '314.67';
       const nodesList = Array.isArray(st.nodes) ? st.nodes : [];
       const b64 = st.binaries?.amd64 || {};
       const barm = st.binaries?.arm64 || {};
@@ -908,6 +963,7 @@ async function renderProxyNodeList(container, ctx, customNav) {
       </div>
       <div class="btn-row" style="flex-wrap:wrap">
         <button class="btn sm accent" id="btnOpenCustomProxy" title="自由拖拽编排多套自定义订阅、导入外部代理、搭建链式代理并选机测速">🧩 自定义节点链接</button>
+        <button class="btn sm" id="btnOpenSingBoxMgr" title="检查 SagerNet/sing-box 最新稳定版、SHA256 校验缓存并滚动热更新全部节点">⚡ sing-box 内核</button>
         <button class="btn sm" id="btnOpenTsubasaMgr" title="检查 AFK-in-RL/tsubasa 最新版、SHA256 校验缓存并滚动热更新全部节点">⚡ Tsubasa 内核</button>
         <button class="btn sm primary" id="btnSubCleanB64" title="自动过滤 Google 送中/CN 锁定节点">复制纯净 Base64 订阅</button>
         <button class="btn sm primary" id="btnSubCleanClash" title="自动过滤 Google 送中/CN 锁定节点">复制纯净 Clash 订阅</button>
@@ -981,6 +1037,15 @@ async function renderProxyNodeList(container, ctx, customNav) {
   bindModuleNodesDrawer(container, 'proxy_deploy', () => renderProxyNodeList(container, ctx, customNav));
 
   document.getElementById('btnOpenCustomProxy').onclick = () => customNav.openCustomManager();
+  document.getElementById('btnOpenSingBoxMgr').onclick = () => openRuntimeKernelModal({
+    title: '⚡ sing-box 内核版本管理与热更新',
+    componentLabel: 'sing-box',
+    repoName: 'SagerNet/sing-box',
+    versionEndpoint: '/api/proxy/singbox/version',
+    upgradeEndpoint: '/api/proxy/singbox/upgrade',
+    defaultFallback: '1.14.13',
+    onDone: () => renderProxyNodeList(container, ctx, customNav),
+  });
   document.getElementById('btnOpenTsubasaMgr').onclick = () => openTsubasaKernelModal(() => renderProxyNodeList(container, ctx, customNav));
   document.getElementById('btnSubCleanB64').onclick = () => copyText(sub.clean_base64 || sub.base64 || '');
   document.getElementById('btnSubCleanClash').onclick = () => copyText(sub.clean_clash || sub.clash || '');
@@ -1377,6 +1442,8 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       <span class="badge ok" title="sing-box 已内置拦截内网/EasyTier(10.66.0.0/16)/云元数据与 BitTorrent 流量">🛡️ 内网隔离 + 防 BT 路由</span>
       ${sm && sm.mem_total ? `<span class="muted mono">内存 ${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} · ${sm.cpu_cores || 1} 核</span>` : ''}
       <div class="btn-row" style="margin-left:auto">
+        ${sm?.has_singbox && !locked ? `<button id="btnNodeSingboxUpgrade" class="btn sm" title="从中枢 / 官方拉取最新 sing-box（自动备份 .bak 并运行 sing-box check，失败自动回滚）">⬆️ 热更 sing-box</button>` : ''}
+        ${sm?.has_singbox && !locked ? `<button id="btnNodeSingboxRollback" class="btn sm" title="恢复 sing-box.bak 并重启">↩️ 回滚</button>` : ''}
         ${sm?.has_singbox && !locked ? `<button id="btnUninstallSingbox" class="btn sm danger" title="停止 sing-box 代理并删除程序文件释放约 79MB 硬盘">🗑 卸载 sing-box</button>` : ''}
         ${sm?.has_tsubasa && !locked ? `<button id="btnUninstallTsubasa" class="btn sm danger" title="停止 Tsubasa 隧道并删除 tsubasa-tun 程序与备份文件，同步撤销防火墙 UDP 端口段">🗑 卸载 Tsubasa</button>` : ''}
         <button id="btnEditNatRange" class="btn sm">⚙️ NAT 入口与端口映射</button>
@@ -2036,6 +2103,49 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
   container.querySelectorAll('.proto-copy').forEach(btn => {
     btn.onclick = () => copyText(btn.dataset.uri);
   });
+
+  const btnSBUp = document.getElementById('btnNodeSingboxUpgrade');
+  if (btnSBUp) {
+    btnSBUp.onclick = async () => {
+      const orig = btnSBUp.textContent;
+      btnSBUp.disabled = true;
+      btnSBUp.textContent = '⏳ 热更自检中...';
+      try {
+        const res = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/singbox/upgrade`, {
+          method: 'POST',
+          timeoutMs: 180000,
+        });
+        const inf = res?.info || {};
+        toast(`sing-box 内核已热更至 v${inf.version || '?'} 并通过配置自检`, 'ok');
+        renderProxyView(container, ctx);
+      } catch (err) {
+        btnSBUp.disabled = false;
+        btnSBUp.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
+  const btnSBRb = document.getElementById('btnNodeSingboxRollback');
+  if (btnSBRb) {
+    btnSBRb.onclick = async () => {
+      if (!confirm('确定将该节点的 sing-box 回滚到上次备份的 .bak 版本吗？')) return;
+      const orig = btnSBRb.textContent;
+      btnSBRb.disabled = true;
+      btnSBRb.textContent = '⏳ 回滚中...';
+      try {
+        const res = await api(`/api/proxy/nodes/${encodeURIComponent(nodeID)}/singbox/rollback`, {
+          method: 'POST',
+        });
+        const inf = res?.info || {};
+        toast(`已回滚至 sing-box v${inf.version || '?'}`, 'ok');
+        renderProxyView(container, ctx);
+      } catch (err) {
+        btnSBRb.disabled = false;
+        btnSBRb.textContent = orig;
+        toast(err.message, 'err');
+      }
+    };
+  }
 
   const btnTsubUp = document.getElementById('btnNodeTsubasaUpgrade');
   if (btnTsubUp) {

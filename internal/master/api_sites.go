@@ -1473,6 +1473,38 @@ func (s *Server) handleSitesNodeAction(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(raw)
 
+	case "upgrade", "rollback":
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if _, ok := s.checkProtectedLock(w, nodeID); !ok {
+			return
+		}
+		method := "upgrade_caddy"
+		timeout := 180 * time.Second
+		if sub == "rollback" {
+			method = "rollback_caddy"
+			timeout = 35 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		raw, err := s.callNodeJSONRPC(ctx, nodeID, "sites", method, nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		var uRes struct {
+			Version string `json:"version"`
+		}
+		_ = json.Unmarshal(raw, &uRes)
+		if uRes.Version != "" {
+			s.hub.PatchNodeSiteInstalled(nodeID, true, uRes.Version)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+
 	case "logs":
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

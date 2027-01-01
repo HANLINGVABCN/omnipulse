@@ -819,6 +819,10 @@ func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
 			ipMode = "ipam"
 		}
 	}
+	enableUDPFEC := false
+	if v, ok, _ := h.store.GetKV("mesh_enable_udp_fec"); ok && (v == "1" || strings.EqualFold(v, "true")) {
+		enableUDPFEC = true
+	}
 	return &protocol.MeshAgentConfig{
 		Enabled:       mn.Enabled,
 		NetworkName:   netName,
@@ -830,6 +834,7 @@ func (h *Hub) buildMeshAgentConfig(nodeID string) *protocol.MeshAgentConfig {
 		ListenPort:    mn.ListenPort,
 		WSListenPort:  wsListenPort,
 		StealthRelay:  stealth,
+		EnableUDPFEC:  enableUDPFEC,
 		RelayPeers:    relays,
 		PortForwards:  mn.PortForwards,
 	}

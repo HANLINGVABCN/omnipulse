@@ -6,7 +6,7 @@ import (
 	utls "github.com/refraction-networking/utls"
 )
 
-// Persona represents a coherent, authentic 2026 browser identity where
+// Persona represents a coherent, authentic modern browser identity where
 // TLS ClientHello, User-Agent, Platform, and Client Hints all strictly match.
 type Persona struct {
 	ID            string
@@ -19,65 +19,65 @@ type Persona struct {
 	ClientHelloID utls.ClientHelloID
 }
 
-// DefaultPersonas contains realistic, internally consistent modern browser profiles.
-// Explicitly avoids outdated Win7 / Chrome 109 / impossible macOS 10.12 + Safari 15.6 Franken-UAs.
+// DefaultPersonas contains realistic, internally consistent modern (2026/2027) browser profiles.
+// Explicitly avoids outdated Win7 / legacy Chrome / impossible OS + Safari Franken-UAs.
 var DefaultPersonas = []Persona{
 	{
-		ID:            "chrome-135-win11",
+		ID:            "chrome-159-win11",
 		Family:        "chrome",
 		Platform:      "windows",
-		UserAgent:     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36",
-		SecCHUA:       `"Google Chrome";v="135", "Not-A.Brand";v="8", "Chromium";v="135"`,
+		UserAgent:     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+		SecCHUA:       `"Google Chrome";v="159", "Not-A.Brand";v="8", "Chromium";v="159"`,
 		SecCHUAMobile: "?0",
 		SecCHUAPlat:   `"Windows"`,
 		ClientHelloID: utls.HelloChrome_Auto,
 	},
 	{
-		ID:            "chrome-134-macos15",
+		ID:            "chrome-158-macos",
 		Family:        "chrome",
 		Platform:      "macos",
-		UserAgent:     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
-		SecCHUA:       `"Google Chrome";v="134", "Not:A-Brand";v="24", "Chromium";v="134"`,
+		UserAgent:     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+		SecCHUA:       `"Google Chrome";v="158", "Not:A-Brand";v="24", "Chromium";v="158"`,
 		SecCHUAMobile: "?0",
 		SecCHUAPlat:   `"macOS"`,
 		ClientHelloID: utls.HelloChrome_Auto,
 	},
 	{
-		ID:            "chrome-135-android15",
+		ID:            "chrome-159-android16",
 		Family:        "chrome",
 		Platform:      "android",
-		UserAgent:     "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36",
-		SecCHUA:       `"Google Chrome";v="135", "Not-A.Brand";v="8", "Chromium";v="135"`,
+		UserAgent:     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36",
+		SecCHUA:       `"Google Chrome";v="159", "Not-A.Brand";v="8", "Chromium";v="159"`,
 		SecCHUAMobile: "?1",
 		SecCHUAPlat:   `"Android"`,
 		ClientHelloID: utls.HelloChrome_Auto,
 	},
 	{
-		ID:            "safari-18-macos15",
+		ID:            "safari-27-macos",
 		Family:        "safari",
 		Platform:      "macos",
-		UserAgent:     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15",
+		UserAgent:     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15",
 		ClientHelloID: utls.HelloSafari_Auto,
 	},
 	{
-		ID:            "safari-18-ios18",
+		ID:            "safari-27-ios",
 		Family:        "safari",
 		Platform:      "ios",
-		UserAgent:     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+		UserAgent:     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Mobile/15E148 Safari/604.1",
 		ClientHelloID: utls.HelloSafari_Auto,
 	},
 	{
-		ID:            "firefox-136-win11",
+		ID:            "firefox-162-win11",
 		Family:        "firefox",
 		Platform:      "windows",
-		UserAgent:     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0",
+		UserAgent:     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:162.0) Gecko/20100101 Firefox/162.0",
 		ClientHelloID: utls.HelloFirefox_Auto,
 	},
 	{
-		ID:            "firefox-136-macos15",
+		ID:            "firefox-162-macos",
 		Family:        "firefox",
 		Platform:      "macos",
-		UserAgent:     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:136.0) Gecko/20100101 Firefox/136.0",
+		UserAgent:     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:162.0) Gecko/20100101 Firefox/162.0",
 		ClientHelloID: utls.HelloFirefox_Auto,
 	},
 }

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	DefaultTsubasaVersion   = "312.25"
+	DefaultTsubasaVersion   = "314.67"
 	tsubasaMaxBinaryBytes   = 80 << 20
 	tsubasaMaxArchiveBytes  = 100 << 20
 	defaultTsubasaRepo      = "AFK-in-RL/tsubasa"

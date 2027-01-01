@@ -236,7 +236,7 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 					if resp.OK && req.Method == "uninstall_caddy" {
 						a.updateCachedHubConfig(func(c *cachedHubConfig) { c.SiteConfig = nil })
 					}
-					if resp.OK && (req.Method == "install_caddy" || req.Method == "uninstall_caddy") {
+					if resp.OK && (req.Method == "install_caddy" || req.Method == "uninstall_caddy" || req.Method == "upgrade_caddy" || req.Method == "rollback_caddy") {
 						go func() { _ = a.sendHeartbeat() }()
 					}
 				} else {
@@ -346,6 +346,44 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 							}
 						}
 					}
+				} else if req.Method == "singbox_upgrade" && a.proxyMgr != nil {
+					if a.isProtectedLocked() {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "节点已开启高敏保护锁，拒绝热更 sing-box 内核"}
+					} else {
+						uCtx, uCancel := context.WithTimeout(ctx, 180*time.Second)
+						info, uErr := a.proxyMgr.UpgradeSingBox(uCtx)
+						uCancel()
+						go func() { _ = a.sendHeartbeat() }()
+						if uErr != nil {
+							resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: uErr.Error()}
+						} else {
+							outBytes, _ := json.Marshal(map[string]any{"ok": true, "info": info})
+							resp = protocol.RPCResponsePayload{
+								RequestID:  req.RequestID,
+								OK:         true,
+								BodyBase64: base64.StdEncoding.EncodeToString(outBytes),
+							}
+						}
+					}
+				} else if req.Method == "singbox_rollback" && a.proxyMgr != nil {
+					if a.isProtectedLocked() {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "节点已开启高敏保护锁，拒绝回滚 sing-box 内核"}
+					} else {
+						rCtx, rCancel := context.WithTimeout(ctx, 30*time.Second)
+						info, rErr := a.proxyMgr.RollbackSingBox(rCtx)
+						rCancel()
+						go func() { _ = a.sendHeartbeat() }()
+						if rErr != nil {
+							resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: rErr.Error()}
+						} else {
+							outBytes, _ := json.Marshal(map[string]any{"ok": true, "info": info})
+							resp = protocol.RPCResponsePayload{
+								RequestID:  req.RequestID,
+								OK:         true,
+								BodyBase64: base64.StdEncoding.EncodeToString(outBytes),
+							}
+						}
+					}
 				} else {
 					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown proxy rpc method"}
 				}
@@ -357,6 +395,44 @@ func (a *Agent) handleHubMessage(ctx context.Context, env protocol.Envelope) boo
 						a.updateCachedHubConfig(func(c *cachedHubConfig) { c.MeshConfig = nil })
 						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, OK: true, BodyBase64: base64.StdEncoding.EncodeToString([]byte(`{"ok":true}`))}
 						go func() { _ = a.sendHeartbeat() }()
+					}
+				} else if req.Method == "upgrade" && a.meshMgr != nil {
+					if a.isProtectedLocked() {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "节点已开启高敏保护锁，拒绝热更 EasyTier 内核"}
+					} else {
+						uCtx, uCancel := context.WithTimeout(ctx, 180*time.Second)
+						info, uErr := a.meshMgr.UpgradeAndVerify(uCtx)
+						uCancel()
+						go func() { _ = a.sendHeartbeat() }()
+						if uErr != nil {
+							resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: uErr.Error()}
+						} else {
+							outBytes, _ := json.Marshal(map[string]any{"ok": true, "info": info})
+							resp = protocol.RPCResponsePayload{
+								RequestID:  req.RequestID,
+								OK:         true,
+								BodyBase64: base64.StdEncoding.EncodeToString(outBytes),
+							}
+						}
+					}
+				} else if req.Method == "rollback" && a.meshMgr != nil {
+					if a.isProtectedLocked() {
+						resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "节点已开启高敏保护锁，拒绝回滚 EasyTier 内核"}
+					} else {
+						rCtx, rCancel := context.WithTimeout(ctx, 30*time.Second)
+						info, rErr := a.meshMgr.Rollback(rCtx)
+						rCancel()
+						go func() { _ = a.sendHeartbeat() }()
+						if rErr != nil {
+							resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: rErr.Error()}
+						} else {
+							outBytes, _ := json.Marshal(map[string]any{"ok": true, "info": info})
+							resp = protocol.RPCResponsePayload{
+								RequestID:  req.RequestID,
+								OK:         true,
+								BodyBase64: base64.StdEncoding.EncodeToString(outBytes),
+							}
+						}
 					}
 				} else {
 					resp = protocol.RPCResponsePayload{RequestID: req.RequestID, Error: "unknown mesh rpc method"}

@@ -94,6 +94,15 @@ func Catalog() []ProtocolMeta {
 			SecurityNote: "建议绑定主控证书库中的真实域名证书以关闭客户端 allowInsecure",
 		},
 		{
+			ID:           "anytls",
+			Name:         "AnyTLS",
+			Transport:    "tcp",
+			Description:  "sing-box 1.12+ 原生动态填充抗 TLS-in-TLS 长度特征协议",
+			SupportsSNI:  true,
+			SupportsCert: true,
+			SecurityNote: "现代抗指纹 TLS 代理（支持 Mihomo / sing-box 客户端），推荐绑定主控证书库中的真实域名证书",
+		},
+		{
 			ID:           "socks5",
 			Name:         "SOCKS5 代理",
 			Transport:    "both",
@@ -135,11 +144,14 @@ type InboundOptions struct {
 	KeyPEM                string  `json:"key_pem,omitempty"`
 	CertTrusted           bool    `json:"cert_trusted,omitempty"`
 	// Tsubasa anti-packet-loss sidecar options
-	TunAddr    string  `json:"tun_addr,omitempty"`
-	ConnWindow string  `json:"conn_window,omitempty"`
-	ObfsPrefix *string `json:"obfs_prefix,omitempty"` // tls | quic | none
-	MaxRate    *string `json:"max_rate,omitempty"`
-	ExtraArgs  *string `json:"extra_args,omitempty"`
+	TunAddr          string  `json:"tun_addr,omitempty"`
+	ConnWindow       string  `json:"conn_window,omitempty"`
+	ObfsPrefix       *string `json:"obfs_prefix,omitempty"`       // tls | quic | none
+	TsubasaTransport string  `json:"tsubasa_transport,omitempty"` // udp | auto | faketcp
+	LookSite         *string `json:"look_site,omitempty"`         // optional host:port active-probe fallback for QUIC look
+	ManageFirewall   *bool   `json:"manage_firewall,omitempty"`   // default false when managed by OmniPulse nftables
+	MaxRate          *string `json:"max_rate,omitempty"`
+	ExtraArgs        *string `json:"extra_args,omitempty"`
 }
 
 type InboundSpec struct {
@@ -176,14 +188,43 @@ type InboundSpec struct {
 	CertTrusted           bool   `json:"cert_trusted,omitempty"`            // true when backed by real CA cert from library
 
 	// Tsubasa sidecar parameters
-	TunAddr    string `json:"tun_addr,omitempty"`    // e.g. 10.99.0.1/24
-	ConnWindow string `json:"conn_window,omitempty"` // e.g. 64M
-	ObfsPrefix string `json:"obfs_prefix,omitempty"` // tls | quic | none
-	MaxRate    string `json:"max_rate,omitempty"`    // optional e.g. 500M
-	ExtraArgs  string `json:"extra_args,omitempty"`  // optional pass-through flags for upstream updates
+	TunAddr          string `json:"tun_addr,omitempty"`          // e.g. 10.99.0.1/24
+	ConnWindow       string `json:"conn_window,omitempty"`       // e.g. 64M
+	ObfsPrefix       string `json:"obfs_prefix,omitempty"`       // tls | quic | none
+	TsubasaTransport string `json:"tsubasa_transport,omitempty"` // udp | auto | faketcp
+	LookSite         string `json:"look_site,omitempty"`         // optional host:port fallback for QUIC look
+	ManageFirewall   *bool  `json:"manage_firewall,omitempty"`   // nil/false => -firewall=false on v313.05+
+	MaxRate          string `json:"max_rate,omitempty"`          // optional e.g. 500M
+	ExtraArgs        string `json:"extra_args,omitempty"`        // optional pass-through flags for upstream updates
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+// EffectiveTsubasaManageFirewall defaults to false so tsubasa-tun v313+ respects OmniPulse's own nftables firewall.
+func (s InboundSpec) EffectiveTsubasaManageFirewall() bool {
+	if s.ManageFirewall == nil {
+		return false
+	}
+	return *s.ManageFirewall
+}
+
+// EffectiveTransport returns the actual firewall L4 transport ("tcp" | "udp" | "both") for this inbound.
+func (s InboundSpec) EffectiveTransport() string {
+	if s.Protocol == "tsubasa" {
+		switch normalizeTsubasaTransport(s.TsubasaTransport) {
+		case "auto":
+			return "both"
+		case "faketcp":
+			return "tcp"
+		default:
+			return "udp"
+		}
+	}
+	if s.Transport != "" {
+		return s.Transport
+	}
+	return TransportForProtocol(s.Protocol)
+}
 
 // EffectiveIgnoreClientBandwidth defaults to true (BBR, NAT-safe) even for legacy Hysteria2 configs where the pointer is nil.
 func (s InboundSpec) EffectiveIgnoreClientBandwidth() bool {
@@ -406,6 +447,19 @@ func GenerateInboundWithOptions(nodeID, nodeAlias, serverHost, proto string, opt
 		}
 		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
 
+	case "anytls":
+		sni := strings.TrimSpace(opts.SNI)
+		if sni == "" {
+			sni = DefaultTLSFakeSNI
+		}
+		spec.Password = randomBase64URL(18)
+		spec.SNI = sni
+		spec.Fingerprint = normalizeFingerprint(opts.Fingerprint)
+		if err := applyTLSAndCert(&spec, opts, sni); err != nil {
+			return spec, "", err
+		}
+		return spec, BuildShareURI(spec, nodeAlias, serverHost), nil
+
 	case "socks5":
 		spec.Username = "op_" + randomHex(4)
 		spec.Password = randomBase64URL(14)
@@ -607,6 +661,42 @@ func ApplyInboundOptions(existing InboundSpec, nodeAlias, serverHost string, opt
 			spec.CertTrusted = false
 		}
 
+	case "anytls":
+		if strings.TrimSpace(opts.SNI) != "" {
+			spec.SNI = strings.TrimSpace(opts.SNI)
+		}
+		if spec.SNI == "" {
+			spec.SNI = DefaultTLSFakeSNI
+		}
+		if strings.TrimSpace(opts.Fingerprint) != "" {
+			spec.Fingerprint = normalizeFingerprint(opts.Fingerprint)
+		}
+		if spec.Fingerprint == "" {
+			spec.Fingerprint = "chrome"
+		}
+		if opts.CertPEM != "" && opts.KeyPEM != "" {
+			spec.CertID = opts.CertID
+			spec.CertPEM = opts.CertPEM
+			spec.KeyPEM = opts.KeyPEM
+			spec.CertTrusted = opts.CertTrusted
+		} else if opts.CertID == "" && spec.CertID != "" {
+			cert, key, err := generateSelfSignedPEM(spec.SNI)
+			if err != nil {
+				return spec, "", err
+			}
+			spec.CertID = ""
+			spec.CertPEM = cert
+			spec.KeyPEM = key
+			spec.CertTrusted = false
+		} else if spec.CertPEM == "" || spec.KeyPEM == "" {
+			cert, key, err := generateSelfSignedPEM(spec.SNI)
+			if err != nil {
+				return spec, "", err
+			}
+			spec.CertPEM = cert
+			spec.KeyPEM = key
+		}
+
 	case "socks5":
 		// Port update only; credentials preserved
 
@@ -788,6 +878,22 @@ func BuildShareURIWithPort(spec InboundSpec, nodeAlias, serverHost string, exter
 		return fmt.Sprintf("trojan://%s@%s:%d?allowInsecure=%s&sni=%s#%s",
 			url.QueryEscape(spec.Password), hostBracket(serverHost), port, insec, url.QueryEscape(spec.SNI), url.QueryEscape(nodeAlias+"-Trojan"))
 
+	case "anytls":
+		q := url.Values{}
+		if spec.SNI != "" {
+			q.Set("sni", spec.SNI)
+		}
+		if spec.CertTrusted {
+			q.Set("insecure", "0")
+		} else {
+			q.Set("insecure", "1")
+		}
+		if fp := strings.TrimSpace(spec.Fingerprint); fp != "" {
+			q.Set("fp", fp)
+		}
+		return fmt.Sprintf("anytls://%s@%s:%d/?%s#%s",
+			url.QueryEscape(spec.Password), hostBracket(serverHost), port, q.Encode(), url.QueryEscape(nodeAlias+"-AnyTLS"))
+
 	case "socks5":
 		return fmt.Sprintf("socks5://%s:%s@%s:%d#%s",
 			url.QueryEscape(spec.Username), url.QueryEscape(spec.Password), hostBracket(serverHost), port, url.QueryEscape(nodeAlias+"-SOCKS5"))
@@ -806,6 +912,12 @@ func BuildShareURIWithPort(spec InboundSpec, nodeAlias, serverHost string, exter
 			q.Set("sni", sni)
 		default: // "tls"
 			q.Set("obfs", "tls")
+		}
+		switch normalizeTsubasaTransport(spec.TsubasaTransport) {
+		case "auto":
+			q.Set("transport", "faketcp-auto")
+		case "faketcp":
+			q.Set("transport", "faketcp")
 		}
 		qs := ""
 		if enc := q.Encode(); enc != "" {

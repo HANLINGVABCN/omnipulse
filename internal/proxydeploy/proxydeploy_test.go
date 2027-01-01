@@ -12,8 +12,8 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 	var items []SubItem
 
 	cat := Catalog()
-	if len(cat) != 8 {
-		t.Fatalf("expected 8 protocols in catalog, got %d", len(cat))
+	if len(cat) != 9 {
+		t.Fatalf("expected 9 protocols in catalog, got %d", len(cat))
 	}
 
 	singBoxCount := 0
@@ -65,6 +65,10 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 			if !strings.HasPrefix(uri, "trojan://") || spec.CertPEM == "" {
 				t.Fatalf("invalid trojan: %s", uri)
 			}
+		case "anytls":
+			if !strings.HasPrefix(uri, "anytls://") || spec.Password == "" || spec.CertPEM == "" {
+				t.Fatalf("invalid anytls: %s", uri)
+			}
 		case "socks5":
 			if !strings.HasPrefix(uri, "socks5://") || spec.Username == "" || spec.Transport != "both" {
 				t.Fatalf("invalid socks5: %s (transport=%s)", uri, spec.Transport)
@@ -106,6 +110,7 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 		`"ignore_client_bandwidth": true`,
 		`"masquerade": "https://www.bing.com"`,
 		`"type": "tuic"`,
+		`"type": "anytls"`,
 	} {
 		if !strings.Contains(cfgText, mustContain) {
 			t.Fatalf("expected sing-box config to contain %s, got:\n%s", mustContain, cfgText)
@@ -129,7 +134,7 @@ func TestGenerateAllProtocolsAndRenderSingBox(t *testing.T) {
 	if strings.Contains(clashYAML, "tsubasa://") || strings.Contains(clashYAML, "Tsubasa") {
 		t.Fatalf("expected clash YAML to exclude tsubasa:\n%s", clashYAML)
 	}
-	for _, kw := range []string{"proxies:", "reality-opts:", "type: tuic", "congestion-controller: bbr", "type: hysteria2"} {
+	for _, kw := range []string{"proxies:", "reality-opts:", "type: tuic", "congestion-controller: bbr", "type: hysteria2", "type: anytls"} {
 		if !strings.Contains(clashYAML, kw) {
 			t.Fatalf("expected clash YAML to contain %q:\n%s", kw, clashYAML)
 		}

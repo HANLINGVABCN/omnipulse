@@ -314,7 +314,9 @@ type SysMetrics struct {
 	HasNft          bool     `json:"has_nft,omitempty"`
 	HasPython3      bool     `json:"has_python3,omitempty"`
 	HasEasyTier      bool                     `json:"has_easytier,omitempty"`
+	EasyTierVersion  string                   `json:"easytier_version,omitempty"`
 	HasSingBox       bool                     `json:"has_singbox,omitempty"`
+	SingBoxVersion   string                   `json:"singbox_version,omitempty"`
 	IsRoot           bool                     `json:"is_root,omitempty"`
 	TunnelSupported  bool                     `json:"tunnel_supported,omitempty"`
 	PlatformEnv      string                   `json:"platform_env,omitempty"` // linux | wsl | darwin | termux
@@ -472,14 +474,15 @@ type MeshPortForwardStatus struct {
 }
 
 type MeshRuntimeStatus struct {
-	Enabled  bool                    `json:"enabled"`
-	Running  bool                    `json:"running"`
-	MeshIP   string                  `json:"mesh_ip"`
-	Role     string                  `json:"role"` // peer | relay
-	LastErr  string                  `json:"last_err,omitempty"`
-	Self     *MeshPeerInfo           `json:"self,omitempty"`
-	Peers    []MeshPeerInfo          `json:"peers,omitempty"`
-	Forwards []MeshPortForwardStatus `json:"forwards,omitempty"`
+	Enabled         bool                    `json:"enabled"`
+	Running         bool                    `json:"running"`
+	EasyTierVersion string                  `json:"easytier_version,omitempty"`
+	MeshIP          string                  `json:"mesh_ip"`
+	Role            string                  `json:"role"` // peer | relay
+	LastErr         string                  `json:"last_err,omitempty"`
+	Self            *MeshPeerInfo           `json:"self,omitempty"`
+	Peers           []MeshPeerInfo          `json:"peers,omitempty"`
+	Forwards        []MeshPortForwardStatus `json:"forwards,omitempty"`
 }
 
 type FirewallRuntimeStatus struct {
@@ -510,6 +513,7 @@ type DriveRuntimeStatus struct {
 
 type ProxyRuntimeStatus struct {
 	Running          bool     `json:"running"`
+	SingBoxVersion   string   `json:"singbox_version,omitempty"`
 	ActiveCount      int      `json:"active_count"`
 	Protocols        []string `json:"protocols,omitempty"`
 	LastErr          string   `json:"last_err,omitempty"`
@@ -590,6 +594,7 @@ type MeshAgentConfig struct {
 	ListenPort    int                   `json:"listen_port"`
 	WSListenPort  int                   `json:"ws_listen_port,omitempty"` // Loopback-only ws://127.0.0.1:<port> on relay nodes for WSS 443 stealth proxy
 	StealthRelay  bool                  `json:"stealth_relay,omitempty"`  // Anti-censorship client mode: WSS 443 relay only, --no-listener, --disable-p2p, no STUN/UDP hole-punching
+	EnableUDPFEC  bool                  `json:"enable_udp_fec,omitempty"` // EasyTier 2.7.1+ UDP forward error correction (--enable-udp-fec)
 	RelayPeers    []string              `json:"relay_peers,omitempty"`
 	PortForwards  []MeshPortForwardRule `json:"port_forwards,omitempty"`
 }
