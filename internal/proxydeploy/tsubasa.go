@@ -363,6 +363,7 @@ type TsubasaSidecar struct {
 	logger  *slog.Logger
 
 	mu             sync.Mutex
+	applySeq       uint64
 	cmd            *exec.Cmd
 	done           chan struct{}
 	adoptedPID     int
@@ -454,8 +455,10 @@ func (t *TsubasaSidecar) watchAdoptedLocked(pid int, binPath string) {
 
 // Apply starts, updates, adopts, or stops the tsubasa-tun sidecar.
 func (t *TsubasaSidecar) Apply(ctx context.Context, spec *InboundSpec) error {
+	t.mu.Lock()
+	t.applySeq++
+	seq := t.applySeq
 	if spec == nil {
-		t.mu.Lock()
 		t.stopLocked()
 		t.lastSpec = nil
 		t.lastHash = ""
@@ -463,25 +466,32 @@ func (t *TsubasaSidecar) Apply(ctx context.Context, spec *InboundSpec) error {
 		t.mu.Unlock()
 		return nil
 	}
+	t.mu.Unlock()
 
 	if runtime.GOOS != "linux" {
 		err := fmt.Errorf("Tsubasa 服务端仅支持 Linux 主机（当前系统: %s）", runtime.GOOS)
 		t.mu.Lock()
-		t.lastErr = err.Error()
+		if t.applySeq == seq {
+			t.lastErr = err.Error()
+		}
 		t.mu.Unlock()
 		return err
 	}
 	if os.Geteuid() != 0 {
 		err := errors.New("Tsubasa 服务端需要 root 权限以创建 TUN 虚拟网卡 (tsub0) 与网关 NAT 转发")
 		t.mu.Lock()
-		t.lastErr = err.Error()
+		if t.applySeq == seq {
+			t.lastErr = err.Error()
+		}
 		t.mu.Unlock()
 		return err
 	}
 	if _, err := os.Stat("/dev/net/tun"); err != nil {
 		tunErr := errors.New("主机缺少 /dev/net/tun 设备，无法启动 Tsubasa TUN 隧道")
 		t.mu.Lock()
-		t.lastErr = tunErr.Error()
+		if t.applySeq == seq {
+			t.lastErr = tunErr.Error()
+		}
 		t.mu.Unlock()
 		return tunErr
 	}
@@ -489,9 +499,11 @@ func (t *TsubasaSidecar) Apply(ctx context.Context, spec *InboundSpec) error {
 	binRes, err := t.ensureTsubasaBinary(ctx, false)
 	if err != nil {
 		t.mu.Lock()
-		cp := *spec
-		t.lastSpec = &cp
-		t.lastErr = err.Error()
+		if t.applySeq == seq {
+			cp := *spec
+			t.lastSpec = &cp
+			t.lastErr = err.Error()
+		}
 		t.mu.Unlock()
 		return err
 	}
@@ -499,13 +511,20 @@ func (t *TsubasaSidecar) Apply(ctx context.Context, spec *InboundSpec) error {
 	args, err := BuildTsubasaServerArgsForVersion(*spec, info.Version)
 	if err != nil {
 		t.mu.Lock()
-		t.lastErr = err.Error()
+		if t.applySeq == seq {
+			t.lastErr = err.Error()
+		}
 		t.mu.Unlock()
 		return err
 	}
 	cfgHash := procadopt.HashStrings(append([]string{spec.Password}, args...)...)
 
 	t.mu.Lock()
+	if t.applySeq != seq {
+		t.mu.Unlock()
+		t.logger.Info("discarding superseded tsubasa Apply after binary download", "seq", seq, "latest", t.applySeq)
+		return nil
+	}
 	if t.running && t.lastHash == cfgHash {
 		cp := *spec
 		t.lastSpec = &cp
@@ -513,11 +532,8 @@ func (t *TsubasaSidecar) Apply(ctx context.Context, spec *InboundSpec) error {
 		t.mu.Unlock()
 		return nil
 	}
-	t.mu.Unlock()
-
 	stateHash := procadopt.HashStrings(binRes.Path, binRes.SHA256, cfgHash)
 
-	t.mu.Lock()
 	cp := *spec
 	t.lastSpec = &cp
 	t.binInfo = info
@@ -824,11 +840,13 @@ func (t *TsubasaSidecar) DetachForOTA() {
 func (t *TsubasaSidecar) Stop() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.applySeq++
 	t.stopLocked()
 }
 
 func (t *TsubasaSidecar) Uninstall() error {
 	t.mu.Lock()
+	t.applySeq++
 	t.stopLocked()
 	t.lastSpec = nil
 	t.lastHash = ""
@@ -846,12 +864,29 @@ func (t *TsubasaSidecar) stopLocked() {
 		t.adoptStop = nil
 	}
 	if t.adoptedPID > 0 {
-		procadopt.KillVerified(t.adoptedPID, t.adoptedBin)
+		pid, bin := t.adoptedPID, t.adoptedBin
 		t.adoptedPID = 0
 		t.adoptedBin = ""
+		// Prefer graceful SIGTERM first so tsubasa-tun cleanly reverts its TUN/NAT state.
+		if sendSIGTERM(pid) == nil {
+			deadline := time.Now().Add(1500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				if !procadopt.VerifyAlive(pid, bin) {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		if procadopt.VerifyAlive(pid, bin) {
+			procadopt.KillVerified(pid, bin)
+		}
 	}
+	proc := (*os.Process)(nil)
 	if t.cmd != nil && t.cmd.Process != nil {
-		_ = t.cmd.Process.Kill()
+		proc = t.cmd.Process
+		if sendSIGTERM(proc.Pid) != nil {
+			_ = proc.Kill()
+		}
 	}
 	done := t.done
 	t.cmd = nil
@@ -861,6 +896,13 @@ func (t *TsubasaSidecar) stopLocked() {
 		select {
 		case <-done:
 		case <-time.After(1500 * time.Millisecond):
+			if proc != nil {
+				_ = proc.Kill()
+				select {
+				case <-done:
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
 		}
 	}
 	procadopt.CleanupStale(t.statePath(), t.binPath())

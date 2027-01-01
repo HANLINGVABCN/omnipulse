@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/procadopt"
+	"github.com/HANLINGVABCN/omnipulse/internal/protocol"
 )
 
 func TestParseTsubasaVersion(t *testing.T) {
@@ -370,5 +371,141 @@ func TestTsubasaSidecarSIGHUPZeroDowntimeUpgrade(t *testing.T) {
 	sc.mu.Unlock()
 	if !samePID {
 		t.Fatalf("expected PID %d preserved across zero-downtime SIGHUP upgrade", origPID)
+	}
+}
+
+func TestTsubasaApplyRaceCloseWhileDownloading(t *testing.T) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		t.Skip("linux root-only test (requires /dev/net/tun + root guard in TsubasaSidecar.Apply)")
+	}
+	if _, err := os.Stat("/dev/net/tun"); err != nil {
+		t.Skip("/dev/net/tun unavailable")
+	}
+	dataDir := t.TempDir()
+	binScript := []byte("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then\n  echo 'tsubasa-tun 314.67 (wire protocol 2; go1.27.5 linux/amd64; fec avx2)'\n  exit 0\nfi\nsleep 30\n")
+	binSum := sha256.Sum256(binScript)
+	binHex := hex.EncodeToString(binSum[:])
+	remoteName := fmt.Sprintf("tsubasa-tun-linux-%s", runtime.GOARCH)
+
+	dlStarted := make(chan struct{})
+	releaseDL := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dl/checksums.sha256":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", binHex, remoteName)
+		case "/dl/" + remoteName:
+			select {
+			case <-dlStarted:
+			default:
+				close(dlStarted)
+			}
+			<-releaseDL
+			_, _ = w.Write(binScript)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sc := NewTsubasaSidecar(dataDir, nil)
+	sc.SetMasterFetch(srv.URL, "", true)
+	defer sc.Stop()
+
+	spec := InboundSpec{
+		Protocol:   "tsubasa",
+		ListenPort: 45400,
+		PortEnd:    45407,
+		Password:   "testpass",
+		TunAddr:    "10.99.9.1/24",
+		ConnWindow: "64M",
+		ObfsPrefix: "tls",
+	}
+
+	applyDone := make(chan error, 1)
+	go func() {
+		applyDone <- sc.Apply(context.Background(), &spec)
+	}()
+
+	// Wait until Goroutine #1 is actively blocked downloading the binary
+	<-dlStarted
+	// Now user clicks OFF while download is in progress
+	if err := sc.Apply(context.Background(), nil); err != nil {
+		t.Fatalf("close Apply(nil) failed: %v", err)
+	}
+	// Release the slow download and wait for Goroutine #1 to finish
+	close(releaseDL)
+	if err := <-applyDone; err != nil {
+		t.Fatalf("superseded Apply returned error: %v", err)
+	}
+	if snap := sc.Snapshot(); snap.Running {
+		t.Fatalf("expected tsubasa NOT to start after superseded by Apply(nil), got snap=%+v", snap)
+	}
+}
+
+func TestSingBoxApplyRaceCloseWhileDownloading(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux-only mock process test")
+	}
+	dataDir := t.TempDir()
+	binScript := []byte("#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo 'sing-box version 1.14.13'\n  exit 0\nfi\nsleep 30\n")
+	binSum := sha256.Sum256(binScript)
+	binHex := hex.EncodeToString(binSum[:])
+	remoteName := fmt.Sprintf("sing-box-linux-%s", runtime.GOARCH)
+
+	dlStarted := make(chan struct{})
+	releaseDL := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dl/checksums.sha256":
+			_, _ = fmt.Fprintf(w, "%s  %s\n", binHex, remoteName)
+		case "/dl/" + remoteName:
+			select {
+			case <-dlStarted:
+			default:
+				close(dlStarted)
+			}
+			<-releaseDL
+			_, _ = w.Write(binScript)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(dataDir, nil)
+	mgr.SetMasterFetch(srv.URL, "", true)
+	defer mgr.Stop()
+
+	sp, _, err := GenerateInbound("n1", "Race", "198.51.100.2", "ss2022", 45500, "")
+	if err != nil {
+		t.Fatalf("GenerateInbound: %v", err)
+	}
+	cfgOn := &protocol.ProxyAgentConfig{
+		Inbounds: []protocol.ProxyAgentInbound{{
+			ID:         "n1:ss2022",
+			Protocol:   "ss2022",
+			Tag:        "n1-ss2022",
+			ListenPort: 45500,
+			Enabled:    true,
+			ConfigJSON: MarshalSpecJSON(sp),
+		}},
+	}
+	cfgOff := &protocol.ProxyAgentConfig{}
+
+	applyDone := make(chan error, 1)
+	go func() {
+		applyDone <- mgr.Apply(context.Background(), cfgOn)
+	}()
+
+	<-dlStarted
+	if err := mgr.Apply(context.Background(), cfgOff); err != nil {
+		t.Fatalf("close Apply(cfgOff) failed: %v", err)
+	}
+	close(releaseDL)
+	if err := <-applyDone; err != nil {
+		t.Fatalf("superseded sing-box Apply returned error: %v", err)
+	}
+	if st := mgr.Status(); st.Running {
+		t.Fatalf("expected sing-box NOT to start after superseded by close Apply, got st=%+v", st)
 	}
 }

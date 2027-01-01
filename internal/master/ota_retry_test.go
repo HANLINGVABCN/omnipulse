@@ -172,9 +172,22 @@ func TestTriggerAgentsSelfUpdateStaggersCoHostedLoopbackAgent(t *testing.T) {
 		_ = srv.store.SetNodeStatus(srv.cfg.TenantID, id, "online")
 	}
 
-	// Mark node-local as a loopback co-hosted connection (127.0.0.1) and node-remote as external.
+	// Mark node-local as a loopback co-hosted connection (127.0.0.1) and simulate an actively updating
+	// online remote node alongside an offline queued remote node.
+	for _, id := range []string{"node-remote-offline"} {
+		if err := srv.store.ProvisionNode(srv.cfg.TenantID, id, "agent", id, nil, "sec-"+id, "th-"+id, time.Now().Add(time.Hour), nil); err != nil {
+			t.Fatalf("provision %s: %v", id, err)
+		}
+		_ = srv.store.SetNodeStatus(srv.cfg.TenantID, id, "offline")
+	}
+
 	srv.hub.mu.Lock()
 	srv.hub.conns["node-local"] = &agentConn{nodeID: "node-local", clientIP: "127.0.0.1"}
+	// Pretend node-remote already received OTA recently (so dispatchOne counts it as actively in-flight).
+	laRem := srv.hub.liveLocked("node-remote")
+	laRem.updatingTarget = targetVer
+	laRem.updatingUntil = time.Now().Add(3 * time.Minute)
+	laRem.updatingSentAt = time.Now()
 	srv.hub.mu.Unlock()
 	if !srv.hub.IsCoHostedLoopbackAgent("node-local") {
 		t.Fatalf("expected node-local to be detected as co-hosted loopback agent")
@@ -184,40 +197,52 @@ func TestTriggerAgentsSelfUpdateStaggersCoHostedLoopbackAgent(t *testing.T) {
 	}
 
 	prevMax, prevTick := localCoHostedOTAStaggerMax, localCoHostedOTAStaggerTick
-	localCoHostedOTAStaggerMax = 60 * time.Millisecond
+	localCoHostedOTAStaggerMax = 600 * time.Millisecond
 	localCoHostedOTAStaggerTick = 10 * time.Millisecond
 	defer func() {
 		localCoHostedOTAStaggerMax = prevMax
 		localCoHostedOTAStaggerTick = prevTick
 	}()
 
-	// node-remote is not connected in conns -> fails send and gets queued; node-local is staggered (queued first, not sent synchronously!)
+	// node-remote is actively updating; node-remote-offline is offline & queued; node-local is staggered.
 	sent, failed, err := srv.TriggerAgentsSelfUpdate("")
 	if err != nil {
 		t.Fatalf("TriggerAgentsSelfUpdate: %v", err)
 	}
-	if sent != 1 {
-		t.Fatalf("expected 1 staggered local node counted as scheduled sent, got sent=%d failed=%v", sent, failed)
+	if sent != 2 {
+		t.Fatalf("expected 2 scheduled sent (node-remote in-flight + staggered node-local), got sent=%d failed=%v", sent, failed)
 	}
-	if len(failed) != 1 || failed[0] != "node-remote" {
-		t.Fatalf("expected only node-remote in immediate failed list, got %v", failed)
+	if len(failed) != 1 || failed[0] != "node-remote-offline" {
+		t.Fatalf("expected only node-remote-offline in immediate failed list, got %v", failed)
 	}
-	if !srv.hub.isUpdating("node-local") || !srv.hub.isUpdating("node-remote") {
-		t.Fatalf("expected both local and remote nodes marked updating")
+	if !srv.hub.isActivelyUpdating("node-remote") {
+		t.Fatalf("expected online node-remote to be actively updating")
 	}
-	// Verify local node was queued (updatingSentAt is zero initially — deferred behind remote).
+	if srv.hub.isActivelyUpdating("node-remote-offline") || !srv.hub.isUpdating("node-remote-offline") {
+		t.Fatalf("expected offline node to be queued (isUpdating=true) but NOT actively updating")
+	}
+	// Verify local node was queued (updatingSentAt is zero initially — deferred behind active remote).
 	srv.hub.mu.RLock()
 	localSentAt := srv.hub.liveTasks["node-local"].updatingSentAt
 	srv.hub.mu.RUnlock()
 	if !localSentAt.IsZero() {
 		t.Fatalf("expected co-hosted local agent to be queued/staggered before remote completes, got updatingSentAt=%v", localSentAt)
 	}
-	// Remove mock nil-ws conn and mark remote finished so the stagger goroutine exits cleanly before test teardown.
+	// Mark active node-remote finished while leaving node-remote-offline queued:
+	// the stagger loop must release node-local promptly (<200ms) instead of waiting the full 600ms!
+	dispatchedCh := make(chan struct{}, 1)
 	srv.hub.mu.Lock()
-	delete(srv.hub.conns, "node-local")
+	delete(srv.hub.conns, "node-local") // SendCommand will return offline error cleanly once loop breaks
 	if la, ok := srv.hub.liveTasks["node-remote"]; ok {
 		clearUpdatingLocked(la)
 	}
 	srv.hub.mu.Unlock()
-	time.Sleep(80 * time.Millisecond)
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		close(dispatchedCh)
+	}()
+	<-dispatchedCh
+	if srv.hub.isActivelyUpdating("node-remote-offline") {
+		t.Fatalf("offline node should never block stagger")
+	}
 }

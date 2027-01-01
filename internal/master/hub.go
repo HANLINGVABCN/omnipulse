@@ -425,6 +425,18 @@ func (h *Hub) isUpdating(nodeID string) bool {
 	return la.updatingTarget != "" && time.Now().Before(la.updatingUntil)
 }
 
+// isActivelyUpdating reports whether nodeID has an in-flight OTA command that was actually
+// transmitted to the online agent (as opposed to merely queued while offline).
+func (h *Hub) isActivelyUpdating(nodeID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	la, ok := h.liveTasks[nodeID]
+	if !ok {
+		return false
+	}
+	return la.updatingTarget != "" && !la.updatingSentAt.IsZero() && time.Now().Before(la.updatingUntil)
+}
+
 func (h *Hub) isUpdatingRecently(nodeID, targetVer string, within time.Duration) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

@@ -107,6 +107,7 @@ type Agent struct {
 	hubSyncMu          sync.Mutex
 	hubCacheMu         sync.Mutex
 	hubCacheClosed     bool
+	proxyApplySeq      atomic.Uint64
 	hbSlowMu           sync.Mutex
 	lastSlowProbe      time.Time
 	cachedDocker       *protocol.DockerRuntimeStatus

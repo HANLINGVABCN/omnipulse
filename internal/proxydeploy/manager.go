@@ -23,6 +23,7 @@ type Manager struct {
 	tsubasa *TsubasaSidecar
 
 	mu            sync.Mutex
+	applySeq      uint64
 	cmd           *exec.Cmd
 	done          chan struct{}
 	adoptedPID    int
@@ -253,6 +254,11 @@ func (m *Manager) Apply(ctx context.Context, cfg *protocol.ProxyAgentConfig) err
 }
 
 func (m *Manager) applyWithOptions(ctx context.Context, cfg *protocol.ProxyAgentConfig, localBinaryOnly bool) error {
+	m.mu.Lock()
+	m.applySeq++
+	seq := m.applySeq
+	m.mu.Unlock()
+
 	var singboxSpecs []InboundSpec
 	var singboxProtos []string
 	var tsubasaSpec *InboundSpec
@@ -282,6 +288,10 @@ func (m *Manager) applyWithOptions(ctx context.Context, cfg *protocol.ProxyAgent
 	}
 
 	m.mu.Lock()
+	if m.applySeq != seq {
+		m.mu.Unlock()
+		return tsubasaErr
+	}
 	if cfg != nil {
 		cpCfg := *cfg
 		m.lastCfg = &cpCfg
@@ -350,15 +360,21 @@ func (m *Manager) applyWithOptions(ctx context.Context, cfg *protocol.ProxyAgent
 	}
 	if err != nil {
 		m.mu.Lock()
-		m.protocols = singboxProtos
-		m.lastHash = cfgHash
-		m.lastErr = err.Error()
+		if m.applySeq == seq {
+			m.protocols = singboxProtos
+			m.lastHash = cfgHash
+			m.lastErr = err.Error()
+		}
 		m.mu.Unlock()
 		return err
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.applySeq != seq {
+		m.logger.Info("discarding superseded sing-box Apply after binary download", "seq", seq, "latest", m.applySeq)
+		return tsubasaErr
+	}
 
 	hashParts := []string{binPath, cfgHash}
 	for _, sp := range singboxSpecs {
@@ -460,6 +476,7 @@ func (m *Manager) DetachForOTA() {
 
 func (m *Manager) Stop() {
 	m.mu.Lock()
+	m.applySeq++
 	m.stopLocked()
 	m.mu.Unlock()
 	if m.tsubasa != nil {
@@ -469,6 +486,7 @@ func (m *Manager) Stop() {
 
 func (m *Manager) Uninstall() error {
 	m.mu.Lock()
+	m.applySeq++
 	m.stopLocked()
 	m.protocols = nil
 	m.lastErr = ""

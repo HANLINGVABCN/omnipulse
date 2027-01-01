@@ -587,12 +587,15 @@ func (a *Agent) handleHubCommand(ctx context.Context, cmdID string, cmd protocol
 			ack(false, "invalid proxy config: "+err.Error())
 			return true
 		}
+		seq := a.proxyApplySeq.Add(1)
 		if err := a.proxyMgr.Apply(ctx, &cfg); err != nil {
 			ack(false, err.Error())
 			return true
 		}
-		cfgCopy := cfg
-		a.updateCachedHubConfig(func(c *cachedHubConfig) { c.ProxyConfig = &cfgCopy })
+		if a.proxyApplySeq.Load() == seq {
+			cfgCopy := cfg
+			a.updateCachedHubConfig(func(c *cachedHubConfig) { c.ProxyConfig = &cfgCopy })
+		}
 		_ = a.sendHeartbeat()
 		ack(true, "proxy applied")
 		return true

@@ -385,7 +385,9 @@ func (s *Server) TriggerAgentsSelfUpdate(nodeID string) (sent int, failed []stri
 			for time.Now().Before(deadline) {
 				anyRemoteUpdating := false
 				for _, rid := range remoteIDs {
-					if s.hub.isUpdating(rid) {
+					// Only wait for remote nodes that actually received the OTA command while online;
+					// offline queued nodes have updatingSentAt == zero and must not stall the local host.
+					if s.hub.isActivelyUpdating(rid) {
 						anyRemoteUpdating = true
 						break
 					}

@@ -584,8 +584,8 @@ function renderProtocolForm(p, spec, curPort, natCtx, siteCerts, locked) {
             <span>内核状态：</span>${verBadge}${wireBadge}${fecBadge}
           </div>
           <div class="btn-row">
-            <button type="button" class="btn sm" id="btnNodeTsubasaUpgrade" ${tDis} title="从控制中枢 / 上游热更新 tsubasa-tun（自动备份 .bak 并启动自检，失败自动回滚）">⬆️ 热更内核</button>
-            <button type="button" class="btn sm" id="btnNodeTsubasaRollback" ${tDis} title="恢复上次备份的 tsubasa-tun.bak 并重启">↩️ 回滚</button>
+            <button type="button" class="btn sm btn-node-tsubasa-upgrade" ${tDis} title="从控制中枢 / 上游热更新 tsubasa-tun（自动备份 .bak 并启动自检，失败自动回滚）">⬆️ 热更内核</button>
+            <button type="button" class="btn sm btn-node-tsubasa-rollback" ${tDis} title="恢复上次备份的 tsubasa-tun.bak 并重启">↩️ 回滚</button>
           </div>
         </div>
         <div class="proxy-row-2">
@@ -1442,10 +1442,12 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
       <span class="badge ok" title="sing-box 已内置拦截内网/EasyTier(10.66.0.0/16)/云元数据与 BitTorrent 流量">🛡️ 内网隔离 + 防 BT 路由</span>
       ${sm && sm.mem_total ? `<span class="muted mono">内存 ${fmtBytes(sm.mem_used)} / ${fmtBytes(sm.mem_total)} · ${sm.cpu_cores || 1} 核</span>` : ''}
       <div class="btn-row" style="margin-left:auto">
-        ${sm?.has_singbox && !locked ? `<button id="btnNodeSingboxUpgrade" class="btn sm" title="从中枢 / 官方拉取最新 sing-box（自动备份 .bak 并运行 sing-box check，失败自动回滚）">⬆️ 热更 sing-box</button>` : ''}
-        ${sm?.has_singbox && !locked ? `<button id="btnNodeSingboxRollback" class="btn sm" title="恢复 sing-box.bak 并重启">↩️ 回滚</button>` : ''}
-        ${sm?.has_singbox && !locked ? `<button id="btnUninstallSingbox" class="btn sm danger" title="停止 sing-box 代理并删除程序文件释放约 79MB 硬盘">🗑 卸载 sing-box</button>` : ''}
-        ${sm?.has_tsubasa && !locked ? `<button id="btnUninstallTsubasa" class="btn sm danger" title="停止 Tsubasa 隧道并删除 tsubasa-tun 程序与备份文件，同步撤销防火墙 UDP 端口段">🗑 卸载 Tsubasa</button>` : ''}
+        ${(sm?.has_singbox || prt?.singbox_version) && !locked ? `<button id="btnNodeSingboxUpgrade" class="btn sm" title="从中枢 / 官方拉取最新 sing-box（自动备份 .bak 并运行 sing-box check，失败自动回滚）">⬆️ 热更 sing-box</button>` : ''}
+        ${(sm?.has_singbox || prt?.singbox_version) && !locked ? `<button id="btnNodeSingboxRollback" class="btn sm" title="恢复 sing-box.bak 并重启">↩️ 回滚 sing-box</button>` : ''}
+        ${(sm?.has_singbox || prt?.singbox_version) && !locked ? `<button id="btnUninstallSingbox" class="btn sm danger" title="停止 sing-box 代理并删除程序文件释放约 79MB 硬盘">🗑 卸载 sing-box</button>` : ''}
+        ${(sm?.has_tsubasa || prt?.tsubasa_version) && !locked ? `<button class="btn sm btn-node-tsubasa-upgrade" title="从中枢 / 官方热更新 tsubasa-tun（v313.05+ 自动 -check 预检与 SIGHUP 零中断热交接，失败自动回滚 .bak）">⬆️ 热更 Tsubasa</button>` : ''}
+        ${(sm?.has_tsubasa || prt?.tsubasa_version) && !locked ? `<button class="btn sm btn-node-tsubasa-rollback" title="恢复 tsubasa-tun.bak 并重启">↩️ 回滚 Tsubasa</button>` : ''}
+        ${(sm?.has_tsubasa || prt?.tsubasa_version) && !locked ? `<button id="btnUninstallTsubasa" class="btn sm danger" title="停止 Tsubasa 隧道并删除 tsubasa-tun 程序与备份文件，同步撤销防火墙 UDP 端口段">🗑 卸载 Tsubasa</button>` : ''}
         <button id="btnEditNatRange" class="btn sm">⚙️ NAT 入口与端口映射</button>
       </div>
     </div>
@@ -2147,8 +2149,7 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
     };
   }
 
-  const btnTsubUp = document.getElementById('btnNodeTsubasaUpgrade');
-  if (btnTsubUp) {
+  container.querySelectorAll('.btn-node-tsubasa-upgrade').forEach(btnTsubUp => {
     btnTsubUp.onclick = async () => {
       const orig = btnTsubUp.textContent;
       btnTsubUp.disabled = true;
@@ -2167,9 +2168,8 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
         toast(err.message, 'err');
       }
     };
-  }
-  const btnTsubRb = document.getElementById('btnNodeTsubasaRollback');
-  if (btnTsubRb) {
+  });
+  container.querySelectorAll('.btn-node-tsubasa-rollback').forEach(btnTsubRb => {
     btnTsubRb.onclick = async () => {
       if (!confirm('确定将该节点的 tsubasa-tun 回滚到上次备份的 .bak 版本吗？')) return;
       const orig = btnTsubRb.textContent;
@@ -2188,5 +2188,5 @@ async function renderProxyNodeDetail(container, nodeID, ctx) {
         toast(err.message, 'err');
       }
     };
-  }
+  });
 }
