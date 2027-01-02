@@ -58,6 +58,10 @@ func main() {
 		runInit(os.Args[2:])
 	case "check":
 		runCheck(os.Args[2:])
+	case "nodes":
+		runNodesCLI(os.Args[2:])
+	case "fw", "firewall":
+		runFirewallCLI(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Printf("omnipulse %s (commit=%s, built=%s)\n", Version, Commit, BuildTime)
 	default:
@@ -81,6 +85,8 @@ Usage:
                                                    零配置文件直连模式 (支持 OMNIPULSE_MASTER/NODE_ID/SECRET 环境变量)
   omnipulse init   [--dir ./configs]                非交互生成默认 master.yaml
   omnipulse check  [--bind-ip IP] [--proxy URL]     单次 CLI 快速体检当前/指定出口 IP 质量与解锁
+  omnipulse nodes  list [--json]                    通过本地管理 socket 列出托管节点
+  omnipulse fw     list|set-ports|del-port|commit   通过本地管理 socket 管理节点防火墙规则
   omnipulse version                                 输出版本信息`)
 }
 

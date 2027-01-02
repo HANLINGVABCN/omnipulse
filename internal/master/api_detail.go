@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/HANLINGVABCN/omnipulse/internal/firewall"
@@ -151,6 +152,30 @@ func (s *Server) queryAgentListeningPorts(ctx context.Context, nodeID string) []
 	return out
 }
 
+func (s *Server) queryAgentSecurityBaseline(ctx context.Context, nodeID string) map[string]any {
+	if !s.hub.IsNodeOnline(nodeID) {
+		return nil
+	}
+	c, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	resp, err := s.hub.SendRPC(c, nodeID, protocol.RPCRequestPayload{
+		Service: "sys",
+		Method:  "security_baseline",
+	})
+	if err != nil || !resp.OK || strings.TrimSpace(resp.BodyBase64) == "" {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(resp.BodyBase64)
+	if err != nil {
+		return nil
+	}
+	var out map[string]any
+	if json.Unmarshal(raw, &out) == nil && len(out) > 0 {
+		return out
+	}
+	return nil
+}
+
 func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, nodeID string) {
 	node, err := s.store.GetNodeByID(s.cfg.TenantID, nodeID)
 	if err != nil {
@@ -169,7 +194,21 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, nodeID
 		inbs = make([]storage.ProxyInboundRecord, 0)
 	}
 	natCfg := s.loadNodeNATConfig(nodeID)
-	listening := s.queryAgentListeningPorts(r.Context(), nodeID)
+	var (
+		listening        []map[string]any
+		securityBaseline map[string]any
+		wg               sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		listening = s.queryAgentListeningPorts(r.Context(), nodeID)
+	}()
+	go func() {
+		defer wg.Done()
+		securityBaseline = s.queryAgentSecurityBaseline(r.Context(), nodeID)
+	}()
+	wg.Wait()
 	rt := s.hub.NodeRuntime(nodeID)
 	var quotaDTO any
 	if q, qErr := s.store.GetNodeTrafficQuota(nodeID); qErr == nil && q != nil {
@@ -183,8 +222,9 @@ func (s *Server) handleNodeDetail(w http.ResponseWriter, r *http.Request, nodeID
 		"proxy_inbounds":  inbs,
 		"nat_port_range":  natCfg.Summary(),
 		"nat_config":      natCfg,
-		"listening_ports": listening,
-		"quota":           quotaDTO,
+		"listening_ports":   listening,
+		"security_baseline": securityBaseline,
+		"quota":             quotaDTO,
 		"ip_health":       buildIPHealthSummary(node.Profiles, s.cfg.AlertRules.RiskScoreHigh),
 		"runtime": map[string]any{
 			"mesh":     rt.Mesh,
@@ -229,7 +269,21 @@ func (s *Server) handleFirewallNodeDetail(w http.ResponseWriter, r *http.Request
 	if spec := s.hub.buildFirewallAgentConfig(nodeID, false); spec != nil {
 		ruleset = firewall.RenderNftRulesetPreview(*spec)
 	}
-	listening := s.queryAgentListeningPorts(r.Context(), nodeID)
+	var (
+		listening        []map[string]any
+		securityBaseline map[string]any
+		wg               sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		listening = s.queryAgentListeningPorts(r.Context(), nodeID)
+	}()
+	go func() {
+		defer wg.Done()
+		securityBaseline = s.queryAgentSecurityBaseline(r.Context(), nodeID)
+	}()
+	wg.Wait()
 
 	curIP := ""
 	curWL := false
@@ -262,6 +316,7 @@ func (s *Server) handleFirewallNodeDetail(w http.ResponseWriter, r *http.Request
 		"events":             nodeEvents,
 		"rendered_ruleset":   ruleset,
 		"listening_ports":    listening,
+		"security_baseline":  securityBaseline,
 	})
 }
 

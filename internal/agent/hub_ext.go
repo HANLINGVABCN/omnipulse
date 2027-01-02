@@ -690,6 +690,8 @@ func (a *Agent) handleSysRPC(req protocol.RPCRequestPayload) protocol.RPCRespons
 		return okJSON(map[string]any{
 			"ports": readListeningPorts(meshIP),
 		})
+	case "security_baseline":
+		return okJSON(collectSecurityBaseline(context.Background()))
 	case "status_detail":
 		if a.sysMetrics == nil {
 			a.sysMetrics = NewMetricsCollector()

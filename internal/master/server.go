@@ -565,6 +565,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	s.restartTelegramLocked()
 	s.rtMu.Unlock()
 
+	stopAdminSock := s.startAdminUnixSocket(ctx)
+	defer stopAdminSock()
+
 	httpSrv := &http.Server{
 		Addr:              s.cfg.Listen,
 		Handler:           s.Handler(),

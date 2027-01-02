@@ -21,6 +21,7 @@ type MasterConfig struct {
 	ReleasesDir     string               `yaml:"releases_dir"`
 	TenantID        string               `yaml:"tenant_id"`
 	DatabasePath    string               `yaml:"database_path"`
+	AdminSocket     string               `yaml:"admin_socket,omitempty"`
 	Web             WebConfig            `yaml:"web"`
 	TLS             TLSConfig            `yaml:"tls"`
 	Auth            MasterAuthConfig     `yaml:"auth"`

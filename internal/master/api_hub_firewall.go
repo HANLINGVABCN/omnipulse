@@ -270,91 +270,18 @@ func (s *Server) handleFirewallNodeAction(w http.ResponseWriter, r *http.Request
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
+		cleanManual, vErr := ValidateAndNormalizeManualPorts(req.Ports)
+		if vErr != nil {
+			http.Error(w, vErr.Error(), http.StatusBadRequest)
+			return
+		}
 		var merged []protocol.FirewallPortRule
 		for _, p := range fp.PublicPorts {
 			if p.Source == "proxy" {
 				merged = append(merged, p)
 			}
 		}
-		for _, p := range req.Ports {
-			if p.Source == "system" || p.Source == "proxy" {
-				continue
-			}
-			if p.Port <= 0 || p.Port > 65535 {
-				continue
-			}
-			pr := strings.ToLower(strings.TrimSpace(p.Proto))
-			if pr != "udp" && pr != "both" {
-				pr = "tcp"
-			}
-			p.Proto = pr
-			p.IPFamily = protocol.NormalizeIPFamily(p.IPFamily)
-			if p.PortEnd > 0 {
-				if p.PortEnd < p.Port || p.PortEnd > 65535 {
-					http.Error(w, fmt.Sprintf("端口段无效：%d-%d", p.Port, p.PortEnd), http.StatusBadRequest)
-					return
-				}
-				if p.PortEnd == p.Port {
-					p.PortEnd = 0
-				}
-			}
-			act := strings.ToLower(strings.TrimSpace(p.Action))
-			if act != "drop" {
-				act = "accept"
-			}
-			p.Action = act
-			if rawIPs := strings.TrimSpace(p.AllowIPs); rawIPs != "" {
-				var norm []string
-				hasV4, hasV6 := false, false
-				for _, tok := range strings.FieldsFunc(rawIPs, func(r rune) bool {
-					return r == ',' || r == ' ' || r == ';' || r == '\n' || r == '\r' || r == '\t'
-				}) {
-					tok = strings.TrimSpace(tok)
-					if tok == "" {
-						continue
-					}
-					if strings.Contains(tok, "/") {
-						pref, err := netip.ParsePrefix(tok)
-						if err != nil {
-							http.Error(w, "无效的来源网段: "+tok, http.StatusBadRequest)
-							return
-						}
-						m := pref.Masked()
-						if m.Addr().Is6() {
-							hasV6 = true
-						} else {
-							hasV4 = true
-						}
-						norm = append(norm, m.String())
-					} else {
-						addr, err := netip.ParseAddr(tok)
-						if err != nil {
-							http.Error(w, "无效的来源 IP: "+tok, http.StatusBadRequest)
-							return
-						}
-						u := addr.Unmap()
-						if u.Is6() {
-							hasV6 = true
-						} else {
-							hasV4 = true
-						}
-						norm = append(norm, u.String())
-					}
-				}
-				if p.IPFamily == "ipv4" && !hasV4 {
-					http.Error(w, "协议栈选择了「仅 IPv4」，但限定来源 IP 中未包含任何 IPv4 地址", http.StatusBadRequest)
-					return
-				}
-				if p.IPFamily == "ipv6" && !hasV6 {
-					http.Error(w, "协议栈选择了「仅 IPv6」，但限定来源 IP 中未包含任何 IPv6 地址", http.StatusBadRequest)
-					return
-				}
-				p.AllowIPs = strings.Join(norm, ",")
-			}
-			p.Remark = strings.TrimSpace(p.Remark)
-			p.Source = "manual"
-			merged = append(merged, p)
-		}
+		merged = append(merged, cleanManual...)
 		fp.PublicPorts = merged
 		if err := s.store.SaveFirewallPolicy(*fp); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

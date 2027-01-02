@@ -1086,3 +1086,96 @@ html.op-side-collapsed #sidebar .nav-btn.active::before {
 .pp-foot-link:hover {
   background: color-mix(in srgb, var(--ui-accent) 12%, transparent);
 }
+
+/* 8. Firewall Muted (Duplicate / Unlistened) Rules, Batch Cleanup & Baseline Strip */
+.table tbody tr.fw-row-muted {
+  opacity: 0.48;
+  transition: opacity 0.16s ease;
+}
+.table tbody tr.fw-row-muted:hover {
+  opacity: 0.96;
+}
+.table tbody tr.fw-row-muted td,
+.table tbody tr.fw-row-muted td strong {
+  color: var(--ui-muted);
+}
+.fw-status-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+.badge.fw-muted-badge,
+.badge.fw-chip-muted {
+  color: var(--ui-muted);
+  border-color: color-mix(in srgb, var(--ui-border) 85%, transparent);
+  background: color-mix(in srgb, var(--ui-surface-2) 70%, transparent);
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+.badge.fw-hint-badge {
+  color: var(--ui-warn);
+  border-color: color-mix(in srgb, var(--ui-warn) 35%, transparent);
+  background: color-mix(in srgb, var(--ui-warn) 10%, transparent);
+  font-size: 10.5px;
+}
+.fw-clean-group {
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  background: color-mix(in srgb, var(--ui-surface-2) 45%, transparent);
+}
+.fw-clean-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.fw-clean-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.fw-clean-item:hover {
+  background: var(--ui-hover);
+}
+.fw-baseline-strip {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-border);
+  background: color-mix(in srgb, var(--ui-surface-2) 55%, var(--ui-surface));
+}
+.fw-baseline-strip.has-warn {
+  border-color: color-mix(in srgb, var(--ui-warn) 42%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-warn) 7%, var(--ui-surface));
+}
+.fw-baseline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.fw-anomaly-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--ui-border) 70%, transparent);
+  font-size: 11.5px;
+}
+.fw-anomaly-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}

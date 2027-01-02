@@ -4,6 +4,7 @@ import { BAN_POLICY_PRESETS, renderBanPolicyRuleList } from '../firewall_policy.
 import { fwState, fwStateBadge } from './state.js';
 import { openAddWhitelistModal } from './whitelist.js';
 import { openAddBlacklistModal } from './blacklist.js';
+import { classifyFirewallPorts } from './port_health.js';
 
 export async function renderFirewallOverviewPage(container, onReload = null) {
   const reload = onReload || (() => renderFirewallOverviewPage(container));
@@ -69,19 +70,23 @@ export async function renderFirewallOverviewPage(container, onReload = null) {
             const sm = n.sys_metrics || null;
             const nonRoot = sm && sm.is_root === false;
             const noNft = sm && sm.has_nft === false;
+            const ports = Array.isArray(n.public_ports) ? n.public_ports : [];
+            const ph = classifyFirewallPorts(ports, [], { nodeOnline: false });
+            const dupCnt = ph.duplicateIndices.length;
             return `<tr class="fw-node-row" data-open-node="${esc(n.node_id)}" style="cursor:pointer">
               <td><a class="row-link" data-nav href="/firewall/${encodeURIComponent(n.node_id)}/ports">${n.protected_lock ? '🔒 ' : ''}${esc(n.alias || n.node_id)}</a>
                 <span class="muted mono" style="font-size:11px;margin-left:6px">${esc(n.public_ipv4 || n.node_id)}${nonRoot ? ' · 非root' : ''}${noNft ? ' · 无nft' : ''}</span></td>
               <td class="fw-stop-prop"><label class="switch"><input type="checkbox" class="fw-takeover" data-id="${esc(n.node_id)}" ${n.takeover_enabled ? 'checked' : ''} ${n.protected_lock ? 'disabled' : ''}><span class="slider"></span></label></td>
               <td class="fw-stop-prop"><label class="switch"><input type="checkbox" class="fw-strict" data-id="${esc(n.node_id)}" ${n.strict_whitelist ? 'checked' : ''} ${n.protected_lock ? 'disabled' : ''}><span class="slider"></span></label></td>
               <td>${fwStateBadge(n.state)}${n.blocked_packets ? `<span class="muted mono" style="font-size:11px;margin-left:4px">${n.blocked_packets} 包</span>` : ''}${n.last_err ? `<span style="color:var(--ui-danger);font-size:11px;margin-left:4px" title="${esc(n.last_err)}">⚠️</span>` : ''}</td>
-              <td><div style="display:flex;flex-wrap:wrap;gap:4px">${(n.public_ports || []).slice(0, 5).map(p => {
+              <td><div style="display:flex;flex-wrap:wrap;gap:4px">${ports.slice(0, 5).map((p, idx) => {
                 const pe = (p.port_end && p.port_end > p.port) ? `${p.port}-${p.port_end}` : `${p.port}`;
-                const cls = p.action === "drop" ? "danger" : (p.allow_ips ? "warn" : "ok");
+                const isDup = !!(ph.statuses[idx] && ph.statuses[idx].isDuplicate);
+                const cls = isDup ? "fw-chip-muted" : (p.action === "drop" ? "danger" : (p.allow_ips ? "warn" : "ok"));
                 const pfx = p.action === "drop" ? "✕ " : (p.allow_ips ? "🔒 " : "");
                 const pr = p.proto === "both" ? "TCP+UDP" : (p.proto || "tcp").toUpperCase();
-                return `<span class="badge ${cls} mono">${pfx}${esc(pr)}/${pe}</span>`;
-              }).join("")}${(n.public_ports || []).length > 5 ? `<span class="badge">+${(n.public_ports || []).length - 5}</span>` : ""}${(n.public_ports || []).length === 0 ? `<span class="muted" style="font-size:11px">无自定义规则</span>` : ""}</div></td>
+                return `<span class="badge ${cls} mono"${isDup ? ' title="重复手动规则（可清理）"' : ''}>${pfx}${esc(pr)}/${pe}</span>`;
+              }).join("")}${ports.length > 5 ? `<span class="badge">+${ports.length - 5}</span>` : ""}${dupCnt > 0 ? `<span class="badge fw-muted-badge" title="存在 ${dupCnt} 条重复手动规则，进入详情可一键清理">可清理 ${dupCnt}</span>` : ""}${ports.length === 0 ? `<span class="muted" style="font-size:11px">无自定义规则</span>` : ""}</div></td>
               <td><a data-nav href="/firewall/${encodeURIComponent(n.node_id)}/ports" style="color:var(--ui-accent);font-weight:600;font-size:12px;text-decoration:none">管理 ›</a></td>
             </tr>`;
           }).join('')}

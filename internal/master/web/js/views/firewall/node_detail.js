@@ -3,6 +3,7 @@ import { fwState, fwStateBadge, setCountdownTimer, stopCountdown } from './state
 import { bindInlineRemarkEditors, openAddWhitelistModal, openEditWhitelistExpiryModal, renderEditableRemarkCell, wlEntryKindTags, wlExpiryBadge, wlOriginBadge } from './whitelist.js';
 import { openAddBlacklistModal, renderBLPoolPane } from './blacklist.js';
 import { bindThreatQuickActions, renderThreatEventsWorkbench } from './blacklist_events.js';
+import { classifyFirewallPorts, detectAnomalousPublicListeners } from './port_health.js';
 
 let fwRulesSubTab = 'events'; // 'events' | 'policy' | 'blacklist'
 
@@ -350,6 +351,122 @@ function openStrictPortModal(nodeAlias, nodeID, allStrictPorts, editIdx, onSaved
 }
 
 
+function openCleanMutedPortsModal(nodeAlias, nodeID, allPorts, portHealth, onSaved) {
+  const dupList = portHealth.duplicateIndices || [];
+  const unlList = portHealth.unlistenedOnlyIndices || [];
+  const renderItems = (indices, defaultChecked) => indices.map((idx) => {
+    const p = allPorts[idx];
+    const st = portHealth.statuses[idx] || {};
+    const { proto, portTxt } = fmtPortLabel(p);
+    const reason = st.isDuplicate
+      ? (st.dupLabel + (st.isUnlistened ? ' · 当前未监听' : ''))
+      : '当前公网无进程监听';
+    return `
+      <label class="fw-clean-item">
+        <input type="checkbox" class="fw-clean-chk" value="${idx}" ${defaultChecked ? 'checked' : ''}>
+        <span class="mono" style="font-weight:600;min-width:110px">${esc(proto)}/${esc(portTxt)}</span>
+        <span class="muted" style="flex:1;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.remark || '-')}</span>
+        <span class="badge fw-muted-badge">${esc(reason)}</span>
+      </label>`;
+  }).join('');
+
+  const card = showModal(`
+    <h3>🧹 清理置灰手动规则（${esc(nodeAlias || nodeID)}）</h3>
+    <div class="muted" style="font-size:12px;margin-bottom:10px">以下仅列出未限 IP、非拦截的普通手动放行规则；确认后将一次性提交变更（绝不触碰系统保护与代理自动规则）。</div>
+    ${dupList.length > 0 ? `
+      <div class="fw-clean-group">
+        <div class="fw-clean-group-head">
+          <strong>重复手动规则 (${dupList.length})</strong>
+          <span class="muted" style="font-size:11px">已由自动规则完全放行，默认勾选</span>
+        </div>
+        ${renderItems(dupList, true)}
+      </div>` : ''}
+    ${unlList.length > 0 ? `
+      <div class="fw-clean-group">
+        <div class="fw-clean-group-head">
+          <strong>当前未监听手动规则 (${unlList.length})</strong>
+          <span class="muted" style="font-size:11px">可能为旧服务残留或服务暂未启动，默认不勾选</span>
+        </div>
+        ${renderItems(unlList, false)}
+      </div>` : ''}
+    <div class="btn-row" style="justify-content:space-between;margin-top:12px">
+      <div class="btn-row">
+        <button class="btn sm" id="cmSelectAll">全选</button>
+        <button class="btn sm" id="cmSelectNone">全不选</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn" id="cmCancel">取消</button>
+        <button class="btn danger" id="cmConfirm">删除所选</button>
+      </div>
+    </div>
+  `);
+
+  const chks = () => Array.from(card.querySelectorAll('.fw-clean-chk'));
+  const btnConfirm = card.querySelector('#cmConfirm');
+  const syncCount = () => {
+    const cnt = chks().filter((c) => c.checked).length;
+    btnConfirm.textContent = cnt > 0 ? `删除所选 (${cnt})` : '请先勾选规则';
+    btnConfirm.disabled = cnt === 0;
+  };
+  chks().forEach((c) => { c.onchange = syncCount; });
+  syncCount();
+  card.querySelector('#cmSelectAll').onclick = () => { chks().forEach((c) => { c.checked = true; }); syncCount(); };
+  card.querySelector('#cmSelectNone').onclick = () => { chks().forEach((c) => { c.checked = false; }); syncCount(); };
+  card.querySelector('#cmCancel').onclick = closeModal;
+  btnConfirm.onclick = async () => {
+    const removeSet = new Set(chks().filter((c) => c.checked).map((c) => Number(c.value)));
+    if (removeSet.size === 0) return;
+    btnConfirm.disabled = true;
+    const nextManual = allPorts.filter((p, i) => p.source !== 'proxy' && p.source !== 'system' && p.source !== 'site' && !removeSet.has(i));
+    try {
+      await api(`/api/firewall/nodes/${encodeURIComponent(nodeID)}/ports`, { method: 'POST', json: { ports: nextManual } });
+      closeModal();
+      toast(`已一次性清理 ${removeSet.size} 条置灰规则并同步生效`, 'ok');
+      onSaved();
+    } catch (err) {
+      btnConfirm.disabled = false;
+      syncCount();
+      toast(err.message, 'err');
+    }
+  };
+}
+
+function renderSecurityBaselineBanner(baseline, anomalies) {
+  const hasBaseline = baseline && typeof baseline === 'object' && (baseline.ssh_checked || baseline.syslog_checked);
+  const hasAnomalies = Array.isArray(anomalies) && anomalies.length > 0;
+  if (!hasBaseline && !hasAnomalies) return '';
+
+  const pills = [];
+  if (hasBaseline && baseline.ssh_checked) {
+    if (baseline.ssh_password_auth) {
+      pills.push(`<span class="badge warn" title="sshd -T 显示 PasswordAuthentication yes，建议关闭密码登录仅保留密钥">⚠️ SSH 开启密码登录</span>`);
+    } else {
+      pills.push(`<span class="badge ok" title="sshd -T 已关闭密码登录">✓ SSH 仅密钥登录</span>`);
+    }
+    if (baseline.ssh_permit_root === 'yes') {
+      pills.push(`<span class="badge warn" title="PermitRootLogin 为 yes，建议改为 prohibit-password">⚠️ Root 允许密码登录</span>`);
+    }
+  }
+  if (hasBaseline && baseline.syslog_checked) {
+    if (baseline.syslog_running) {
+      pills.push(`<span class="badge ok" title="检测到活跃日志守护进程：${esc(baseline.syslog_daemon || 'running')}">✓ 日志守护 (${esc(baseline.syslog_daemon || '正常')})</span>`);
+    } else {
+      pills.push(`<span class="badge warn" title="未检测到运行中的 journald / rsyslogd / syslogd，可能缺少登录审计日志">⚠️ 缺少日志守护进程</span>`);
+    }
+  }
+  const hasWarn = (hasBaseline && (baseline.ssh_password_auth || baseline.ssh_permit_root === 'yes' || (baseline.syslog_checked && !baseline.syslog_running))) || hasAnomalies;
+  return `
+    <div class="fw-baseline-strip ${hasWarn ? 'has-warn' : ''}" style="margin-bottom:10px">
+      <div class="fw-baseline-head">
+        <span style="font-weight:600;font-size:12px">🛡️ 本机安全基线巡检</span>
+        <div class="btn-row" style="flex-wrap:wrap;gap:5px">${pills.join('')}${hasAnomalies ? `<span class="badge warn">⚠️ ${anomalies.length} 项异常公网监听</span>` : ''}</div>
+      </div>
+      ${hasAnomalies ? `<div class="fw-anomaly-list">${anomalies.map((a) => `
+        <div class="fw-anomaly-row"><span class="mono" style="font-weight:600">${esc(a.proto.toUpperCase())}/${a.port} (${esc(a.process)})</span><span class="muted">${esc(a.reason)}</span></div>
+      `).join('')}</div>` : ''}
+    </div>`;
+}
+
 export async function renderFirewallNodePage(container, nodeID, onReload = null) {
   const reload = onReload || (() => renderFirewallNodePage(container, nodeID));
   const d = await api(`/api/firewall/nodes/${encodeURIComponent(nodeID)}/detail`);
@@ -365,6 +482,11 @@ export async function renderFirewallNodePage(container, nodeID, onReload = null)
   const meshNodes = Array.isArray(d.dynamic_mesh_nodes) ? d.dynamic_mesh_nodes : [];
   const events = Array.isArray(d.events) ? d.events : [];
   const listening = Array.isArray(d.listening_ports) ? d.listening_ports : [];
+  const securityBaseline = d.security_baseline || null;
+  const nodeOnline = String(node.status || '').toLowerCase() !== 'offline';
+  const portHealth = classifyFirewallPorts(ports, listening, { nodeOnline });
+  const anomalies = detectAnomalousPublicListeners(listening, ports);
+  const mutedCount = portHealth.mutedIndices.length;
   const curIP = d.current_client_ip || '';
   const curIsWL = !!d.current_is_wl;
 
@@ -419,6 +541,7 @@ export async function renderFirewallNodePage(container, nodeID, onReload = null)
     ${fwState.nodeTab === 'ports' ? `
       ${!fp.takeover_enabled ? `<div class="callout-warn" style="margin-bottom:10px;font-size:12px">💡 当前尚未开启「防火墙接管」，以下端口策略暂未写入内核；开启右上角「防火墙接管」后按安全组模式立即生效。</div>` : ''}
       ${fp.strict_whitelist ? `<div class="callout-warn" style="margin-bottom:10px;font-size:12px">🛡️ 当前已开启「严格白名单」：陌生 IP 仅能访问 <a data-nav href="/firewall/${encodeURIComponent(nodeID)}/whitelist" style="color:var(--ui-accent);font-weight:600">严格白名单</a> 中设置的任意 IP 例外端口（含梯子），其余端口仅限白名单 IP。</div>` : ''}
+      ${renderSecurityBaselineBanner(securityBaseline, anomalies)}
       <div class="compact-panel" style="margin-bottom:12px">
         <div class="compact-toolbar">
           <div>
@@ -426,6 +549,7 @@ export async function renderFirewallNodePage(container, nodeID, onReload = null)
             <span class="muted" style="font-size:11.5px;margin-left:8px">安全组模式：默认拦截所有未列出的公网端口，仅放行下方列表中的端口</span>
           </div>
           ${!locked ? `<div class="btn-row" style="flex-wrap:wrap">
+            ${mutedCount > 0 ? `<button id="btnCleanMutedPorts" class="btn sm" title="批量清理已置灰的重复或未监听手动规则（弹窗确认后一次性提交）">🧹 清理置灰 (${mutedCount})</button>` : ''}
             <button id="btnScanImportPorts" class="btn sm" title="自动扫描本机正在公网监听的业务端口（如 sing-box、Nginx、Docker 端口）并一键加入放行列表">🔍 扫描导入本机端口</button>
             <button id="btnQuickPortPreset" class="btn sm">⚡ 常用端口</button>
             <button id="btnNodeAddPort" class="btn sm primary">＋ 放行/管理端口</button>
@@ -436,13 +560,20 @@ export async function renderFirewallNodePage(container, nodeID, onReload = null)
           <thead><tr><th>协议 / IP 栈</th><th>端口</th><th>策略</th><th>限定来源 IP</th><th>管理方式</th><th>备注</th><th>操作</th></tr></thead>
           <tbody>${ports.map((p, idx) => {
             const { proto, portTxt } = fmtPortLabel(p);
-            return `<tr>
+            const st = portHealth.statuses[idx] || {};
+            const rowCls = st.isMuted ? ' class="fw-row-muted"' : '';
+            const statusBadges = [
+              st.isDuplicate ? `<span class="badge fw-muted-badge" title="${esc(st.dupLabel)}（删除不影响业务）">重复</span>` : '',
+              st.isUnlistened ? `<span class="badge fw-muted-badge" title="当前公网无进程监听此端口，可能是旧服务残留或服务暂未启动">未监听</span>` : '',
+              st.partialHint ? `<span class="badge fw-hint-badge" title="${esc(st.partialHint)}">${esc(st.partialHint)}</span>` : '',
+            ].filter(Boolean).join(' ');
+            return `<tr${rowCls}>
               <td class="mono">${esc(proto)}${fmtIPFamilyBadge(p.ip_family)}</td>
               <td class="mono"><strong>${esc(portTxt)}</strong></td>
               <td>${fmtPortPolicyBadge(p)}</td>
               <td class="mono muted" style="font-size:11.5px">${p.allow_ips ? esc(p.allow_ips) : '全部来源'}</td>
               <td><span class="badge ${p.source === 'system' || p.source === 'proxy' || p.source === 'site' ? 'accent' : ''}">${p.source === 'system' ? '系统保护' : (p.source === 'proxy' ? '代理自动' : (p.source === 'site' ? '🌐 网站自动' : '手动规则'))}</span></td>
-              <td class="muted">${esc(p.remark || '-')}</td>
+              <td class="muted">${esc(p.remark || '-')}${statusBadges ? ` <span class="fw-status-badges">${statusBadges}</span>` : ''}</td>
               <td>${(p.source === 'proxy' || p.source === 'site')
                 ? `<span class="muted" style="font-size:11.5px">${p.source === 'site' ? '随网站启停' : '随代理启停'}</span>`
                 : (p.source === 'system'
@@ -702,6 +833,8 @@ export async function renderFirewallNodePage(container, nodeID, onReload = null)
       }
     };
   }
+  const btnCleanMuted = document.getElementById('btnCleanMutedPorts');
+  if (btnCleanMuted) btnCleanMuted.onclick = () => openCleanMutedPortsModal(node.alias, nodeID, ports, portHealth, () => reload());
   const btnAddPort = document.getElementById('btnNodeAddPort');
   if (btnAddPort) btnAddPort.onclick = () => openPortRuleModal(node.alias, nodeID, ports, -1, null, () => reload());
   const btnQuickPreset = document.getElementById('btnQuickPortPreset');
