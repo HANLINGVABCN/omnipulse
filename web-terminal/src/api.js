@@ -18,8 +18,25 @@ export function sshApiUrl(path) {
 }
 
 export async function api(path, method = 'GET', body, options = {}) {
-  const controller = options.timeoutMs ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), options.timeoutMs) : null;
+  const timeoutController = options.timeoutMs ? new AbortController() : null;
+  const externalSignal = options.signal || null;
+  let signal = externalSignal || timeoutController?.signal;
+  let combinedController = null;
+  let onExternalAbort = null;
+  let onTimeoutAbort = null;
+  if (timeoutController && externalSignal) {
+    combinedController = new AbortController();
+    signal = combinedController.signal;
+    if (externalSignal.aborted) {
+      combinedController.abort(externalSignal.reason);
+    } else {
+      onExternalAbort = () => combinedController.abort(externalSignal.reason);
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    onTimeoutAbort = () => combinedController.abort();
+    timeoutController.signal.addEventListener('abort', onTimeoutAbort, { once: true });
+  }
+  const timer = timeoutController ? setTimeout(() => timeoutController.abort(), options.timeoutMs) : null;
   try {
     const url = sshApiUrl(path);
     const headers = authHeaders(body !== undefined ? { 'Content-Type': 'application/json' } : {});
@@ -28,7 +45,7 @@ export async function api(path, method = 'GET', body, options = {}) {
       credentials: 'same-origin',
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller?.signal,
+      signal,
     });
     const renewed = (res.headers.get('X-OmniPulse-Session-Token') || '').trim();
     if (renewed) {
@@ -58,11 +75,17 @@ export async function api(path, method = 'GET', body, options = {}) {
     }
     return data;
   } catch (error) {
-    if (controller?.signal.aborted) {
+    if (timeoutController?.signal.aborted && !externalSignal?.aborted) {
       throw new Error('请求超时，请重试；已提交的保存不会自动重复执行');
     }
     throw error;
   } finally {
     if (timer) clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+    if (timeoutController && onTimeoutAbort) {
+      timeoutController.signal.removeEventListener('abort', onTimeoutAbort);
+    }
   }
 }

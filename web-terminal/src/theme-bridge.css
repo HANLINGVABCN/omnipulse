@@ -397,6 +397,430 @@
   flex-shrink: 0;
 }
 
+.op-ssh-wb .fm-status-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+
+.op-ssh-wb .fm-status-spin {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+}
+
+/* ==================== FileManager Navigation Loading, Skeleton & Mobile Touch UX ==================== */
+.op-ssh-wb .fm-row,
+.op-ssh-wb .fm-drag-handle,
+.op-ssh-wb .fm-crumb-btn,
+.op-ssh-wb .fm-row-shelf-drag,
+.op-ssh-wb .fm-nav-cancel {
+  touch-action: manipulation;
+}
+
+.op-ssh-wb .fm-refresh-icon {
+  display: inline-block;
+  line-height: 1;
+}
+
+.op-ssh-wb .fm-refresh-btn.spinning .fm-refresh-icon {
+  animation: sp-spin 0.85s linear infinite;
+}
+
+.op-ssh-wb .fm-breadcrumbs.loading {
+  border-color: rgba(226, 168, 92, 0.35);
+}
+
+.op-ssh-wb .fm-crumb-btn.pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.op-ssh-wb .fm-crumb-spin {
+  width: 10px;
+  height: 10px;
+  border-width: 1.5px;
+}
+
+.op-ssh-wb .fm-head {
+  z-index: 3;
+}
+
+.op-ssh-wb .fm-progress-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+  background: var(--accent-dim);
+  pointer-events: none;
+}
+
+.op-ssh-wb .fm-progress-bar::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -35%;
+  width: 35%;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: fm-indeterminate 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes fm-indeterminate {
+  0% { left: -35%; width: 35%; }
+  55% { left: 45%; width: 45%; }
+  100% { left: 105%; width: 25%; }
+}
+
+.op-ssh-wb .fm-list.fm-refreshing .fm-row:not(.fm-head) {
+  opacity: 0.72;
+  transition: opacity 0.14s ease;
+}
+
+.op-ssh-wb .fm-nav-loading {
+  position: relative;
+  min-height: 210px;
+  overflow: hidden;
+}
+
+.op-ssh-wb .fm-skeleton-list {
+  pointer-events: none;
+}
+
+.op-ssh-wb .fm-skeleton-row {
+  pointer-events: none;
+  background: transparent !important;
+}
+
+.op-ssh-wb .fm-skeleton-row .fm-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.op-ssh-wb .fm-skel {
+  display: inline-block;
+  height: 11px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  animation: fm-skel-pulse 1.35s ease-in-out infinite;
+}
+
+[data-resolved-mode="light"] .op-ssh-wb .fm-skel {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+.op-ssh-wb .fm-skel-icon {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.op-ssh-wb .fm-skel-name {
+  max-width: 78%;
+}
+
+.op-ssh-wb .fm-skel-size {
+  width: 44px;
+}
+
+.op-ssh-wb .fm-skel-time {
+  width: 74px;
+}
+
+@keyframes fm-skel-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.92; }
+}
+
+.op-ssh-wb .fm-nav-pill {
+  position: absolute;
+  top: 40%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--border2);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  color: var(--text);
+  font-size: 12.5px;
+  z-index: 2;
+  animation: fm-pill-in 0.16s ease 0.12s both;
+}
+
+[data-resolved-mode="light"] .op-ssh-wb .fm-nav-pill {
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
+.op-ssh-wb .fm-nav-pill-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.op-ssh-wb .fm-nav-cancel {
+  flex-shrink: 0;
+  border: 1px solid var(--border2);
+  background: var(--panel2);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+
+.op-ssh-wb .fm-nav-cancel:hover,
+.op-ssh-wb .fm-nav-cancel:active {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+@keyframes fm-pill-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 4px));
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+}
+
+.op-ssh-wb .fm-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.op-ssh-wb .fm-loading-inline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* Mobile-specific FileManager polish inside #app.android-app */
+.op-ssh-wb #app.android-app .fm-wrap {
+  padding: 6px;
+  gap: 6px;
+}
+
+.op-ssh-wb #app.android-app .fm-header-bar {
+  padding: 6px 8px;
+  gap: 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+}
+
+.op-ssh-wb #app.android-app .fm-nav-row {
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+
+.op-ssh-wb #app.android-app .fm-nav-row .btn {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.op-ssh-wb #app.android-app .fm-icon-btn {
+  min-width: 34px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.op-ssh-wb #app.android-app .fm-icon-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.op-ssh-wb #app.android-app .fm-breadcrumbs {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 34px;
+  height: 34px;
+  padding: 2px 7px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.op-ssh-wb #app.android-app .fm-path {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  order: 0;
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 8px;
+  font-size: 15px;
+}
+
+.op-ssh-wb #app.android-app .fm-crumb-btn {
+  min-height: 28px;
+  padding: 2px 5px;
+  font-size: 12px;
+}
+
+.op-ssh-wb #app.android-app .fm-mobile-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.op-ssh-wb #app.android-app .fm-filter-input {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 9px;
+  font-size: 16px;
+}
+
+.op-ssh-wb #app.android-app .fm-mobile-actions {
+  flex-wrap: nowrap;
+  gap: 5px;
+  min-height: 32px;
+}
+
+.op-ssh-wb #app.android-app .fm-mobile-actions .btn {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 9px;
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.op-ssh-wb #app.android-app .fm-sel-clear-btn {
+  background: var(--accent-dim);
+  border-color: rgba(226, 168, 92, 0.45);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.op-ssh-wb #app.android-app .fm-mobile-act-scroll {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.op-ssh-wb #app.android-app .fm-mobile-act-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.op-ssh-wb #app.android-app .fm-row {
+  min-height: 44px;
+  padding: 6px 8px;
+  gap: 6px;
+  margin-bottom: 1px;
+}
+
+.op-ssh-wb #app.android-app .fm-row.fm-head {
+  min-height: 32px;
+  padding: 5px 8px;
+}
+
+.op-ssh-wb #app.android-app .fm-size {
+  width: 58px;
+  font-size: 11px;
+}
+
+.op-ssh-wb #app.android-app .fm-row-mob-ops {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 66px;
+  flex-shrink: 0;
+}
+
+.op-ssh-wb #app.android-app .fm-head-mob-ops {
+  width: 66px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.op-ssh-wb #app.android-app .fm-mob-op-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.op-ssh-wb #app.android-app .fm-mob-op-btn:active {
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-color: rgba(226, 168, 92, 0.35);
+}
+
+.op-ssh-wb #app.android-app .fm-row:active:not(.fm-head):not(.fm-skeleton-row) {
+  background: var(--accent-dim);
+}
+
+.op-ssh-wb #app.android-app .fm-nav-loading {
+  min-height: 150px;
+}
+
+.op-ssh-wb #app.android-app .fm-nav-pill {
+  top: 40%;
+  padding: 8px 14px;
+}
+
+.op-ssh-wb #app.android-app .fm-nav-cancel {
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.op-ssh-wb #app.android-app .fm-status-bar {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.op-ssh-wb #app.android-app .fm-status-hint {
+  display: none !important;
+}
+
 .op-ssh-wb .fm-chmod-row {
   display: flex;
   align-items: center;

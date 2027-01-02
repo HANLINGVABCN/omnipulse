@@ -1016,7 +1016,7 @@ function Workbench({ controller, initialView, onViewChange }) {
                 <div className="stage-content">
                   {(workspaceOpened || l1 === 'workspace') && (
                     <div className={'stage-pane' + (l1 === 'workspace' ? ' show' : '')}>
-                      <WorkspacePanel fullPage active={l1 === 'workspace' && mobileWorkActive} keyboardOpen={keyboardOpen} />
+                      <WorkspacePanel fullPage active={l1 === 'workspace' && mobileWorkActive} mobile={android} keyboardOpen={keyboardOpen} />
                     </div>
                   )}
                   {l1 === 'terminal' && termSessions.map((s) => (
@@ -1078,6 +1078,7 @@ function Workbench({ controller, initialView, onViewChange }) {
                       <FileManager
                         session={s}
                         active={activeFile === s.id && mobileWorkActive}
+                        mobile={android}
                         hosts={hosts}
                         onOpenTerminalAt={openTerminalAt}
                         onToast={showToast}

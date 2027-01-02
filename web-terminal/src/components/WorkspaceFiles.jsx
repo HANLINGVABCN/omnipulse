@@ -3,6 +3,8 @@ import {api, authHeaders, sshApiUrl} from '../api.js';
 import {ws} from '../ws.js';
 import {collectWorkspaceDrop, workspaceSelection, workspaceUploadBody} from '../workspace-upload.js';
 
+const SKELETON_WIDTHS = ['38%', '54%', '28%', '46%', '62%', '34%', '44%'];
+const DBL_TAP_MS = 380;
 const full = (parent,name) => parent ? parent+'/'+name : name;
 const WS_DRAG_MIME = 'application/x-omnipulse-workspace-items';
 const size = entry => entry.directory ? '—' : entry.size<1024 ? entry.size+' B' : entry.size<1048576 ? (entry.size/1024).toFixed(1)+' KB' : (entry.size/1048576).toFixed(1)+' MB';
@@ -37,19 +39,24 @@ function readWorkspaceDragItems(dt) {
   return Array.isArray(window.__omnipulseWsDragItems) ? window.__omnipulseWsDragItems : [];
 }
 
-export default function WorkspaceFiles({config,configLoaded=true,active,session,onPath,onConfigure,onOpenTerminal}) {
+export default function WorkspaceFiles({config,configLoaded=true,active,mobile=false,session,onPath,onConfigure,onOpenTerminal}) {
   const enabled = !!(configLoaded && config?.enabled);
   const path = session.path||'';
   const parentPath = path ? path.split('/').slice(0,-1).join('/') : '';
   const [entries,setEntries] = useState([]), [input,setInput] = useState('/workspace/'+path), [selected,setSelected] = useState(new Set());
-  const [busy,setBusy] = useState(false), [error,setError] = useState(''), [menu,setMenu] = useState(null), [prompt,setPrompt] = useState(null), [editing,setEditing] = useState(null);
+  const [busy,setBusy] = useState(false), [navTarget,setNavTarget] = useState(null), [error,setError] = useState(''), [menu,setMenu] = useState(null), [prompt,setPrompt] = useState(null), [editing,setEditing] = useState(null);
   const [sort,setSort] = useState({key:'name',descending:false}), [drag,setDrag] = useState(false), [dropFolder,setDropFolder] = useState(null), [dropParent,setDropParent] = useState(false), [draggingNames,setDraggingNames] = useState(() => new Set());
   const [progress,setProgress] = useState(null), [clipVersion,setClipVersion] = useState(0);
-  const uploadInput = useRef(null), folderInput = useRef(null), request = useRef(null), locked = useRef(false);
+  const uploadInput = useRef(null), folderInput = useRef(null), listRef = useRef(null), request = useRef(null), locked = useRef(false);
+  const lastTapRef = useRef({ name: '', at: 0 }), suppressDblUntilRef = useRef(0);
   const load = async (target=path) => {
     if(!enabled) return;
     const result = await api('/workspace/files?path='+encodeURIComponent(target));
-    setEntries(result.entries||[]);setSelected(new Set());setError('');setInput('/workspace'+(target ? '/'+target : ''));if(target!==path) onPath(target);
+    setEntries(result.entries||[]);setSelected(new Set());setError('');setInput('/workspace'+(target ? '/'+target : ''));
+    if(target!==path) {
+      onPath(target);
+      if(listRef.current) listRef.current.scrollTop = 0;
+    }
   };
   useEffect(() => {
     setInput('/workspace'+(path ? '/'+path : ''));
@@ -76,7 +83,20 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
     try {await fn();if(refresh) await load();} catch(e) {setError(e.message);await load().catch(()=>{});} finally {locked.current=false;setBusy(false);}
   };
   const action = (name,args) => api('/workspace/action','POST',{name,arguments:args});
-  const navigate = target => act(() => load(target),false);
+  const navigate = (target) => act(async () => {
+    lastTapRef.current = { name: '', at: 0 };
+    const changing = target !== path;
+    if (changing) {
+      setNavTarget(target);
+      setInput('/workspace' + (target ? '/' + target : ''));
+      if (listRef.current) listRef.current.scrollTop = 0;
+    }
+    try {
+      await load(target);
+    } finally {
+      if (changing) setNavTarget(null);
+    }
+  }, false);
   const sorted = [...entries].sort((a,b) => {
     if(a.directory!==b.directory) return a.directory ? -1 : 1;
     const value = sort.key==='name' ? a.name.localeCompare(b.name,undefined,{numeric:true,sensitivity:'base'}) : (a[sort.key]||0)-(b[sort.key]||0);
@@ -238,15 +258,38 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
       {progress && <div className="fm-transfer-bar" role="status"><div className="fm-transfer-info"><span>{progress.native?'已上传':'上传'} {progress.count} 个文件</span>{progress.native?<span className="spinner-dot"/>:<><span className="fm-transfer-speed">{progress.percent}%</span><button className="btn btn-sm" onClick={()=>request.current?.abort()}>取消</button></>}</div>{!progress.native&&<div className="fm-transfer-track"><div className="fm-transfer-fill" style={{width:progress.percent+'%'}}/></div>}</div>}
       {prompt && <div className="workspace-file-prompt">{prompt.kind==='delete' ? <span>删除选中的 {chosen.length} 项及其中内容？</span> : <input aria-label="文件或文件夹名称" autoFocus value={prompt.name} onChange={event=>setPrompt({...prompt,name:event.target.value})} onKeyDown={event=>{if(event.key==='Enter') submit();if(event.key==='Escape') setPrompt(null);}}/>}<button className="btn btn-sm" disabled={busy} onClick={submit}>{prompt.kind==='delete'?'删除':'保存'}</button><button className="btn btn-sm" onClick={()=>setPrompt(null)}>取消</button></div>}
       {editing && <div className="workspace-editor"><div className="fm-editor-hdr"><strong>{editing.path}</strong><button className="btn btn-sm" disabled={busy} onClick={()=>act(async()=>{await action('workspace_write',{path:editing.path,content:editing.content,expectedHash:editing.sha256});setEditing(null);})}>保存文件</button><button className="btn btn-sm" onClick={()=>setEditing(null)}>取消</button></div><textarea aria-label="工作区文件内容" value={editing.content} onChange={event=>setEditing({...editing,content:event.target.value})}/></div>}
-      <div className={'fm-list'+(drag?' drag':'')} onContextMenu={event=>context(event,null)} onDragEnter={onListDragOver} onDragOver={onListDragOver} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget)){setDrag(false);setDropFolder(null);}}} onDrop={event=>drop(event,path)}>
-        <div className="fm-row fm-head">{[['name','名称','fm-name'],['size','大小','fm-size'],['mtime','修改时间','fm-time']].map(([key,label,style])=><span key={key} className={style+' fm-sortable'} onClick={()=>setSort({key,descending:sort.key===key?!sort.descending:false})}>{label} {sort.key===key&&(sort.descending?'▼':'▲')}</span>)}</div>
-        {busy&&!progress && <div className="fm-loading">处理中…</div>}
-        {!busy&&!entries.length && <div className="fm-loading">空目录，可直接从电脑拖入文件/文件夹上传</div>}
-        {sorted.map(entry=>{
+      <div ref={listRef} className={'fm-list'+(drag?' drag':'')+(navTarget!==null?' fm-navigating':'')+(busy&&navTarget===null?' fm-refreshing':'')} onContextMenu={event=>context(event,null)} onDragEnter={onListDragOver} onDragOver={onListDragOver} onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget)){setDrag(false);setDropFolder(null);}}} onDrop={event=>drop(event,path)}>
+        <div className="fm-row fm-head">
+          {[['name','名称','fm-name'],['size','大小','fm-size'],['mtime','修改时间','fm-time']].map(([key,label,style])=><span key={key} className={style+' fm-sortable'} onClick={()=>setSort({key,descending:sort.key===key?!sort.descending:false})}>{label} {sort.key===key&&(sort.descending?'▼':'▲')}</span>)}
+          {(busy || navTarget !== null) && !progress && <div className="fm-progress-bar" aria-hidden="true" />}
+        </div>
+        {navTarget !== null ? (
+          <div className="fm-nav-loading" role="status" aria-live="polite">
+            <div className="fm-skeleton-list" aria-hidden="true">
+              {SKELETON_WIDTHS.map((w, idx) => (
+                <div key={idx} className="fm-row fm-skeleton-row">
+                  <span className="fm-name">
+                    <span className="fm-skel fm-skel-icon" />
+                    <span className="fm-skel fm-skel-name" style={{ width: w, animationDelay: `${idx * 70}ms` }} />
+                  </span>
+                  <span className="fm-size"><span className="fm-skel fm-skel-size" style={{ animationDelay: `${idx * 70}ms` }} /></span>
+                  <span className="fm-time"><span className="fm-skel fm-skel-time" style={{ animationDelay: `${idx * 70}ms` }} /></span>
+                </div>
+              ))}
+            </div>
+            <div className="fm-nav-pill">
+              <span className="spinner-dot" />
+              <span className="fm-nav-pill-text">正在打开 {navTarget ? navTarget.split('/').pop() : '/workspace'}…</span>
+            </div>
+          </div>
+        ) : (
+          <>
+            {!busy&&!entries.length && <div className="fm-empty">空目录，可直接从电脑拖入文件/文件夹上传</div>}
+            {sorted.map(entry=>{
           const isDropTarget = entry.directory && dropFolder === entry.name;
           const isDragging = draggingNames.has(entry.name);
-          return <div key={entry.name} data-name={entry.name} className={'fm-row'+(selected.has(entry.name)?' on':'')+(isDropTarget?' drop-target':'')+(isDragging?' dragging':'')} tabIndex={0} draggable={true}
-            onDragStart={event=>startDrag(event,entry)}
+          return <div key={entry.name} data-name={entry.name} className={'fm-row'+(selected.has(entry.name)?' on':'')+(isDropTarget?' drop-target':'')+(isDragging?' dragging':'')} tabIndex={0} draggable={!mobile}
+            onDragStart={event=>{if(!mobile) startDrag(event,entry);}}
             onDragEnd={()=>{window.__omnipulseWsDragItems=null;setDrag(false);setDropFolder(null);setDropParent(false);setDraggingNames(new Set());}}
             onDragOver={event=>{
               if (busy) return;
@@ -268,9 +311,25 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
               }
             }}
             onDragLeave={event=>{if(entry.directory&&!event.currentTarget.contains(event.relatedTarget)&&dropFolder===entry.name) setDropFolder(null);}}
-            onClick={event=>setSelected(previous=>{const next=event.ctrlKey||event.metaKey?new Set(previous):new Set();next.has(entry.name)&& (event.ctrlKey||event.metaKey) ? next.delete(entry.name) : next.add(entry.name);return next;})}
-            onDoubleClick={()=>entry.directory?navigate(full(path,entry.name)):read(entry)} onKeyDown={event=>{if(event.key==='Enter') entry.directory?navigate(full(path,entry.name)):read(entry);}}
-            onContextMenu={event=>context(event,entry)}
+            onClick={event=>{
+              const now = Date.now();
+              if (!event.ctrlKey && !event.metaKey && lastTapRef.current.name === entry.name && (now - lastTapRef.current.at) <= DBL_TAP_MS) {
+                lastTapRef.current = { name: '', at: 0 };
+                suppressDblUntilRef.current = now + 500;
+                entry.directory ? navigate(full(path, entry.name)) : read(entry);
+                return;
+              }
+              lastTapRef.current = { name: entry.name, at: now };
+              setSelected(previous=>{const next=event.ctrlKey||event.metaKey?new Set(previous):new Set();next.has(entry.name)&& (event.ctrlKey||event.metaKey) ? next.delete(entry.name) : next.add(entry.name);return next;});
+            }}
+            onDoubleClick={()=>{
+              const now = Date.now();
+              if (now < suppressDblUntilRef.current) return;
+              lastTapRef.current = { name: '', at: 0 };
+              suppressDblUntilRef.current = now + 500;
+              entry.directory?navigate(full(path,entry.name)):read(entry);
+            }} onKeyDown={event=>{if(event.key==='Enter') entry.directory?navigate(full(path,entry.name)):read(entry);}}
+            onContextMenu={event=>{lastTapRef.current={name:'',at:0};context(event,entry);}}
             onDrop={event=>drop(event,entry.directory?full(path,entry.name):path)}>
             <span className="fm-name" title={entry.name + '（可拖进子目录移动、拖到 AI 对话作为上下文）'}>
               <span className="ws-row-label">{entry.directory?'📁':'📄'} {entry.name}</span>
@@ -280,6 +339,8 @@ export default function WorkspaceFiles({config,configLoaded=true,active,session,
             <span className="fm-time">{time(entry.mtime)}</span>
           </div>;
         })}
+          </>
+        )}
         {drag && <div className="ws-drop-banner">松开上传到 {dropFolder ? '/workspace/' + full(path, dropFolder) : input}</div>}
       </div>
       <div className="workspace-file-status"><span>{entries.length} 项{selected.size?'，已选 '+selected.size+' 项':''} · 支持拖入上传、拖入文件夹移动、拖到 AI 对话</span><span title={config.directory}>{config.directory}</span></div>

@@ -285,8 +285,27 @@ export async function runTransferAction(id, action) {
   }
 }
 
+function normTransferDir(p) {
+  const cleaned = String(p || '/').replace(/\/+/g, '/');
+  return cleaned.length > 1 ? cleaned.replace(/\/+$/, '') : (cleaned || '/');
+}
+
 export async function startCrossDriveTransfer(dragItems, target, mode = 'copy') {
   if (!dragItems || !dragItems.length || !target || !target.mountId) return;
+  const destDirNorm = normTransferDir(target.destDir || '/');
+  const effectiveItems = dragItems.filter((it) => {
+    if (it.mount_id !== target.mountId) return true;
+    const itemPathNorm = normTransferDir(it.path || '/');
+    const parentNorm = itemPathNorm === '/' ? '/' : normTransferDir(itemPathNorm.slice(0, itemPathNorm.lastIndexOf('/')) || '/');
+    if (parentNorm === destDirNorm) return false;
+    if (it.is_dir && (destDirNorm === itemPathNorm || destDirNorm.startsWith(itemPathNorm + '/'))) return false;
+    return true;
+  });
+  if (!effectiveItems.length) {
+    toast('目标目录与源位置相同（或为其子目录），已取消本次传输', 'info');
+    return;
+  }
+  dragItems = effectiveItems;
   try {
     const res = await api('/api/drive/transfer', {
       method: 'POST',

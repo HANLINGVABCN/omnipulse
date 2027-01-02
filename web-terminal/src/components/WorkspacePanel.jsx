@@ -377,7 +377,7 @@ export function WorkspaceSettings({ onTerminal, onFiles, onSaved }) {
   );
 }
 
-export default function WorkspacePanel({ onClose, fullPage = false, active = true, keyboardOpen = false }) {
+export default function WorkspacePanel({ onClose, fullPage = false, active = true, mobile = false, keyboardOpen = false }) {
   const [state, setState] = useState(restore);
   const [config, setConfig] = useState({});
   const [configLoaded, setConfigLoaded] = useState(false);
@@ -573,6 +573,7 @@ export default function WorkspacePanel({ onClose, fullPage = false, active = tru
                 config={config}
                 configLoaded={configLoaded}
                 active={active && tab.id === state.active}
+                mobile={mobile}
                 session={tab}
                 onPath={(path) => update(tab.id, { path })}
                 onConfigure={() => open('config')}

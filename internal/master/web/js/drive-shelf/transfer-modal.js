@@ -86,8 +86,74 @@ export function drawJobSpeedChart(canvas, job) {
   }
 }
 
-export function renderTransferModal() {
+let modalTouchActive = false;
+let modalTouchTimer = null;
+let modalRenderDeferred = false;
+let modalTouchBound = false;
+
+function bindTransferModalTouchGuard(el) {
+  if (!el || modalTouchBound) return;
+  modalTouchBound = true;
+  const markTouchStart = () => {
+    modalTouchActive = true;
+    if (modalTouchTimer) {
+      clearTimeout(modalTouchTimer);
+      modalTouchTimer = null;
+    }
+  };
+  const markTouchEnd = () => {
+    if (modalTouchTimer) clearTimeout(modalTouchTimer);
+    modalTouchTimer = setTimeout(() => {
+      modalTouchTimer = null;
+      modalTouchActive = false;
+      if (modalRenderDeferred) {
+        modalRenderDeferred = false;
+        renderTransferModal();
+      }
+    }, 260);
+  };
+  el.addEventListener('touchstart', markTouchStart, { passive: true, capture: true });
+  el.addEventListener('touchmove', markTouchStart, { passive: true, capture: true });
+  el.addEventListener('touchend', markTouchEnd, { passive: true, capture: true });
+  el.addEventListener('touchcancel', markTouchEnd, { passive: true, capture: true });
+}
+
+const MODAL_SCROLL_SELECTORS = [
+  '.xfr-modal-card',
+  '.xfr-modal-body',
+  '.xfr-job-col',
+  '.xfr-detail-col',
+  '.xfr-files-table-wrap',
+];
+
+function captureModalScroll(root) {
+  const snap = { root: root.scrollTop || 0, map: {} };
+  for (const sel of MODAL_SCROLL_SELECTORS) {
+    const el = root.querySelector(sel);
+    if (el) snap.map[sel] = el.scrollTop || 0;
+  }
+  return snap;
+}
+
+function restoreModalScroll(root, snap, resetDetail = false) {
+  if (!snap) return;
+  root.scrollTop = snap.root || 0;
+  for (const sel of MODAL_SCROLL_SELECTORS) {
+    if (resetDetail && (sel === '.xfr-detail-col' || sel === '.xfr-files-table-wrap')) continue;
+    const el = root.querySelector(sel);
+    if (el && snap.map[sel]) el.scrollTop = snap.map[sel];
+  }
+}
+
+export function renderTransferModal(opts = {}) {
   if (!shelfState.transferModalOpen || !shelfState.transferModalEl) return;
+  bindTransferModalTouchGuard(shelfState.transferModalEl);
+  if (modalTouchActive && !opts.force) {
+    modalRenderDeferred = true;
+    return;
+  }
+  modalRenderDeferred = false;
+  const scrollSnap = captureModalScroll(shelfState.transferModalEl);
   const filtered = shelfState.transferJobs.filter((j) => {
     if (shelfState.modalTransferFilter === 'active') return j.status === 'running';
     if (shelfState.modalTransferFilter === 'paused') return j.status === 'paused';
@@ -254,14 +320,15 @@ export function renderTransferModal() {
     </div>
   `;
 
+  restoreModalScroll(shelfState.transferModalEl, scrollSnap, !!opts.resetDetailScroll);
   drawJobSpeedChart(shelfState.transferModalEl.querySelector('#xmSpeedCanvas'), selJob);
 
   shelfState.transferModalEl.querySelector('#xmClose').onclick = closeTransferCenterModal;
   shelfState.transferModalEl.querySelector('#xmUnitBtn').onclick = () => {
     shelfState.transferUnit = shelfState.transferUnit === 'MB' ? 'Mbps' : 'MB';
     saveJSON(SPEED_UNIT_KEY, shelfState.transferUnit);
-    renderTransferModal();
-    shelfHooks.renderShelf();
+    renderTransferModal({ force: true });
+    shelfHooks.renderShelf({ force: true });
   };
   shelfState.transferModalEl.querySelector('#xmPauseAll').onclick = () => runTransferAction('', 'pause_all');
   shelfState.transferModalEl.querySelector('#xmResumeAll').onclick = () => runTransferAction('', 'resume_all');
@@ -270,14 +337,14 @@ export function renderTransferModal() {
   shelfState.transferModalEl.querySelectorAll('[data-xm-filter]').forEach((btn) => {
     btn.onclick = () => {
       shelfState.modalTransferFilter = btn.dataset.xmFilter;
-      renderTransferModal();
+      renderTransferModal({ force: true, resetDetailScroll: true });
     };
   });
   shelfState.transferModalEl.querySelectorAll('[data-xm-select]').forEach((row) => {
     row.onclick = (e) => {
       if (e.target.closest('button')) return;
       shelfState.selectedModalJobId = row.dataset.xmSelect;
-      renderTransferModal();
+      renderTransferModal({ force: true, resetDetailScroll: true });
     };
   });
   shelfState.transferModalEl.querySelectorAll('[data-xm-act]').forEach((btn) => {
@@ -301,7 +368,7 @@ export function openTransferCenterModal(selectJobId = '') {
   ensureTransferModal();
   shelfState.transferModalEl.classList.remove('hidden');
   fetchTransferJobs(true);
-  renderTransferModal();
+  renderTransferModal({ force: true });
 }
 
 export function closeTransferCenterModal() {

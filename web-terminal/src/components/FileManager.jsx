@@ -37,6 +37,22 @@ const b64ToUtf8 = (b64) => {
   return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
 };
 
+const SKELETON_WIDTHS = ['38%', '54%', '28%', '46%', '62%', '34%', '44%'];
+const INIT_NAV_SENTINEL = '__init__';
+const DBL_TAP_MS = 380;
+
+const normalizePath = (raw) => {
+  if (!raw) return '/';
+  const cleaned = String(raw).replace(/\/+/g, '/');
+  return cleaned.length > 1 ? cleaned.replace(/\/+$/, '') : cleaned;
+};
+
+const baseNameOf = (p) => {
+  if (!p || p === '/') return '/';
+  const clean = normalizePath(p);
+  return clean.split('/').filter(Boolean).pop() || '/';
+};
+
 function getDriveShelf() {
   return typeof window !== 'undefined' ? window.__omnipulseDriveShelf || null : null;
 }
@@ -44,6 +60,7 @@ function getDriveShelf() {
 function FileManager({
   session,
   active,
+  mobile = false,
   hosts = [],
   onOpenTerminalAt,
   onToast = null,
@@ -54,9 +71,13 @@ function FileManager({
   const [pathInput, setPathInput] = useState('');
   const [editingPath, setEditingPath] = useState(false);
   const [filterKw, setFilterKw] = useState('');
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [entries, setEntries] = useState([]);
   const [sel, setSel] = useState(new Set());
-  const [loading, setLoading] = useState(false);
+  const [navTarget, setNavTarget] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyLabel, setBusyLabel] = useState('');
+  const [lastFailedPath, setLastFailedPath] = useState('');
   const [err, setErr] = useState('');
   const [menu, setMenu] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -79,11 +100,26 @@ function FileManager({
   const uploadRef = useRef(null);
   const clipWrapRef = useRef(null);
   const listRef = useRef(null);
+  const breadcrumbRef = useRef(null);
   const pathInputRef = useRef(null);
   const editorGutterRef = useRef(null);
   const editorTextareaRef = useRef(null);
   const abortUploadRef = useRef(false);
   const justLassoedRef = useRef(false);
+  const lastTapRef = useRef({ name: '', at: 0 });
+  const suppressDblUntilRef = useRef(0);
+  const cwdRef = useRef(cwd);
+  cwdRef.current = cwd;
+  const navTargetRef = useRef(navTarget);
+  navTargetRef.current = navTarget;
+  const listReqRef = useRef(0);
+  const listAbortRef = useRef(null);
+  const prevScrollTopRef = useRef(0);
+
+  const isNavigating = Boolean(navTarget);
+  const isBusy = Boolean(busyLabel);
+  const isWorking = isNavigating || refreshing || isBusy;
+  const displayPath = (navTarget && navTarget !== INIT_NAV_SENTINEL) ? navTarget : (cwd || '');
 
   const hostId = session?.hostId;
   const hostObj = hosts.find((h) => h.id === hostId);
@@ -138,26 +174,103 @@ function FileManager({
     });
   }, [entries, q, sortBy, sortOrder]);
 
-  const list = async (p) => {
-    if (!p) return;
-    setLoading(true);
+  const restorePrevScroll = () => {
+    const savedTop = prevScrollTopRef.current;
+    requestAnimationFrame(() => {
+      if (listRef.current) listRef.current.scrollTop = savedTop;
+    });
+  };
+
+  const cancelNavigation = () => {
+    lastTapRef.current = { name: '', at: 0 };
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
+    listReqRef.current += 1;
+    setNavTarget('');
+    setRefreshing(false);
+    restorePrevScroll();
+  };
+
+  const list = async (rawPath, opts = {}) => {
+    if (!rawPath) return;
+    lastTapRef.current = { name: '', at: 0 };
+    const p = normalizePath(rawPath);
+    const prevCwd = cwdRef.current;
+    const changingDir = !prevCwd || p !== prevCwd;
+
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const reqId = ++listReqRef.current;
+
     setErr('');
+    setLastFailedPath('');
+    setEditingPath(false);
+    setMenu(null);
+    if (changingDir) {
+      if (!navTargetRef.current && listRef.current) {
+        prevScrollTopRef.current = listRef.current.scrollTop;
+      }
+      setNavTarget(p);
+      setRefreshing(false);
+      setSel(new Set());
+      setDropFolder(null);
+      setLasso(null);
+      if (listRef.current) listRef.current.scrollTop = 0;
+    } else {
+      setNavTarget('');
+      setRefreshing(true);
+    }
+
     try {
-      const r = await api(`/fs/list?host=${encodeURIComponent(hostId)}&path=${encodeURIComponent(p)}`);
+      const r = await api(
+        `/fs/list?host=${encodeURIComponent(hostId)}&path=${encodeURIComponent(p)}`,
+        'GET',
+        undefined,
+        { signal: controller.signal }
+      );
+      if (reqId !== listReqRef.current) return;
       setEntries(r.entries || []);
       setCwd(p);
+      cwdRef.current = p;
       setPathInput(p);
       setEditingPath(false);
       setSel(new Set());
+      if (changingDir && opts.clearFilter !== false) {
+        setFilterKw('');
+        setMobileFilterOpen(false);
+      }
+      if (changingDir) {
+        prevScrollTopRef.current = 0;
+        requestAnimationFrame(() => {
+          if (listRef.current) listRef.current.scrollTop = 0;
+        });
+      }
       if (cwdStorageKey) {
         try { localStorage.setItem(cwdStorageKey, p); } catch {}
       }
     } catch (e) {
+      if (e?.name === 'AbortError' || reqId !== listReqRef.current) return;
       setErr(e.message);
+      setLastFailedPath(p);
+      if (changingDir && prevCwd) restorePrevScroll();
     } finally {
-      setLoading(false);
+      if (reqId === listReqRef.current) {
+        setNavTarget('');
+        setRefreshing(false);
+      }
     }
   };
+
+  useEffect(() => () => {
+    listAbortRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    if (breadcrumbRef.current) {
+      breadcrumbRef.current.scrollLeft = breadcrumbRef.current.scrollWidth;
+    }
+  }, [displayPath]);
 
   const [connectionVersion, setConnectionVersion] = useState(0);
   useEffect(() => {
@@ -195,25 +308,62 @@ function FileManager({
   }, [active, hostId, pendingPath]);
 
   useEffect(() => {
-    if (!active || !hostId || cwd || pendingPath) return;
+    if (!active || !hostId || cwdRef.current || navTargetRef.current || pendingPath) return;
+    let cancelled = false;
+    listAbortRef.current?.abort();
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    const reqId = ++listReqRef.current;
+
+    const savedPath = cwdStorageKey ? localStorage.getItem(cwdStorageKey) : null;
+    const hasSaved = Boolean(savedPath && savedPath.startsWith('/'));
+    setErr('');
+    setLastFailedPath('');
+    setNavTarget(hasSaved ? normalizePath(savedPath) : INIT_NAV_SENTINEL);
+
     (async () => {
-      const savedPath = cwdStorageKey ? localStorage.getItem(cwdStorageKey) : null;
-      if (savedPath && savedPath.startsWith('/')) {
+      if (hasSaved) {
+        const target = normalizePath(savedPath);
         try {
-          const r = await api(`/fs/list?host=${encodeURIComponent(hostId)}&path=${encodeURIComponent(savedPath)}`);
+          const r = await api(
+            `/fs/list?host=${encodeURIComponent(hostId)}&path=${encodeURIComponent(target)}`,
+            'GET',
+            undefined,
+            { signal: controller.signal }
+          );
+          if (cancelled || reqId !== listReqRef.current) return;
           setEntries(r.entries || []);
-          setCwd(savedPath);
-          setPathInput(savedPath);
+          setCwd(target);
+          cwdRef.current = target;
+          setPathInput(target);
+          setNavTarget('');
           return;
-        } catch {}
+        } catch (e) {
+          if (cancelled || e?.name === 'AbortError' || reqId !== listReqRef.current) return;
+        }
       }
       try {
-        const r = await api(`/fs/home?host=${encodeURIComponent(hostId)}`);
+        const r = await api(
+          `/fs/home?host=${encodeURIComponent(hostId)}`,
+          'GET',
+          undefined,
+          { signal: controller.signal }
+        );
+        if (cancelled || reqId !== listReqRef.current) return;
         list(r.home || '/');
       } catch (e) {
+        if (cancelled || e?.name === 'AbortError' || reqId !== listReqRef.current) return;
+        setNavTarget('');
         setErr(e.message);
       }
     })();
+
+    return () => {
+      cancelled = true;
+      if (listAbortRef.current === controller) {
+        controller.abort();
+      }
+    };
   }, [active, hostId, connectionVersion, pendingPath]);
 
   // Keep global Drive Shelf informed of our active SSH File Manager context (so shelf's "收入选中" / "复制到此目录" works seamlessly)
@@ -290,16 +440,16 @@ function FileManager({
   const selPaths = () => sorted.filter((e) => sel.has(e.name)).map((e) => ({ path: full(e.name), name: e.name, type: e.type }));
   const one = () => (sel.size === 1 ? selPaths()[0] : null);
 
-  const act = async (fn, done) => {
+  const act = async (fn, done, label = '处理中…') => {
     setErr('');
-    setLoading(true);
+    setBusyLabel(label);
     try {
       await fn();
       if (done) await done();
     } catch (e) {
       setErr(e.message);
     } finally {
-      setLoading(false);
+      setBusyLabel('');
     }
   };
 
@@ -343,7 +493,7 @@ function FileManager({
     if (!confirm(`删除 ${names.length} 项？（移入回收站，可在回收站恢复或彻底删除）`)) return;
     await api('/fs/delete', 'POST', { host: hostId, paths: names.map(full) });
     await list(cwd);
-  });
+  }, null, '正在删除…');
 
   const doNewDir = () => {
     const name = prompt('新文件夹名称：');
@@ -351,7 +501,7 @@ function FileManager({
     act(async () => {
       await api('/fs/mkdir', 'POST', { host: hostId, path: full(name) });
       await list(cwd);
-    });
+    }, null, '正在新建文件夹…');
   };
 
   const doNewFile = () => {
@@ -360,7 +510,7 @@ function FileManager({
     act(async () => {
       await api('/fs/newfile', 'POST', { host: hostId, path: full(name) });
       await list(cwd);
-    });
+    }, null, '正在新建文件…');
   };
 
   const doRename = (name) => {
@@ -369,7 +519,7 @@ function FileManager({
     act(async () => {
       await api('/fs/rename', 'POST', { host: hostId, from: full(name), to: full(to) });
       await list(cwd);
-    });
+    }, null, '正在重命名…');
   };
 
   const openPropsModal = (name) => act(async () => {
@@ -377,7 +527,7 @@ function FileManager({
     setPropsInfo(r);
     setChmodVal(r.permsOctal || '');
     setChmodRec(false);
-  });
+  }, null, '正在读取属性…');
 
   const applyChmod = async () => {
     if (!propsInfo || !/^[0-7]{3,4}$/.test(chmodVal.trim())) {
@@ -521,7 +671,7 @@ function FileManager({
     }
     setClipPop(false);
     await list(cwd);
-  });
+  }, null, '正在粘贴…');
 
   const paste = () => {
     if (!fsClipboard.items.length) return;
@@ -542,7 +692,7 @@ function FileManager({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e) => {
-      if (editing || editingPath || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (editing || editingPath || propsInfo || trashOpen || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
       if ((e.ctrlKey || e.metaKey) && (e.key === 'c' || e.key === 'C')) {
         if (sel.size > 0) { e.preventDefault(); doCopyOrCut('copy'); }
       } else if ((e.ctrlKey || e.metaKey) && (e.key === 'x' || e.key === 'X')) {
@@ -550,16 +700,32 @@ function FileManager({
       } else if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || e.key === 'V')) {
         if (fsClipboard.items.length > 0) { e.preventDefault(); paste(); }
       } else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A')) {
-        e.preventDefault();
-        setSel(new Set(sorted.map((x) => x.name)));
-      } else if (e.key === 'Delete' && sel.size > 0) {
+        if (!isNavigating) {
+          e.preventDefault();
+          setSel(new Set(sorted.map((x) => x.name)));
+        }
+      } else if (e.key === 'Delete' && sel.size > 0 && !isNavigating) {
         e.preventDefault();
         doDelete(Array.from(sel));
+      } else if (e.key === 'Enter' && sel.size === 1 && !isNavigating) {
+        const target = one();
+        if (target) {
+          e.preventDefault();
+          target.type === 'd' ? list(full(target.name)) : openEditor(target.name);
+        }
+      } else if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const base = displayPath || cwd || '/';
+        if (base !== '/') {
+          e.preventDefault();
+          const parent = base.replace(/\/[^/]*\/?$/, '') || '/';
+          if (isNavigating && parent === cwd) cancelNavigation();
+          else list(parent);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, sel, editing, editingPath, sorted, hostId, cwd]);
+  }, [active, sel, editing, editingPath, propsInfo, trashOpen, isNavigating, displayPath, sorted, hostId, cwd]);
 
   const doCompress = () => {
     const items = selPaths();
@@ -569,13 +735,13 @@ function FileManager({
     act(async () => {
       await api('/fs/compress', 'POST', { host: hostId, paths: items.map((s) => s.path), destFile: full(name) });
       await list(cwd);
-    });
+    }, null, '正在压缩…');
   };
 
   const doExtract = (name) => act(async () => {
     await api('/fs/extract', 'POST', { host: hostId, path: full(name), destDir: cwd });
     await list(cwd);
-  });
+  }, null, '正在解压…');
 
   const downloadUrlFor = (name) => {
     const qs = new URLSearchParams({ host: hostId, path: full(name) });
@@ -600,7 +766,7 @@ function FileManager({
     }
     const text = b64ToUtf8(r.data);
     setEditing({ path: full(name), content: text, origContent: text, saving: false, savedTip: '' });
-  });
+  }, null, `正在读取 ${name}…`);
 
   const saveEditor = async (closeAfter = false) => {
     if (!editing) return;
@@ -638,7 +804,7 @@ function FileManager({
     abortUploadRef.current = false;
 
     setErr('');
-    setLoading(true);
+    setBusyLabel('正在上传…');
     const CHUNK_SIZE = 1024 * 1024;
 
     const fmtSpeed = (bytes, ms) => {
@@ -713,33 +879,52 @@ function FileManager({
       setErr(e.message);
     } finally {
       setTransfer(null);
-      setLoading(false);
+      setBusyLabel('');
     }
   };
 
-  const openTrash = () => act(async () => {
+  const openTrash = async () => {
+    setErr('');
     setTrashOpen(true);
     setTrashLoading(true);
     try {
       const r = await api(`/fs/trash?host=${encodeURIComponent(hostId)}`);
       setTrashItems(r.items || []);
+    } catch (e) {
+      setErr(e.message);
     } finally {
       setTrashLoading(false);
     }
-  });
+  };
 
-  const trashRestore = (it) => act(async () => {
-    await api('/fs/trash/restore', 'POST', { host: hostId, trashPath: it.trashPath, origPath: it.origPath });
-    const r = await api(`/fs/trash?host=${encodeURIComponent(hostId)}`);
-    setTrashItems(r.items || []);
-    await list(cwd);
-  });
+  const trashRestore = async (it) => {
+    setErr('');
+    setTrashLoading(true);
+    try {
+      await api('/fs/trash/restore', 'POST', { host: hostId, trashPath: it.trashPath, origPath: it.origPath });
+      const r = await api(`/fs/trash?host=${encodeURIComponent(hostId)}`);
+      setTrashItems(r.items || []);
+      await list(cwd);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setTrashLoading(false);
+    }
+  };
 
-  const trashPurge = (it) => act(async () => {
-    await api('/fs/trash/purge', 'POST', { host: hostId, ...(it ? { trashPath: it.trashPath } : {}) });
-    const r = await api(`/fs/trash?host=${encodeURIComponent(hostId)}`);
-    setTrashItems(r.items || []);
-  });
+  const trashPurge = async (it) => {
+    setErr('');
+    setTrashLoading(true);
+    try {
+      await api('/fs/trash/purge', 'POST', { host: hostId, ...(it ? { trashPath: it.trashPath } : {}) });
+      const r = await api(`/fs/trash?host=${encodeURIComponent(hostId)}`);
+      setTrashItems(r.items || []);
+    } catch (e) {
+      setErr(e.message);
+    } finally {
+      setTrashLoading(false);
+    }
+  };
 
   const isHostDrag = (ev) => {
     const types = ev?.dataTransfer?.types;
@@ -803,8 +988,8 @@ function FileManager({
   };
 
   const onListMouseDown = (ev) => {
-    if (ev.button !== 0) return;
-    if (ev.target.closest('.fm-header-bar, .fm-toolbar, .fm-clip-wrap, .fm-clip-paths-dropdown, .fm-shelf-pop-wrap, .fm-new-wrap, .fm-menu, .overlay, .modal, button, input')) {
+    if (mobile || ev.button !== 0 || isNavigating) return;
+    if (ev.target.closest('.fm-header-bar, .fm-toolbar, .fm-clip-wrap, .fm-clip-paths-dropdown, .fm-shelf-pop-wrap, .fm-new-wrap, .fm-menu, .fm-nav-loading, .overlay, .modal, button, input')) {
       return;
     }
     const container = listRef.current;
@@ -913,9 +1098,9 @@ function FileManager({
   const clipN = clipState.items.length;
   const pasteDisabled = clipN === 0;
 
-  // Breadcrumb segments
+  // Breadcrumb segments (reflects target directory immediately during navigation)
   const breadcrumbs = (() => {
-    const p = cwd || '/';
+    const p = displayPath || '/';
     const parts = p.split('/').filter(Boolean);
     const out = [{ label: '/', path: '/' }];
     let acc = '';
@@ -988,8 +1173,28 @@ function FileManager({
       <div className="fm-header-bar">
         {/* Row 1: Navigation, Clickable Breadcrumbs / Path Input, Quick Filter & Terminal */}
         <div className="fm-nav-row">
-          <button className="btn btn-sm" title="返回上一级" onClick={() => list((cwd || '/').replace(/\/[^/]*\/?$/, '') || '/')}>↑</button>
-          <button className="btn btn-sm" title="刷新目录" onClick={() => list(cwd)}>↻</button>
+          <button
+            className="btn btn-sm fm-icon-btn"
+            title="返回上一级"
+            disabled={(displayPath || cwd || '/') === '/'}
+            onClick={() => {
+              const base = displayPath || cwd || '/';
+              const parent = base.replace(/\/[^/]*\/?$/, '') || '/';
+              if (isNavigating && parent === cwd) cancelNavigation();
+              else list(parent);
+            }}
+          >
+            ↑
+          </button>
+          {!mobile && (
+            <button
+              className={'btn btn-sm fm-refresh-btn' + (isNavigating || refreshing ? ' spinning' : '')}
+              title={isNavigating ? '正在加载目录…' : '刷新目录'}
+              onClick={() => list(displayPath || cwd || '/')}
+            >
+              <span className="fm-refresh-icon" aria-hidden="true">↻</span>
+            </button>
+          )}
 
           {editingPath ? (
             <input
@@ -1001,55 +1206,159 @@ function FileManager({
               onBlur={() => setEditingPath(false)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && pathInput.startsWith('/')) list(pathInput.replace(/\/+$/, '') || '/');
-                else if (e.key === 'Escape') { setPathInput(cwd); setEditingPath(false); }
+                else if (e.key === 'Escape') { setPathInput(displayPath || cwd); setEditingPath(false); }
               }}
               title="输入绝对路径回车跳转，Esc 取消"
             />
           ) : (
             <div
-              className="fm-breadcrumbs"
+              ref={breadcrumbRef}
+              className={'fm-breadcrumbs' + (isNavigating ? ' loading' : '')}
               title="点击路径层级快速跳转；点击空白处手动编辑路径"
               onClick={(e) => {
                 if (e.target.closest('.fm-crumb-btn')) return;
-                setPathInput(cwd || '/');
+                setPathInput(displayPath || '/');
                 setEditingPath(true);
               }}
             >
-              {breadcrumbs.map((bc, idx) => (
-                <React.Fragment key={bc.path}>
-                  {idx > 1 && <span className="fm-crumb-sep">/</span>}
-                  <button
-                    type="button"
-                    className={'fm-crumb-btn' + (idx === breadcrumbs.length - 1 ? ' cur' : '')}
-                    onClick={() => list(bc.path)}
-                  >
-                    {bc.label}
-                  </button>
-                </React.Fragment>
-              ))}
+              {breadcrumbs.map((bc, idx) => {
+                const isLast = idx === breadcrumbs.length - 1;
+                const isPendingCrumb = isLast && isNavigating && navTarget !== INIT_NAV_SENTINEL;
+                return (
+                  <React.Fragment key={bc.path}>
+                    {idx > 1 && <span className="fm-crumb-sep">/</span>}
+                    <button
+                      type="button"
+                      className={'fm-crumb-btn' + (isLast ? ' cur' : '') + (isPendingCrumb ? ' pending' : '')}
+                      onClick={() => {
+                        if (isNavigating && bc.path === cwd) cancelNavigation();
+                        else list(bc.path);
+                      }}
+                    >
+                      {bc.label}
+                      {isPendingCrumb && <span className="spinner-dot fm-crumb-spin" aria-hidden="true" />}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
             </div>
           )}
 
-          <input
-            className="fm-filter-input"
-            value={filterKw}
-            onChange={(e) => setFilterKw(e.target.value)}
-            placeholder="过滤文件名…"
-            title="快速过滤当前目录内的文件与文件夹"
-          />
-
-          {onOpenTerminalAt && (
-            <button
-              className="btn btn-sm"
-              title={`在当前目录 (${cwd || '/'}) 打开终端`}
-              onClick={() => onOpenTerminalAt(hostId, cwd || '/')}
-            >
-              &gt;_ 终端
-            </button>
+          {mobile ? (
+            <>
+              <button
+                type="button"
+                className={'btn btn-sm fm-icon-btn' + (mobileFilterOpen || filterKw ? ' active' : '')}
+                title="过滤当前目录"
+                onClick={() => {
+                  if (mobileFilterOpen && !filterKw) setMobileFilterOpen(false);
+                  else setMobileFilterOpen((v) => !v);
+                }}
+              >
+                🔍
+              </button>
+              <button
+                className={'btn btn-sm fm-icon-btn fm-refresh-btn' + (isNavigating || refreshing ? ' spinning' : '')}
+                title={isNavigating ? '正在加载目录…' : '刷新目录'}
+                onClick={() => list(displayPath || cwd || '/')}
+              >
+                <span className="fm-refresh-icon" aria-hidden="true">↻</span>
+              </button>
+              {onOpenTerminalAt && (
+                <button
+                  className="btn btn-sm fm-icon-btn"
+                  title={`在当前目录 (${cwd || '/'}) 打开终端`}
+                  onClick={() => onOpenTerminalAt(hostId, cwd || '/')}
+                >
+                  &gt;_
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <input
+                className="fm-filter-input"
+                value={filterKw}
+                onChange={(e) => setFilterKw(e.target.value)}
+                placeholder="过滤文件名…"
+                title="快速过滤当前目录内的文件与文件夹"
+              />
+              {onOpenTerminalAt && (
+                <button
+                  className="btn btn-sm"
+                  title={`在当前目录 (${cwd || '/'}) 打开终端`}
+                  onClick={() => onOpenTerminalAt(hostId, cwd || '/')}
+                >
+                  &gt;_ 终端
+                </button>
+              )}
+            </>
           )}
         </div>
 
-        {/* Row 2: Standard File Ops + Deep OmniPulse Drive Shelf Integration */}
+        {mobile && (mobileFilterOpen || filterKw) && (
+          <div className="fm-mobile-filter-row">
+            <input
+              className="fm-filter-input"
+              value={filterKw}
+              autoFocus={mobileFilterOpen && !filterKw}
+              onChange={(e) => setFilterKw(e.target.value)}
+              placeholder="过滤当前目录文件名…"
+            />
+            {filterKw && (
+              <button type="button" className="btn btn-sm fm-icon-btn" title="清空过滤" onClick={() => setFilterKw('')}>×</button>
+            )}
+          </div>
+        )}
+
+        {/* Row 2: Desktop full toolbar / Mobile clean contextual single row */}
+        <input ref={uploadRef} type="file" multiple style={{ display: 'none' }} onChange={(e) => { doUpload(e.target.files); e.target.value = ''; }} />
+        {mobile ? (
+          <div className={'fm-actions-row fm-mobile-actions' + (sel.size > 0 ? ' has-sel' : '')}>
+            {sel.size > 0 ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm fm-sel-clear-btn"
+                  title="取消选中"
+                  onClick={() => setSel(new Set())}
+                >
+                  ✕ 已选 {sel.size}
+                </button>
+                <div className="fm-mobile-act-scroll">
+                  <button className="btn btn-sm" onClick={() => doCopyOrCut('copy')}>复制</button>
+                  <button className="btn btn-sm" onClick={() => doCopyOrCut('cut')}>剪切</button>
+                  {sel.size === 1 && one()?.type !== 'd' && (
+                    <button className="btn btn-sm" onClick={() => { const o = one(); o && download(o.name); }}>下载</button>
+                  )}
+                  <button className="btn btn-sm" onClick={() => pushToDriveShelf(Array.from(sel))}>🧺 中转篮</button>
+                  <button className="btn btn-sm" onClick={doCompress}>压缩</button>
+                  <button className="btn btn-sm danger" onClick={() => doDelete(Array.from(sel))}>删除</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="fm-new-wrap">
+                  <button className="btn btn-sm" onClick={() => setNewMenu(!newMenu)}>＋ 新建</button>
+                  {newMenu && (
+                    <div className="fm-new-menu" onMouseDown={(e) => e.stopPropagation()}>
+                      <button className="fm-menu-item" onClick={() => { setNewMenu(false); doNewDir(); }}>📁 文件夹</button>
+                      <button className="fm-menu-item" onClick={() => { setNewMenu(false); doNewFile(); }}>📄 文件</button>
+                    </div>
+                  )}
+                </div>
+                <button className="btn btn-sm" onClick={() => uploadRef.current?.click()}>上传</button>
+                {clipN > 0 && (
+                  <>
+                    <button className="btn btn-sm primary" onClick={paste}>粘贴 ({clipN})</button>
+                    <button className="btn btn-sm" title="清空剪贴板" onClick={cancelClip}>清空剪贴板</button>
+                  </>
+                )}
+                <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={openTrash}>回收站</button>
+              </>
+            )}
+          </div>
+        ) : (
         <div className="fm-actions-row">
           <div className="fm-new-wrap">
             <button className="btn btn-sm" onClick={() => setNewMenu(!newMenu)}>＋ 新建</button>
@@ -1061,7 +1370,6 @@ function FileManager({
             )}
           </div>
           <button className="btn btn-sm" onClick={() => uploadRef.current?.click()}>上传</button>
-          <input ref={uploadRef} type="file" multiple style={{ display: 'none' }} onChange={(e) => { doUpload(e.target.files); e.target.value = ''; }} />
           <button
             className="btn btn-sm"
             disabled={!sel.size}
@@ -1180,6 +1488,7 @@ function FileManager({
             );
           })()}
         </div>
+        )}
       </div>
 
       {transfer && (
@@ -1199,28 +1508,40 @@ function FileManager({
       )}
 
       {err && (
-        <div className="fm-err" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span>{err}</span>
-          <button
-            className="btn btn-sm"
-            onClick={() => {
-              setErr('');
-              if (!cwd) {
-                api(`/fs/home?host=${encodeURIComponent(hostId)}`).then((r) => list(r.home || '/')).catch((e) => setErr(e.message));
-              } else {
-                list(cwd);
-              }
-            }}
-          >
-            重试连接
-          </button>
+        <div className="fm-err" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span style={{ minWidth: 0, flex: 1 }}>{err}</span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                const retryPath = lastFailedPath || cwd;
+                setErr('');
+                setLastFailedPath('');
+                if (!retryPath) {
+                  setConnectionVersion((v) => v + 1);
+                } else {
+                  list(retryPath);
+                }
+              }}
+            >
+              {lastFailedPath && lastFailedPath !== cwd ? '重试打开' : '重试连接'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              title="关闭提示"
+              onClick={() => { setErr(''); setLastFailedPath(''); }}
+            >
+              ×
+            </button>
+          </span>
         </div>
       )}
 
       {/* File List — natively registered as a Drive Shelf drop target for ssh:<hostId> at cwd */}
       <div
         ref={listRef}
-        className={'fm-list' + (fmDrag ? ' drag' : '')}
+        className={'fm-list' + (fmDrag ? ' drag' : '') + (isNavigating ? ' fm-navigating' : '') + (!isNavigating && refreshing ? ' fm-refreshing' : '')}
         data-mount-id={sshMountId}
         data-mount-name={sshMountName}
         data-dest-dir={cwd || '/'}
@@ -1256,14 +1577,54 @@ function FileManager({
           <span className="fm-time fm-sortable" onClick={() => toggleSort('mtime')} title="点击按修改时间排序">
             修改时间 {sortBy === 'mtime' && <span className="sort-arrow">{sortOrder === 'asc' ? '▲' : '▼'}</span>}
           </span>
+          {mobile && <span className="fm-head-mob-ops">操作</span>}
+          {isWorking && !transfer && <div className="fm-progress-bar" aria-hidden="true" />}
         </div>
-        {loading && !transfer && <div className="fm-loading">加载中…</div>}
-        {!loading && sorted.length === 0 && (
-          <div className="fm-loading">
-            {q ? `没有匹配「${filterKw}」的项目` : '空目录（可从桌面拖入上传，或直接从右下角网盘中转站拖入文件）'}
+        {isNavigating ? (
+          <div className="fm-nav-loading" role="status" aria-live="polite">
+            <div className="fm-skeleton-list" aria-hidden="true">
+              {SKELETON_WIDTHS.map((w, idx) => (
+                <div key={idx} className="fm-row fm-skeleton-row">
+                  <span className="fm-name">
+                    <span className="fm-skel fm-skel-icon" />
+                    <span className="fm-skel fm-skel-name" style={{ width: w, animationDelay: `${idx * 70}ms` }} />
+                  </span>
+                  <span className="fm-size">
+                    <span className="fm-skel fm-skel-size" style={{ animationDelay: `${idx * 70}ms` }} />
+                  </span>
+                  <span className="fm-time">
+                    <span className="fm-skel fm-skel-time" style={{ animationDelay: `${idx * 70}ms` }} />
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="fm-nav-pill">
+              <span className="spinner-dot" />
+              <span className="fm-nav-pill-text">
+                {navTarget === INIT_NAV_SENTINEL
+                  ? '正在加载目录…'
+                  : `正在打开 ${baseNameOf(navTarget)}…`}
+              </span>
+              {cwd && (
+                <button
+                  type="button"
+                  className="fm-nav-cancel"
+                  onClick={cancelNavigation}
+                  title="取消加载并返回上一目录"
+                >
+                  取消
+                </button>
+              )}
+            </div>
           </div>
-        )}
-        {sorted.map((e) => {
+        ) : (
+          <>
+            {sorted.length === 0 && (
+              <div className="fm-empty">
+                {q ? `没有匹配「${filterKw}」的项目` : '空目录（可从桌面拖入上传，或直接从右下角网盘中转站拖入文件）'}
+              </div>
+            )}
+            {sorted.map((e) => {
           const isSelected = sel.has(e.name);
           const isDropTarget = dropFolder === e.name && e.type === 'd';
           return (
@@ -1274,8 +1635,8 @@ function FileManager({
               data-mount-name={e.type === 'd' ? sshMountName : undefined}
               data-dest-dir={e.type === 'd' ? full(e.name) : undefined}
               className={'fm-row' + (isSelected ? ' on' : '') + (isDropTarget ? ' drop-target' : '')}
-              draggable={isSelected}
-              onDragStart={(ev) => startRowDrag(ev, e)}
+              draggable={!mobile && isSelected}
+              onDragStart={(ev) => { if (!mobile) startRowDrag(ev, e); }}
               onDragOver={(ev) => {
                 if (isHostDrag(ev)) {
                   if (dropFolder) setDropFolder(null);
@@ -1301,16 +1662,31 @@ function FileManager({
               }}
               onClick={(ev) => {
                 if (justLassoedRef.current) return;
+                const now = Date.now();
+                if (!ev.ctrlKey && !ev.metaKey && lastTapRef.current.name === e.name && (now - lastTapRef.current.at) <= DBL_TAP_MS) {
+                  lastTapRef.current = { name: '', at: 0 };
+                  suppressDblUntilRef.current = now + 500;
+                  e.type === 'd' ? list(full(e.name)) : openEditor(e.name);
+                  return;
+                }
+                lastTapRef.current = { name: e.name, at: now };
                 setSel((prev) => {
                   const next = ev.ctrlKey || ev.metaKey ? new Set(prev) : new Set();
                   next.has(e.name) && (ev.ctrlKey || ev.metaKey) ? next.delete(e.name) : next.add(e.name);
                   return next;
                 });
               }}
-              onDoubleClick={() => { e.type === 'd' ? list(full(e.name)) : openEditor(e.name); }}
+              onDoubleClick={() => {
+                const now = Date.now();
+                if (now < suppressDblUntilRef.current) return;
+                lastTapRef.current = { name: '', at: 0 };
+                suppressDblUntilRef.current = now + 500;
+                e.type === 'd' ? list(full(e.name)) : openEditor(e.name);
+              }}
               onContextMenu={(ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
+                lastTapRef.current = { name: '', at: 0 };
                 if (!sel.has(e.name)) setSel(new Set([e.name]));
                 setMenu({ x: ev.clientX, y: ev.clientY, name: e.name });
               }}
@@ -1319,8 +1695,9 @@ function FileManager({
                 <span
                   className="fm-drag-handle"
                   style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
-                  draggable
+                  draggable={!mobile}
                   onDragStart={(ev) => {
+                    if (mobile) return;
                     ev.stopPropagation();
                     startRowDrag(ev, e);
                   }}
@@ -1332,6 +1709,7 @@ function FileManager({
                   </svg>
                   {e.name}
                 </span>
+                {!mobile && (
                 <button
                   type="button"
                   className="fm-row-shelf-drag"
@@ -1358,18 +1736,54 @@ function FileManager({
                   }}
                   onClick={(ev) => {
                     ev.stopPropagation();
+                    lastTapRef.current = { name: '', at: 0 };
                     const targetNames = sel.has(e.name) && sel.size > 1 ? Array.from(sel) : [e.name];
                     pushToDriveShelf(targetNames);
                   }}
+                  onDoubleClick={(ev) => ev.stopPropagation()}
                 >
                   🧺
                 </button>
+                )}
               </span>
-              <span className="fm-size">{fmtSize(e.size, e.type === 'd')}</span>
+              <span className="fm-size">{mobile && e.type === 'd' ? '' : fmtSize(e.size, e.type === 'd')}</span>
               <span className="fm-time">{fmtTime(e.mtime)}</span>
+              {mobile && (
+                <span className="fm-row-mob-ops" onClick={(ev) => ev.stopPropagation()} onDoubleClick={(ev) => ev.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="fm-mob-op-btn"
+                    title="放入网盘中转篮"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      lastTapRef.current = { name: '', at: 0 };
+                      const targetNames = sel.has(e.name) && sel.size > 1 ? Array.from(sel) : [e.name];
+                      pushToDriveShelf(targetNames);
+                    }}
+                  >
+                    🧺
+                  </button>
+                  <button
+                    type="button"
+                    className="fm-mob-op-btn"
+                    title="更多操作"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      lastTapRef.current = { name: '', at: 0 };
+                      if (!sel.has(e.name)) setSel(new Set([e.name]));
+                      const rect = ev.currentTarget.getBoundingClientRect();
+                      setMenu({ x: rect.right - 160, y: rect.bottom + 4, name: e.name });
+                    }}
+                  >
+                    ⋯
+                  </button>
+                </span>
+              )}
             </div>
           );
         })}
+          </>
+        )}
         {lasso && (
           <div className="fm-lasso" style={{ left: lasso.left, top: lasso.top, width: lasso.width, height: lasso.height }} />
         )}
@@ -1378,10 +1792,31 @@ function FileManager({
       {/* Bottom Status Bar */}
       <div className="fm-status-bar">
         <span>
-          共 {entries.length} 项（{dirCount} 文件夹 · {fileCount} 文件）
-          {sel.size > 0 ? ` · 已选 ${sel.size} 项${selBytes > 0 ? ` (${fmtSize(selBytes, false)})` : ''}` : ''}
+          {isNavigating ? (
+            <span className="fm-status-busy">
+              <span className="spinner-dot fm-status-spin" />
+              {navTarget === INIT_NAV_SENTINEL ? '正在连接并加载目录…' : `正在加载 ${navTarget}…`}
+            </span>
+          ) : (
+            <>
+              共 {entries.length} 项（{dirCount} 文件夹 · {fileCount} 文件）
+              {sel.size > 0 ? ` · 已选 ${sel.size} 项${selBytes > 0 ? ` (${fmtSize(selBytes, false)})` : ''}` : ''}
+              {refreshing && (
+                <span className="fm-status-busy" style={{ marginLeft: 10 }}>
+                  <span className="spinner-dot fm-status-spin" />
+                  正在刷新…
+                </span>
+              )}
+              {!refreshing && isBusy && (
+                <span className="fm-status-busy" style={{ marginLeft: 10 }}>
+                  <span className="spinner-dot fm-status-spin" />
+                  {busyLabel}
+                </span>
+              )}
+            </>
+          )}
         </span>
-        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+        <span className="fm-status-hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
           <span>支持与右下角网盘中转篮双向拖拽互传</span>
         </span>
       </div>
@@ -1391,7 +1826,7 @@ function FileManager({
           <div className="modal fm-trash-modal">
             <div className="modal-title">回收站（删除的文件在这里，可恢复）</div>
             <div className="fm-trash-list">
-              {trashLoading && <div className="fm-loading">加载中…</div>}
+              {trashLoading && <div className="fm-loading fm-loading-inline"><span className="spinner-dot" /><span>加载中…</span></div>}
               {!trashLoading && trashItems.length === 0 && <div className="fm-loading">回收站是空的</div>}
               {trashItems.map((it) => (
                 <div key={it.trashPath} className="fm-trash-row">
@@ -1413,7 +1848,7 @@ function FileManager({
       )}
 
       {menu && (
-        <div className="fm-menu" style={{ left: Math.min(menu.x, window.innerWidth - 230), top: Math.min(menu.y, window.innerHeight - 320) }} onMouseDown={(ev) => ev.stopPropagation()}>
+        <div className="fm-menu" style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 230)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 320)) }} onMouseDown={(ev) => ev.stopPropagation()}>
           {menuItems().map((it) => (
             <button
               key={it.label}

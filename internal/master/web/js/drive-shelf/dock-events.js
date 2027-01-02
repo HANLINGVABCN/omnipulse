@@ -690,6 +690,7 @@ function bindBasketTabEvents() {
     const key = itemEl.dataset.key;
     const idx = Number(itemEl.dataset.idx);
     let draggingOut = false;
+    let movedOutsideShelf = false;
     let scrollLocked = false;
     let dragPayload = [];
     let timer = null;
@@ -709,6 +710,7 @@ function bindBasketTabEvents() {
       if (draggingOut || scrollLocked) return;
       if (timer) { clearTimeout(timer); timer = null; }
       draggingOut = true;
+      movedOutsideShelf = false;
       if (!shelfState.selectedKeys.has(key)) {
         shelfState.selectedKeys.clear();
         shelfState.selectedKeys.add(key);
@@ -723,13 +725,12 @@ function bindBasketTabEvents() {
       ensureCaptureEl().classList.remove('hidden');
       const verb = shelfState.transferMode === 'move' ? '移动' : '复制';
       const label = dragPayload.length === 1
-        ? `📤 ${verb} ${dragPayload[0].is_dir ? '📁' : '📄'} ${dragPayload[0].name}`
-        : `📤 ${verb} ${dragPayload.length} 个项目`;
+        ? `📤 拖到浮窗外${verb} · ${dragPayload[0].name}`
+        : `📤 拖到浮窗外${verb} ${dragPayload.length} 项`;
       showGhost(label, lastX, lastY, true);
-      updateOutboundHover(lastX, lastY, dragPayload.length, false);
     };
 
-    timer = setTimeout(activateOutboundTouchDrag, 360);
+    timer = setTimeout(activateOutboundTouchDrag, 550);
 
     const onTouchMove = (ev) => {
       if (!ev.touches || ev.touches.length !== 1) { onTouchCancel(); return; }
@@ -740,26 +741,29 @@ function bindBasketTabEvents() {
         const dx = lastX - startX;
         const dy = lastY - startY;
         if (Math.hypot(dx, dy) < 10) return;
-        if (Math.abs(dx) > 32 && Math.abs(dx) > Math.abs(dy) * 1.8) {
-          ev.preventDefault();
-          activateOutboundTouchDrag();
-          return;
-        }
         scrollLocked = true;
         if (timer) { clearTimeout(timer); timer = null; }
         return;
       }
       ev.preventDefault();
+      if (!isPointOverShelf(lastX, lastY, 8) && Math.hypot(lastX - startX, lastY - startY) >= 24) {
+        movedOutsideShelf = true;
+      }
       const verb = shelfState.transferMode === 'move' ? '移动' : '复制';
       const label = dragPayload.length === 1
         ? `📤 ${verb} ${dragPayload[0].is_dir ? '📁' : '📄'} ${dragPayload[0].name}`
         : `📤 ${verb} ${dragPayload.length} 个项目`;
       showGhost(label, lastX, lastY, true);
-      updateOutboundHover(lastX, lastY, dragPayload.length, false);
+      if (movedOutsideShelf) {
+        updateOutboundHover(lastX, lastY, dragPayload.length, false);
+      } else {
+        clearOutboundHover();
+      }
     };
 
     const onTouchEnd = (ev) => {
       const wasDragging = draggingOut;
+      const didDragOutside = movedOutsideShelf;
       const wasScroll = scrollLocked;
       const ct = (ev.changedTouches && ev.changedTouches[0]) || null;
       if (ct) { lastX = ct.clientX; lastY = ct.clientY; }
@@ -770,7 +774,7 @@ function bindBasketTabEvents() {
       shelfState.lastTouchHandledAt = Date.now();
       if (wasDragging) {
         ev.preventDefault();
-        if (dropTarget && releasedOutsideShelf) startCrossDriveTransfer(dragPayload, dropTarget, shelfState.transferMode);
+        if (didDragOutside && dropTarget && releasedOutsideShelf) startCrossDriveTransfer(dragPayload, dropTarget, shelfState.transferMode);
         return;
       }
       if (!wasScroll && Math.hypot(lastX - startX, lastY - startY) < 10) {
@@ -797,7 +801,7 @@ export function bindExpandedEvents() {
     collapseBtn.onclick = () => {
       shelfState.expanded = false;
       scheduleShelfRemotePoll();
-      renderShelf();
+      renderShelf({ force: true });
     };
   }
   const openModalHdr = shelfState.shelfEl.querySelector('#dockHeaderOpenModal');
@@ -815,7 +819,7 @@ export function bindExpandedEvents() {
       }
       scheduleArchivePoll();
       scheduleShelfRemotePoll();
-      renderShelf();
+      renderShelf({ force: true });
     };
   });
 
@@ -825,8 +829,49 @@ export function bindExpandedEvents() {
   else if (shelfState.activeTab === 'tools') bindToolsTabEvents();
 }
 
-export function renderShelf() {
+let shelfTouchActive = false;
+let shelfTouchTimer = null;
+let shelfRenderDeferred = false;
+let shelfTouchBound = false;
+
+function bindShelfTouchGuard(el) {
+  if (!el || shelfTouchBound) return;
+  shelfTouchBound = true;
+  const markStart = (ev) => {
+    if (!ev.target || !ev.target.closest('.shelf-body, .dock-tools-body')) return;
+    shelfTouchActive = true;
+    if (shelfTouchTimer) {
+      clearTimeout(shelfTouchTimer);
+      shelfTouchTimer = null;
+    }
+  };
+  const markEnd = () => {
+    if (!shelfTouchActive) return;
+    if (shelfTouchTimer) clearTimeout(shelfTouchTimer);
+    shelfTouchTimer = setTimeout(() => {
+      shelfTouchTimer = null;
+      shelfTouchActive = false;
+      if (shelfRenderDeferred) {
+        shelfRenderDeferred = false;
+        renderShelf();
+      }
+    }, 260);
+  };
+  el.addEventListener('touchstart', markStart, { passive: true, capture: true });
+  el.addEventListener('touchmove', markStart, { passive: true, capture: true });
+  el.addEventListener('touchend', markEnd, { passive: true, capture: true });
+  el.addEventListener('touchcancel', markEnd, { passive: true, capture: true });
+}
+
+export function renderShelf(opts = {}) {
   if (!shelfState.shelfEl) return;
+  bindShelfTouchGuard(shelfState.shelfEl);
+  if (shelfState.expanded && shelfTouchActive && !opts.force) {
+    shelfRenderDeferred = true;
+    return;
+  }
+  shelfRenderDeferred = false;
+
   shelfState.shelfEl.classList.toggle('hidden', !shelfState.visible);
   shelfState.shelfEl.classList.toggle('expanded', shelfState.expanded);
   shelfState.shelfEl.classList.toggle('collapsed', !shelfState.expanded);
@@ -844,8 +889,18 @@ export function renderShelf() {
     return;
   }
 
+  const prevScrolls = {};
+  shelfState.shelfEl.querySelectorAll('.shelf-body, .dock-tools-body').forEach((el, idx) => {
+    const key = el.id || `idx_${idx}`;
+    prevScrolls[key] = el.scrollTop || 0;
+  });
+
   shelfState.shelfEl.innerHTML = buildExpandedDockHTML();
   bindExpandedEvents();
+  shelfState.shelfEl.querySelectorAll('.shelf-body, .dock-tools-body').forEach((el, idx) => {
+    const key = el.id || `idx_${idx}`;
+    if (prevScrolls[key]) el.scrollTop = prevScrolls[key];
+  });
   clampShelfIntoViewport();
   notifyShelfSubscribers();
 }
